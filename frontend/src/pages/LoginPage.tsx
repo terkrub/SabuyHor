@@ -80,7 +80,17 @@ export function LoginPage() {
           </Form.Item>
         </Form>
 
-        <div className="mt-6 text-center">
+        <div className="mt-5 text-center text-slate-600">
+          ยังไม่มีบัญชี?{' '}
+          <Link
+            to="/register"
+            className="font-semibold text-[#1e5a8a] no-underline hover:text-[#0f766e]"
+          >
+            สมัครสมาชิก
+          </Link>
+        </div>
+
+        <div className="mt-4 text-center">
           <Link
             to="/"
             className="text-slate-500 no-underline transition-colors hover:text-[#1e5a8a]"

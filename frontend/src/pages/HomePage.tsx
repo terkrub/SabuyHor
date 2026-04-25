@@ -24,7 +24,10 @@ export function HomePage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-sky-50/90 via-white to-emerald-50/40">
-      <header className="flex justify-end border-b border-sky-900/5 bg-white/70 px-4 py-3 backdrop-blur-sm">
+      <header className="flex flex-wrap items-center justify-end gap-2 border-b border-sky-900/5 bg-white/70 px-4 py-3 backdrop-blur-sm">
+        <Link to="/register">
+          <Button>สมัครสมาชิก</Button>
+        </Link>
         <Link to="/login">
           <Button type="primary">เข้าสู่ระบบ</Button>
         </Link>
