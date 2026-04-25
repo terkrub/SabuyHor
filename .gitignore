@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Build
+frontend/dist/
+*.exe
+*.test
+*.out
+
+# Go
+backend/bin/
+vendor/
+
+# Env & secrets
+.env
+.env.local
+*.pem
+
+# IDE & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+npm-debug.log*
