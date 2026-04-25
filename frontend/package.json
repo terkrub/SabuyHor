@@ -13,9 +13,13 @@
     "preview": "node ./scripts/vite-with-supported-node.mjs preview"
   },
   "dependencies": {
+    "@tailwindcss/vite": "^4.2.4",
+    "antd": "^6.3.6",
+    "dayjs": "^1.11.20",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
-    "react-router-dom": "^7.14.2"
+    "react-router-dom": "^7.14.2",
+    "tailwindcss": "^4.2.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

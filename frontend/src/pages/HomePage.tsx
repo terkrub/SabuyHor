@@ -1,148 +1,73 @@
+import { Button, Card, Space, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import reactLogo from '../assets/react.svg'
-import viteLogo from '../assets/vite.svg'
-import heroImg from '../assets/hero.png'
-import '../App.css'
+import sabaiHorLogo from '../img/SabaiHorLogo.png'
+
+const { Title, Paragraph, Text } = Typography
 
 export function HomePage() {
   const [count, setCount] = useState(0)
-  const [apiMsg, setApiMsg] = useState<string>('Checking backend…')
+  const [apiMsg, setApiMsg] = useState<string>('กำลังตรวจสอบเซิร์ฟเวอร์…')
 
   useEffect(() => {
     fetch('/api/hello')
       .then((r) => r.json())
       .then((data: { message?: string }) =>
-        setApiMsg(data.message ?? 'Unexpected response'),
+        setApiMsg(data.message ?? 'ได้รับข้อมูลไม่ตรงรูปแบบ'),
       )
       .catch(() =>
-        setApiMsg('Backend unreachable — run `go run .` in backend/ (port 8080)'),
+        setApiMsg(
+          'เชื่อมต่อแบ็กเอนด์ไม่ได้ — รัน `go run .` ในโฟลเดอร์ backend (พอร์ต 8080)',
+        ),
       )
   }, [])
 
   return (
-    <>
-      <p className="home-login-link">
-        <Link to="/login">Sign in</Link>
-      </p>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/pages/HomePage.tsx</code> and save to test{' '}
-            <code>HMR</code>
-          </p>
-          <p className="api-line">
-            API: <code>{apiMsg}</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+    <div className="min-h-screen bg-gradient-to-b from-sky-50/90 via-white to-emerald-50/40">
+      <header className="flex justify-end border-b border-sky-900/5 bg-white/70 px-4 py-3 backdrop-blur-sm">
+        <Link to="/login">
+          <Button type="primary">เข้าสู่ระบบ</Button>
+        </Link>
+      </header>
 
-      <div className="ticks"></div>
+      <main className="mx-auto max-w-3xl px-5 py-12 text-center">
+        <Space direction="vertical" size="large" className="w-full">
+          <img
+            src={sabaiHorLogo}
+            alt="สบายหอ SabaiHor"
+            className="mx-auto block h-auto w-full max-w-md object-contain"
+          />
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank" rel="noreferrer">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank" rel="noreferrer">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a
-                href="https://github.com/vitejs/vite"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank" rel="noreferrer">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank" rel="noreferrer">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a
-                href="https://bsky.app/profile/vite.dev"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+          <div>
+            <Title level={2} className="!mb-2">
+              ยินดีต้อนรับสู่สบายหอ
+            </Title>
+            <Paragraph className="!mb-0 text-lg text-slate-600">
+              ระบบช่วยจัดการหอพักและอพาร์ตเมนต์ให้เจ้าของและผู้ดูแลทำงานง่ายขึ้น
+              — ติดตามห้อง ผู้เช่า และรายได้ในที่เดียว
+            </Paragraph>
+          </div>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+          <Card className="border-sky-900/10 text-left shadow-sm">
+            <Paragraph className="!mb-2 !font-medium text-slate-800">
+              ทดสอบ HMR
+            </Paragraph>
+            <Paragraph className="!mb-4 text-slate-600">
+              แก้ไข <Text code>src/pages/HomePage.tsx</Text> แล้วบันทึก
+              เพื่อดูการอัปเดตทันที
+            </Paragraph>
+            <Space wrap>
+              <Button onClick={() => setCount((c) => c + 1)}>
+                นับคลิก: {count}
+              </Button>
+            </Space>
+            <Paragraph className="!mb-0 !mt-4">
+              <Text type="secondary">สถานะ API: </Text>
+              <Text code>{apiMsg}</Text>
+            </Paragraph>
+          </Card>
+        </Space>
+      </main>
+    </div>
   )
 }

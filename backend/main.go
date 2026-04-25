@@ -22,7 +22,7 @@ func main() {
 
 	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Hello from Go"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "สวัสดีจากแบ็กเอนด์ Go"})
 	})
 
 	addr := ":8080"

@@ -1,76 +1,94 @@
-import { useState } from 'react'
-import type { FormEvent } from 'react'
+import {
+  Button,
+  Card,
+  Checkbox,
+  Flex,
+  Form,
+  Input,
+  Typography,
+} from 'antd'
 import { Link } from 'react-router-dom'
 import sabaiHorLogo from '../img/SabaiHorLogo.png'
-import './LoginPage.css'
+
+type LoginValues = {
+  email: string
+  password: string
+  remember?: boolean
+}
 
 export function LoginPage() {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    // Wire to your auth API when ready
+  function onFinish(_values: LoginValues) {
+    void _values
+    // เชื่อมต่อ API เมื่อพร้อม
   }
 
   return (
-    <div className="login-page">
-      <div className="login-card">
-        <header className="login-header">
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-sky-50 via-emerald-50/80 to-white px-5 py-8">
+      <Card
+        className="w-full max-w-md border border-sky-900/10 shadow-[0_12px_40px_rgba(30,90,138,0.12)]"
+        styles={{ body: { padding: '2rem 1.75rem' } }}
+      >
+        <header className="mb-6 text-center">
           <img
             src={sabaiHorLogo}
-            alt="SabaiHor — สบายหอ"
-            className="login-logo"
+            alt="สบายหอ SabaiHor"
+            className="mx-auto mb-4 block h-auto w-full max-w-[280px] object-contain"
           />
-          <p className="login-tagline">Apartment Management for Owners</p>
-          <h1 className="login-title">Sign in</h1>
+          <Typography.Title
+            level={3}
+            className="!mb-0 !mt-0 bg-gradient-to-r from-[#1e5a8a] to-[#0f766e] bg-clip-text !font-semibold text-transparent"
+          >
+            เข้าสู่ระบบ
+          </Typography.Title>
         </header>
 
-        <form className="login-form" onSubmit={handleSubmit} noValidate>
-          <label className="login-field">
-            <span className="login-label">Email</span>
-            <input
-              type="email"
-              name="email"
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              required
-            />
-          </label>
-          <label className="login-field">
-            <span className="login-label">Password</span>
-            <input
-              type="password"
-              name="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              required
-            />
-          </label>
-          <div className="login-row">
-            <label className="login-remember">
-              <input type="checkbox" name="remember" />
-              <span>Remember me</span>
-            </label>
-            <button type="button" className="login-link-btn">
-              Forgot password?
-            </button>
-          </div>
-          <button type="submit" className="login-submit">
-            Log in
-          </button>
-        </form>
+        <Form<LoginValues>
+          layout="vertical"
+          requiredMark={false}
+          onFinish={onFinish}
+          autoComplete="off"
+        >
+          <Form.Item
+            name="email"
+            label="อีเมล"
+            rules={[
+              { required: true, message: 'กรุณากรอกอีเมล' },
+              { type: 'email', message: 'รูปแบบอีเมลไม่ถูกต้อง' },
+            ]}
+          >
+            <Input size="large" placeholder="you@example.com" />
+          </Form.Item>
+          <Form.Item
+            name="password"
+            label="รหัสผ่าน"
+            rules={[{ required: true, message: 'กรุณากรอกรหัสผ่าน' }]}
+          >
+            <Input.Password size="large" placeholder="••••••••" />
+          </Form.Item>
+          <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
+            <Form.Item name="remember" valuePropName="checked" noStyle>
+              <Checkbox>จดจำการเข้าสู่ระบบ</Checkbox>
+            </Form.Item>
+            <Button type="link" className="!p-0" htmlType="button">
+              ลืมรหัสผ่าน?
+            </Button>
+          </Flex>
+          <Form.Item className="!mb-0 !mt-4">
+            <Button type="primary" htmlType="submit" size="large" block>
+              เข้าสู่ระบบ
+            </Button>
+          </Form.Item>
+        </Form>
 
-        <p className="login-footer">
-          <Link to="/" className="login-back">
-            ← Back to home
+        <div className="mt-6 text-center">
+          <Link
+            to="/"
+            className="text-slate-500 no-underline transition-colors hover:text-[#1e5a8a]"
+          >
+            ← กลับหน้าหลัก
           </Link>
-        </p>
-      </div>
+        </div>
+      </Card>
     </div>
   )
 }
