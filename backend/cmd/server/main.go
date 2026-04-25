@@ -1,0 +1,91 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"sabuyhor/backend/config"
+	"sabuyhor/backend/controllers"
+	"sabuyhor/backend/database"
+	"sabuyhor/backend/middleware"
+	"sabuyhor/backend/repositories"
+	"sabuyhor/backend/routes"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mongo, err := database.Connect(ctx, cfg.DBURI, cfg.DBName)
+	if err != nil {
+		log.Fatalf("mongo: %v", err)
+	}
+	defer func() {
+		shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
+		defer c()
+		_ = mongo.Close(shutdownCtx)
+	}()
+
+	userRepo := repositories.NewUserRepository(mongo.Database)
+	apartmentRepo := repositories.NewApartmentRepository(mongo.Database)
+	creditsTxRepo := repositories.NewCreditTransactionRepository(mongo.Database)
+
+	if err := userRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create user indexes: %v", err)
+	}
+	if err := apartmentRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create apartment indexes: %v", err)
+	}
+	if err := creditsTxRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create credit_transactions indexes: %v", err)
+	}
+
+	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
+	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
+	apartmentCtrl := controllers.NewApartmentController(apartmentRepo)
+	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
+
+	handler := routes.Register(routes.Dependencies{
+		Health:    healthCtrl,
+		Auth:      authCtrl,
+		Apartment: apartmentCtrl,
+		Credits:   creditsCtrl,
+		JWTSecret: cfg.JWTSecret,
+	})
+	handler = middleware.CORS(cfg.CORSOrigin)(handler)
+
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("sabaihor-backend listening on :%s (env=%s, db=%s)", cfg.Port, cfg.Environment, cfg.DBName)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server: %v", err)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+	<-quit
+	log.Println("shutdown signal received")
+
+	shutdownCtx, c := context.WithTimeout(context.Background(), 10*time.Second)
+	defer c()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+}

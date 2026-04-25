@@ -1,0 +1,127 @@
+package repositories
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"sabuyhor/backend/models"
+)
+
+var (
+	ErrNotFound           = errors.New("not found")
+	ErrInsufficientCredit = errors.New("insufficient credit")
+)
+
+type UserRepository struct {
+	coll *mongo.Collection
+}
+
+func NewUserRepository(db *mongo.Database) *UserRepository {
+	return &UserRepository{coll: db.Collection("users")}
+}
+
+func (r *UserRepository) EnsureIndexes(ctx context.Context) error {
+	_, err := r.coll.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "email", Value: 1}},
+		Options: options.Index().SetUnique(true).SetName("uniq_email"),
+	})
+	return err
+}
+
+func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models.User, error) {
+	var u models.User
+	err := r.coll.FindOne(ctx, bson.M{"email": email}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *UserRepository) FindByID(ctx context.Context, id string) (*models.User, error) {
+	oid, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	return r.FindByObjectID(ctx, oid)
+}
+
+func (r *UserRepository) FindByObjectID(ctx context.Context, id bson.ObjectID) (*models.User, error) {
+	var u models.User
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *UserRepository) Create(ctx context.Context, u *models.User) error {
+	now := time.Now().UTC()
+	u.CreatedAt = now
+	u.UpdatedAt = now
+	if u.Role == "" {
+		u.Role = "owner"
+	}
+	res, err := r.coll.InsertOne(ctx, u)
+	if err != nil {
+		return err
+	}
+	if oid, ok := res.InsertedID.(bson.ObjectID); ok {
+		u.ID = oid
+	}
+	return nil
+}
+
+// AddCredits atomically increments credits and returns the new balance.
+// amount can be negative to deduct; returns ErrInsufficientCredit when the
+// balance would go below zero.
+func (r *UserRepository) AddCredits(ctx context.Context, userID bson.ObjectID, amount int64) (int64, error) {
+	now := time.Now().UTC()
+	filter := bson.M{"_id": userID}
+	if amount < 0 {
+		filter["credits"] = bson.M{"$gte": -amount}
+	}
+	update := bson.M{
+		"$inc": bson.M{"credits": amount},
+		"$set": bson.M{"updated_at": now},
+	}
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+
+	var updated models.User
+	err := r.coll.FindOneAndUpdate(ctx, filter, update, opts).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		if amount < 0 {
+			// Distinguish: user missing vs insufficient funds.
+			if _, findErr := r.FindByObjectID(ctx, userID); findErr == nil {
+				return 0, ErrInsufficientCredit
+			}
+		}
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return updated.Credits, nil
+}
+
+func IsDuplicateKey(err error) bool {
+	var we mongo.WriteException
+	if errors.As(err, &we) {
+		for _, e := range we.WriteErrors {
+			if e.Code == 11000 {
+				return true
+			}
+		}
+	}
+	return mongo.IsDuplicateKeyError(err)
+}
