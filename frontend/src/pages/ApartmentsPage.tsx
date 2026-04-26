@@ -21,7 +21,6 @@ import {
   Input,
   InputNumber,
   Modal,
-  Popconfirm,
   Progress,
   Row,
   Skeleton,

@@ -33,7 +33,6 @@ import { apartments, type Apartment } from '../lib/apartments'
 import {
   billTemplateApi,
   computeLineTotal,
-  DEFAULT_BILL_TEMPLATE,
   loadBillTemplate,
   newItemId,
   saveBillTemplate,
