@@ -7,6 +7,10 @@ export type Apartment = {
   address?: string
   description?: string
   totalRooms: number
+  availableRooms: number
+  monthlyRate: number
+  waterRate: number
+  electricRate: number
   createdAt: string
   updatedAt: string
 }
@@ -16,6 +20,10 @@ export type CreateApartmentInput = {
   address?: string
   description?: string
   totalRooms?: number
+  availableRooms?: number
+  monthlyRate?: number
+  waterRate?: number
+  electricRate?: number
 }
 
 export type UpdateApartmentInput = Partial<CreateApartmentInput>

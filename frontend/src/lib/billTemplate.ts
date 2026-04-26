@@ -1,0 +1,400 @@
+// Per-apartment bill template settings.
+//
+// Templates are persisted on the backend (one document per apartment, owner-
+// scoped). We still keep a localStorage cache so the editor opens with the
+// previous values instantly while the API request is in flight, and so the
+// UI degrades gracefully when the backend is unreachable.
+
+import { api } from './api'
+
+export type BillItem = {
+  id: string
+  /** Display name, e.g. "ค่าน้ำ (ขั้นต่ำ 50 บาท)". */
+  label: string
+  /** Whether to show meter columns for this row (water/electric). */
+  hasMeter: boolean
+  /** Default unit price (used as a starting value when issuing a bill). */
+  unitPrice: number
+  /** Default quantity. For metered rows the bill UI may override this. */
+  defaultQty: number
+  /**
+   * Optional minimum charge — when the computed amount falls below this
+   * value the bill should still charge `minCharge`. Useful for water.
+   */
+  minCharge?: number
+}
+
+export type BillTemplate = {
+  /** Big bold title at the top, e.g. "ใบแจ้งหนี้/ใบเสร็จรับเงิน". */
+  title: string
+  /** Apartment display name shown beneath the title. */
+  businessName: string
+  /** Free-form address line. */
+  address: string
+  /** Free-form contact line (phone, email, line id, …). */
+  contactLine: string
+  /** Optional logo image. Stored as a data URL so it survives reloads. */
+  logoDataUrl: string
+
+  /** Bank account holder. */
+  bankAccountName: string
+  /** Bank account number. */
+  bankAccountNumber: string
+  /** Bank name. */
+  bankName: string
+
+  /** Late-payment notice, shown in red. */
+  dueNotice: string
+  /** Late-fee detail line. */
+  lateFeeNotice: string
+
+  /** PromptPay / QR code image (data URL). */
+  qrDataUrl: string
+  /** Caption shown below the QR code. */
+  qrCaption: string
+
+  /** Bill line items. */
+  items: BillItem[]
+}
+
+const STORAGE_PREFIX = 'sabuyhor.billTemplate.'
+
+export const DEFAULT_BILL_TEMPLATE: BillTemplate = {
+  title: 'ใบแจ้งหนี้/ใบเสร็จรับเงิน',
+  businessName: '',
+  address: '',
+  contactLine: '',
+  logoDataUrl: '',
+  bankAccountName: '',
+  bankAccountNumber: '',
+  bankName: '',
+  dueNotice: 'กรุณาชำระภายในวันที่ 5 ของเดือน',
+  lateFeeNotice: 'เกินกำหนดปรับวันละ 100 บาท',
+  qrDataUrl: '',
+  qrCaption: '',
+  items: [
+    {
+      id: 'water',
+      label: 'ค่าน้ำ',
+      hasMeter: true,
+      unitPrice: 25,
+      defaultQty: 1,
+      minCharge: 50,
+    },
+    {
+      id: 'electric',
+      label: 'ค่าไฟ',
+      hasMeter: true,
+      unitPrice: 9,
+      defaultQty: 1,
+    },
+    {
+      id: 'rent',
+      label: 'ค่าเช่าห้อง',
+      hasMeter: false,
+      unitPrice: 3500,
+      defaultQty: 1,
+    },
+  ],
+}
+
+function storageKey(apartmentId: string) {
+  return `${STORAGE_PREFIX}${apartmentId}`
+}
+
+export type ApartmentRates = {
+  waterRate?: number
+  electricRate?: number
+  monthlyRate?: number
+}
+
+/** Build default items seeded with the apartment's declared rates. */
+function buildDefaultItems(rates?: ApartmentRates): BillItem[] {
+  return [
+    {
+      id: 'water',
+      label: 'ค่าน้ำ',
+      hasMeter: true,
+      unitPrice: rates?.waterRate ?? 25,
+      defaultQty: 1,
+      minCharge: 50,
+    },
+    {
+      id: 'electric',
+      label: 'ค่าไฟ',
+      hasMeter: true,
+      unitPrice: rates?.electricRate ?? 9,
+      defaultQty: 1,
+    },
+    {
+      id: 'rent',
+      label: 'ค่าเช่าห้อง',
+      hasMeter: false,
+      unitPrice: rates?.monthlyRate ?? 3500,
+      defaultQty: 1,
+    },
+  ]
+}
+
+/**
+ * Merge a partial saved template with the defaults so newly added fields
+ * don't crash older payloads, and item ids are always populated.
+ */
+function mergeWithDefaults(
+  partial: Partial<BillTemplate> | null | undefined,
+  seed?: Partial<BillTemplate>,
+  rates?: ApartmentRates,
+): BillTemplate {
+  const defaultItems = buildDefaultItems(rates)
+  const merged: BillTemplate = {
+    ...DEFAULT_BILL_TEMPLATE,
+    ...(seed ?? {}),
+    ...(partial ?? {}),
+    items:
+      partial?.items && partial.items.length > 0
+        ? partial.items.map((it) => ({
+            ...it,
+            id: it.id || newItemId(),
+          }))
+        : defaultItems,
+  }
+  return merged
+}
+
+/** Read the cached template from localStorage (synchronous). */
+export function loadBillTemplate(
+  apartmentId: string,
+  seed?: Partial<BillTemplate>,
+  rates?: ApartmentRates,
+): BillTemplate {
+  if (!apartmentId) {
+    return mergeWithDefaults(null, seed, rates)
+  }
+  try {
+    const raw = window.localStorage.getItem(storageKey(apartmentId))
+    if (raw) {
+      return mergeWithDefaults(JSON.parse(raw) as Partial<BillTemplate>, seed, rates)
+    }
+  } catch {
+    /* fall through to defaults */
+  }
+  return mergeWithDefaults(null, seed, rates)
+}
+
+/** Persist the template to localStorage (mirror of the backend payload). */
+export function saveBillTemplate(apartmentId: string, tpl: BillTemplate) {
+  if (!apartmentId) return
+  try {
+    window.localStorage.setItem(storageKey(apartmentId), JSON.stringify(tpl))
+  } catch {
+    /* localStorage may be unavailable (private mode, quota) — non-fatal. */
+  }
+}
+
+export function resetBillTemplate(apartmentId: string) {
+  if (!apartmentId) return
+  try {
+    window.localStorage.removeItem(storageKey(apartmentId))
+  } catch {
+    /* non-fatal */
+  }
+}
+
+/**
+ * Compute the line total for an item, respecting the optional minimum
+ * charge. Pure function — exported so the preview and the eventual bill
+ * issuer agree on the math.
+ */
+export function computeLineTotal(
+  item: Pick<BillItem, 'unitPrice' | 'minCharge'>,
+  qty: number,
+): number {
+  const raw = (item.unitPrice ?? 0) * (qty ?? 0)
+  if (item.minCharge != null && raw < item.minCharge) return item.minCharge
+  return raw
+}
+
+export function newItemId(): string {
+  return Math.random().toString(36).slice(2, 9)
+}
+
+// ─── Backend API ────────────────────────────────────────────────────────────
+
+type ServerBillItem = {
+  id: string
+  label: string
+  hasMeter: boolean
+  unitPrice: number
+  defaultQty: number
+  minCharge?: number | null
+}
+
+type ServerBillTemplate = {
+  id?: string
+  ownerId?: string
+  apartmentId?: string
+  title: string
+  businessName: string
+  address: string
+  contactLine: string
+  logoDataUrl: string
+  bankAccountName: string
+  bankAccountNumber: string
+  bankName: string
+  dueNotice: string
+  lateFeeNotice: string
+  qrDataUrl: string
+  qrCaption: string
+  items: ServerBillItem[]
+  createdAt?: string
+  updatedAt?: string
+}
+
+function fromServer(t: ServerBillTemplate | null): BillTemplate | null {
+  if (!t) return null
+  return {
+    title: t.title ?? '',
+    businessName: t.businessName ?? '',
+    address: t.address ?? '',
+    contactLine: t.contactLine ?? '',
+    logoDataUrl: t.logoDataUrl ?? '',
+    bankAccountName: t.bankAccountName ?? '',
+    bankAccountNumber: t.bankAccountNumber ?? '',
+    bankName: t.bankName ?? '',
+    dueNotice: t.dueNotice ?? '',
+    lateFeeNotice: t.lateFeeNotice ?? '',
+    qrDataUrl: t.qrDataUrl ?? '',
+    qrCaption: t.qrCaption ?? '',
+    items: (t.items ?? []).map((it) => ({
+      id: it.id || newItemId(),
+      label: it.label,
+      hasMeter: !!it.hasMeter,
+      unitPrice: Number(it.unitPrice ?? 0),
+      defaultQty: Number(it.defaultQty ?? 1),
+      // Server returns `null` for absent — coerce to undefined for our type.
+      minCharge:
+        it.minCharge == null ? undefined : Number(it.minCharge),
+    })),
+  }
+}
+
+function toServer(t: BillTemplate): Omit<ServerBillTemplate, 'id' | 'ownerId' | 'apartmentId' | 'createdAt' | 'updatedAt'> {
+  return {
+    title: t.title,
+    businessName: t.businessName,
+    address: t.address,
+    contactLine: t.contactLine,
+    logoDataUrl: t.logoDataUrl,
+    bankAccountName: t.bankAccountName,
+    bankAccountNumber: t.bankAccountNumber,
+    bankName: t.bankName,
+    dueNotice: t.dueNotice,
+    lateFeeNotice: t.lateFeeNotice,
+    qrDataUrl: t.qrDataUrl,
+    qrCaption: t.qrCaption,
+    items: t.items.map((it) => ({
+      id: it.id,
+      label: it.label,
+      hasMeter: it.hasMeter,
+      unitPrice: it.unitPrice,
+      defaultQty: it.defaultQty,
+      // Drop the field entirely when no minimum is configured so the server
+      // doesn't store an unhelpful `0` and confuse the rendering.
+      ...(it.minCharge != null ? { minCharge: it.minCharge } : {}),
+    })),
+  }
+}
+
+export const billTemplateApi = {
+  /** Fetch the saved template for an apartment. Returns null if none yet. */
+  async fetch(apartmentId: string): Promise<BillTemplate | null> {
+    const res = await api<{ template: ServerBillTemplate | null }>(
+      `/apartments/${apartmentId}/bill-template`,
+    )
+    return fromServer(res.template ?? null)
+  },
+  /** Replace the template for an apartment. Returns the stored value. */
+  async save(apartmentId: string, tpl: BillTemplate): Promise<BillTemplate> {
+    const res = await api<{ template: ServerBillTemplate }>(
+      `/apartments/${apartmentId}/bill-template`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(toServer(tpl)),
+      },
+    )
+    return fromServer(res.template) ?? tpl
+  },
+  /** Generate a bill for a specific room using the saved template. */
+  async generate(
+    apartmentId: string,
+    req: GenerateBillRequest,
+  ): Promise<GeneratedBill> {
+    const res = await api<{ bill: GeneratedBill }>(
+      `/apartments/${apartmentId}/bill-template/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    )
+    return res.bill
+  },
+}
+
+// ─── Bill Generation Types ──────────────────────────────────────────────────
+
+export type MeterReading = {
+  itemId: string
+  before: number
+  after: number
+}
+
+export type ItemOverride = {
+  itemId: string
+  qty?: number
+  unitPrice?: number
+}
+
+export type GenerateBillRequest = {
+  roomNumber: string
+  tenantName: string
+  month: number
+  year: number
+  billDate: string
+  meterReadings: MeterReading[]
+  itemOverrides: ItemOverride[]
+}
+
+export type GeneratedBillLine = {
+  itemId: string
+  label: string
+  hasMeter: boolean
+  before?: number
+  after?: number
+  qty: number
+  unitPrice: number
+  amount: number
+}
+
+export type GeneratedBill = {
+  title: string
+  businessName: string
+  address: string
+  contactLine: string
+  logoDataUrl: string
+  bankAccountName: string
+  bankAccountNumber: string
+  bankName: string
+  dueNotice: string
+  lateFeeNotice: string
+  qrDataUrl: string
+  qrCaption: string
+  roomNumber: string
+  tenantName: string
+  month: number
+  year: number
+  billDate: string
+  billNumber: string
+  lines: GeneratedBillLine[]
+  grandTotal: number
+}
+

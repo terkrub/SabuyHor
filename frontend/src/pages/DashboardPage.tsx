@@ -1,10 +1,17 @@
 import {
   AppstoreOutlined,
+  ArrowDownOutlined,
   ArrowRightOutlined,
+  ArrowUpOutlined,
+  BankOutlined,
+  DollarCircleOutlined,
+  HomeOutlined,
   LineChartOutlined,
   SafetyCertificateOutlined,
   TeamOutlined,
   ThunderboltOutlined,
+  UnlockOutlined,
+  WalletOutlined,
 } from '@ant-design/icons'
 import {
   App as AntApp,
@@ -13,17 +20,22 @@ import {
   Col,
   Empty,
   Row,
+  Select,
   Skeleton,
   Space,
   Statistic,
+  Table,
   Typography,
 } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apartments, type Apartment } from '../lib/apartments'
 import { currentUser, refreshProfile } from '../lib/auth'
 import type { StoredUser } from '../lib/authStorage'
+import { finance, type FinanceSummary, type MonthlyBucket } from '../lib/finance'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -52,10 +64,36 @@ const features: Feature[] = [
   },
 ]
 
+const MONTH_LABELS = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+]
+
+const thb = new Intl.NumberFormat('th-TH', {
+  style: 'currency',
+  currency: 'THB',
+  maximumFractionDigits: 2,
+})
+
 export function DashboardPage() {
   const { message } = AntApp.useApp()
   const [user, setUser] = useState<StoredUser | null>(currentUser())
   const [items, setItems] = useState<Apartment[] | null>(null)
+  const [year, setYear] = useState<number>(dayjs().year())
+  const [summary, setSummary] = useState<FinanceSummary | null>(null)
+  // Derived loading state — avoids setState-in-effect by treating "summary
+  // is stale or missing" as the single source of truth.
+  const summaryLoading = summary === null || summary.year !== year
 
   useEffect(() => {
     let alive = true
@@ -82,23 +120,250 @@ export function DashboardPage() {
     }
   }, [message])
 
-  const totalRooms =
-    items?.reduce((acc, a) => acc + (a.totalRooms ?? 0), 0) ?? 0
+  useEffect(() => {
+    let alive = true
+    finance
+      .summary(year)
+      .then((s) => {
+        if (alive) setSummary(s)
+      })
+      .catch(() => {
+        if (alive) void message.error('โหลดสรุปการเงินไม่สำเร็จ')
+      })
+    return () => {
+      alive = false
+    }
+  }, [year, message])
+
+  const yearOptions = useMemo(() => {
+    const current = dayjs().year()
+    const start = current - 4
+    const end = current + 1
+    return Array.from({ length: end - start + 1 }, (_, i) => start + i).map(
+      (y) => ({ value: y, label: `${y + 543} (${y})` }),
+    )
+  }, [])
+
+  // Convenient aliases with safe defaults.
+  const income = summary?.income ?? 0
+  const expense = summary?.expense ?? 0
+  const balance = summary?.balance ?? 0
+  const outstanding = summary?.outstanding ?? 0
+  const vacantRooms = summary?.vacantRooms ?? 0
+  const totalRooms = summary?.totalRooms ?? 0
+
+  const monthly = summary?.monthly ?? []
+
+  const monthlyColumns: ColumnsType<MonthlyBucket & { label: string }> = [
+    {
+      title: 'เดือน',
+      dataIndex: 'label',
+      key: 'label',
+      width: 140,
+      render: (v: string) => <span className="font-medium text-slate-700">{v}</span>,
+    },
+    {
+      title: 'รายรับ',
+      dataIndex: 'income',
+      key: 'income',
+      align: 'right',
+      render: (v: number) =>
+        v > 0 ? (
+          <span className="text-emerald-700">{thb.format(v)}</span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
+    },
+    {
+      title: 'รายจ่าย',
+      dataIndex: 'expense',
+      key: 'expense',
+      align: 'right',
+      render: (v: number) =>
+        v > 0 ? (
+          <span className="text-rose-600">{thb.format(v)}</span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
+    },
+    {
+      title: 'ค้างชำระ',
+      dataIndex: 'outstanding',
+      key: 'outstanding',
+      align: 'right',
+      render: (v: number) =>
+        v > 0 ? (
+          <span className="text-amber-600">{thb.format(v)}</span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
+    },
+    {
+      title: 'คงเหลือ',
+      dataIndex: 'net',
+      key: 'net',
+      align: 'right',
+      render: (v: number) => (
+        <span
+          className={
+            v > 0
+              ? 'font-semibold text-emerald-700'
+              : v < 0
+                ? 'font-semibold text-rose-600'
+                : 'text-slate-400'
+          }
+        >
+          {thb.format(v)}
+        </span>
+      ),
+    },
+  ]
+
+  const monthlyRows = monthly.map((m) => ({
+    ...m,
+    label: MONTH_LABELS[m.month - 1] ?? String(m.month),
+  }))
 
   return (
     <div className="space-y-8">
-      <section>
-        <Title level={2} className="!mb-2">
-          สวัสดี {user?.fullName ?? 'เจ้าของหอพัก'} 
-        </Title>
-        <Paragraph className="!mb-0 text-slate-600">
-          นี่คือภาพรวมของหอพักที่คุณเป็นเจ้าของและเครดิตที่ใช้ได้ในระบบ
-        </Paragraph>
+      <section className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Title level={2} className="!mb-2">
+            แดชบอร์ด
+          </Title>
+          <Paragraph className="!mb-0 text-slate-600">
+            ภาพรวมการเงินและสถานะอพาร์ตเมนต์ ·{' '}
+            <Text strong>สวัสดี {user?.fullName ?? 'เจ้าของหอพัก'}</Text>
+          </Paragraph>
+        </div>
+        <Select
+          value={year}
+          onChange={setYear}
+          options={yearOptions}
+          size="large"
+          className="!min-w-[160px]"
+        />
       </section>
 
+      {/* Row 1 — The 5 finance KPIs matching user's mock-up */}
       <section>
         <Row gutter={[16, 16]}>
-          <Col xs={24} sm={12} lg={8}>
+          <Col xs={24} sm={12} lg={8} xl={5}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              {summaryLoading ? (
+                <Skeleton active paragraph={{ rows: 1 }} />
+              ) : (
+                <Statistic
+                  title="รายรับที่ชำระแล้ว"
+                  value={income}
+                  precision={2}
+                  suffix="บาท"
+                  valueStyle={{ color: '#0f766e' }}
+                  prefix={<ArrowUpOutlined />}
+                  formatter={(v) => Number(v).toLocaleString('th-TH')}
+                />
+              )}
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={8} xl={5}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              {summaryLoading ? (
+                <Skeleton active paragraph={{ rows: 1 }} />
+              ) : (
+                <Statistic
+                  title="รายจ่าย"
+                  value={expense}
+                  precision={2}
+                  suffix="บาท"
+                  valueStyle={{ color: '#c2410c' }}
+                  prefix={<ArrowDownOutlined />}
+                  formatter={(v) => Number(v).toLocaleString('th-TH')}
+                />
+              )}
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={8} xl={5}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              {summaryLoading ? (
+                <Skeleton active paragraph={{ rows: 1 }} />
+              ) : (
+                <Statistic
+                  title="คงเหลือ"
+                  value={balance}
+                  precision={2}
+                  suffix="บาท"
+                  valueStyle={{ color: balance >= 0 ? '#1e5a8a' : '#c2410c' }}
+                  prefix={<WalletOutlined />}
+                  formatter={(v) => Number(v).toLocaleString('th-TH')}
+                />
+              )}
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={12} xl={4}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="จำนวนห้องว่าง"
+                value={vacantRooms}
+                valueStyle={{ color: '#1e5a8a' }}
+                prefix={<UnlockOutlined />}
+                suffix={
+                  <span className="text-sm font-normal text-slate-400">
+                    / {totalRooms} ห้อง
+                  </span>
+                }
+              />
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={12} xl={5}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              {summaryLoading ? (
+                <Skeleton active paragraph={{ rows: 1 }} />
+              ) : (
+                <Statistic
+                  title="ค้างชำระ"
+                  value={outstanding}
+                  precision={2}
+                  suffix="บาท"
+                  valueStyle={{ color: '#b45309' }}
+                  prefix={<DollarCircleOutlined />}
+                  formatter={(v) => Number(v).toLocaleString('th-TH')}
+                />
+              )}
+            </Card>
+          </Col>
+        </Row>
+      </section>
+
+      {/* Row 2 — monthly breakdown */}
+      <section>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BankOutlined className="text-xl text-[#0f766e]" />
+            <Title level={4} className="!mb-0">
+              สรุปรายเดือนปี {year + 543}
+            </Title>
+          </div>
+          <Text type="secondary" className="!text-xs">
+            เพิ่มรายการรายรับ/รายจ่ายแบบกำหนดเองได้ที่หน้า "การเงิน" ของแต่ละหอพัก
+          </Text>
+        </div>
+
+        <Card className="border-sky-900/10 shadow-sm">
+          <Table<MonthlyBucket & { label: string }>
+            dataSource={monthlyRows}
+            columns={monthlyColumns}
+            rowKey="month"
+            loading={summaryLoading}
+            pagination={false}
+            size="small"
+          />
+        </Card>
+      </section>
+
+      {/* Row 3 — account + inventory quick stats */}
+      <section>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} sm={12} lg={6}>
             <Card className="h-full border-sky-900/10 shadow-sm">
               <Statistic
                 title="เครดิตคงเหลือ"
@@ -107,11 +372,11 @@ export function DashboardPage() {
                 prefix={<ThunderboltOutlined />}
               />
               <Text type="secondary" className="!text-xs">
-                ใช้สำหรับฟีเจอร์ SaaS เช่น SMS แจ้งเตือน, ออกบิล ฯลฯ
+                ใช้สำหรับฟีเจอร์ SaaS เช่น SMS, ออกบิล
               </Text>
             </Card>
           </Col>
-          <Col xs={24} sm={12} lg={8}>
+          <Col xs={24} sm={12} lg={6}>
             <Card className="h-full border-sky-900/10 shadow-sm">
               <Statistic
                 title="หอพักที่เป็นเจ้าของ"
@@ -125,21 +390,40 @@ export function DashboardPage() {
               </Link>
             </Card>
           </Col>
-          <Col xs={24} sm={24} lg={8}>
+          <Col xs={24} sm={12} lg={6}>
             <Card className="h-full border-sky-900/10 shadow-sm">
               <Statistic
                 title="จำนวนห้องรวม"
                 value={totalRooms}
-                prefix={<TeamOutlined />}
+                prefix={<HomeOutlined />}
               />
               <Text type="secondary" className="!text-xs">
-                รวมจำนวนห้องของทุกหอพักที่คุณเป็นเจ้าของ
+                รวมทุกหอพักที่คุณเป็นเจ้าของ
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={6}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="ห้องว่าง"
+                value={vacantRooms}
+                valueStyle={{ color: '#1e5a8a' }}
+                prefix={<UnlockOutlined />}
+                suffix={
+                  <span className="text-sm font-normal text-slate-400">
+                    / {totalRooms}
+                  </span>
+                }
+              />
+              <Text type="secondary" className="!text-xs">
+                มีผู้เช่าแล้ว {Math.max(0, totalRooms - vacantRooms)} ห้อง
               </Text>
             </Card>
           </Col>
         </Row>
       </section>
 
+      {/* Row 4 — Recent apartments with quick link to finance */}
       <section>
         <div className="mb-4 flex items-center justify-between">
           <Title level={4} className="!mb-0">
@@ -156,9 +440,7 @@ export function DashboardPage() {
           </Card>
         ) : items.length === 0 ? (
           <Card className="border-sky-900/10">
-            <Empty
-              description="ยังไม่มีหอพัก — เริ่มต้นโดยการเพิ่มหอพักแรกของคุณ"
-            >
+            <Empty description="ยังไม่มีหอพัก — เริ่มต้นโดยการเพิ่มหอพักแรกของคุณ">
               <Link to="/apartments">
                 <Button type="primary">เพิ่มหอพัก</Button>
               </Link>
@@ -169,28 +451,53 @@ export function DashboardPage() {
             {items.slice(0, 3).map((a) => (
               <Col xs={24} md={12} lg={8} key={a.id}>
                 <Card
-                  className="h-full border-sky-900/10 shadow-sm"
-                  title={a.name}
-                  extra={
-                    <Text type="secondary" className="!text-xs">
-                      {a.totalRooms} ห้อง
-                    </Text>
+                  className="h-full border-sky-900/10 shadow-sm transition-shadow hover:shadow-md"
+                  title={
+                    <Space>
+                      <HomeOutlined className="text-[#1e5a8a]" />
+                      <span>{a.name}</span>
+                    </Space>
                   }
+                  actions={[
+                    <Link key="rooms" to={`/apartments/${a.id}/rooms`}>
+                      <Button type="text">ห้องพัก</Button>
+                    </Link>,
+                    <Link key="fin" to={`/apartments/${a.id}/finance`}>
+                      <Button type="text" icon={<DollarCircleOutlined />}>
+                        การเงิน
+                      </Button>
+                    </Link>,
+                  ]}
                 >
-                  <Paragraph
-                    className="!mb-1 text-sm text-slate-600"
-                    ellipsis={{ rows: 2 }}
-                  >
-                    {a.address || 'ยังไม่ได้ระบุที่อยู่'}
-                  </Paragraph>
-                  {a.description ? (
-                    <Paragraph
-                      className="!mb-0 text-xs text-slate-500"
-                      ellipsis={{ rows: 2 }}
-                    >
-                      {a.description}
-                    </Paragraph>
-                  ) : null}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-slate-500">ห้องทั้งหมด</span>
+                      <span className="font-semibold text-slate-800">
+                        {a.totalRooms}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-slate-500">ห้องว่าง</span>
+                      <span className="font-semibold text-[#1e5a8a]">
+                        {a.availableRooms}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                      <div>
+                        <div className="text-slate-500">ค่าเช่า/ห้อง</div>
+                        <div className="font-semibold text-slate-800">
+                          {a.monthlyRate > 0 ? thb.format(a.monthlyRate) : '—'}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-slate-500">ไฟ/น้ำ</div>
+                        <div className="font-semibold text-slate-800">
+                          {a.electricRate > 0 ? a.electricRate : '—'} /{' '}
+                          {a.waterRate > 0 ? a.waterRate : '—'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </Card>
               </Col>
             ))}
@@ -198,6 +505,7 @@ export function DashboardPage() {
         )}
       </section>
 
+      {/* Row 5 — Features */}
       <section>
         <Title level={4} className="!mb-4">
           ฟีเจอร์ที่ช่วยให้งานคุณง่ายขึ้น

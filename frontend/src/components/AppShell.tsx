@@ -5,6 +5,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom'
 import sabaiHorLogo from '../img/SabaiHorLogo.png'
 import type { StoredUser } from '../lib/authStorage'
 import { logout } from '../lib/auth'
+import { BrandText } from './BrandText'
 
 type Props = {
   user: StoredUser
@@ -25,7 +26,7 @@ export function AppShell({ user, children }: Props) {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-sky-50/90 via-white to-emerald-50/40">
+    <div className="flex min-h-screen flex-col bg-gradient-to-b from-sky-50/90 via-white to-emerald-50/40">
       <header className="sticky top-0 z-10 border-b border-sky-900/5 bg-white/80 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <Link to="/" className="flex items-center gap-3">
@@ -34,8 +35,8 @@ export function AppShell({ user, children }: Props) {
               alt="สบายหอ"
               className="h-10 w-auto object-contain"
             />
-            <span className="hidden text-lg font-semibold text-slate-800 sm:inline">
-              สบายหอ
+            <span className="hidden sm:inline">
+              <BrandText />
             </span>
           </Link>
 
@@ -84,12 +85,12 @@ export function AppShell({ user, children }: Props) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
         {children}
       </main>
 
       <footer className="border-t border-sky-900/5 bg-white/60 py-6 text-center text-sm text-slate-500">
-        © {new Date().getFullYear()} สบายหอ · SabaiHor
+        © {new Date().getFullYear()} <BrandText size="sm" /> · SabaiHor
       </footer>
     </div>
   )

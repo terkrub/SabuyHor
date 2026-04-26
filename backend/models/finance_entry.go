@@ -1,0 +1,94 @@
+package models
+
+import (
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// FinanceEntryType distinguishes income (money flowing in) from expense
+// (money flowing out). Stored as a string so it's human-readable in Mongo.
+type FinanceEntryType string
+
+const (
+	FinanceTypeIncome  FinanceEntryType = "income"
+	FinanceTypeExpense FinanceEntryType = "expense"
+)
+
+// FinanceEntryStatus tracks whether the money has actually changed hands.
+// For income, "pending" represents ค้างชำระ (outstanding rent etc.); for
+// expense it represents a scheduled but not-yet-paid bill.
+type FinanceEntryStatus string
+
+const (
+	FinanceStatusPaid    FinanceEntryStatus = "paid"
+	FinanceStatusPending FinanceEntryStatus = "pending"
+)
+
+// FinanceEntry is a single line item in an apartment's monthly ledger.
+// Owner-scoped so queries never leak across accounts.
+type FinanceEntry struct {
+	ID          bson.ObjectID      `bson:"_id,omitempty" json:"id"`
+	OwnerID     bson.ObjectID      `bson:"owner_id" json:"ownerId"`
+	ApartmentID bson.ObjectID      `bson:"apartment_id" json:"apartmentId"`
+	Type        FinanceEntryType   `bson:"type" json:"type"`
+	Status      FinanceEntryStatus `bson:"status" json:"status"`
+	Category    string             `bson:"category,omitempty" json:"category"`
+	Description string             `bson:"description,omitempty" json:"description"`
+	// Amount is stored in whole THB (no decimals) for simplicity.
+	Amount int64 `bson:"amount" json:"amount"`
+	// Year/Month are the reporting period this entry belongs to — separate
+	// from OccurredAt so a payment received in April for March's rent can
+	// still be attributed to March.
+	Year  int `bson:"year" json:"year"`
+	Month int `bson:"month" json:"month"`
+	// OccurredAt is the actual transaction date the user selected.
+	OccurredAt time.Time `bson:"occurred_at" json:"occurredAt"`
+	CreatedAt  time.Time `bson:"created_at" json:"createdAt"`
+	UpdatedAt  time.Time `bson:"updated_at" json:"updatedAt"`
+}
+
+type CreateFinanceEntryRequest struct {
+	Type        FinanceEntryType   `json:"type"`
+	Status      FinanceEntryStatus `json:"status"`
+	Category    string             `json:"category"`
+	Description string             `json:"description"`
+	Amount      int64              `json:"amount"`
+	Year        int                `json:"year"`
+	Month       int                `json:"month"`
+	OccurredAt  *time.Time         `json:"occurredAt"`
+}
+
+type UpdateFinanceEntryRequest struct {
+	Type        *FinanceEntryType   `json:"type"`
+	Status      *FinanceEntryStatus `json:"status"`
+	Category    *string             `json:"category"`
+	Description *string             `json:"description"`
+	Amount      *int64              `json:"amount"`
+	Year        *int                `json:"year"`
+	Month       *int                `json:"month"`
+	OccurredAt  *time.Time          `json:"occurredAt"`
+}
+
+// MonthlyFinanceBucket summarises a single month of activity.
+// Income = paid income only; Outstanding = pending income.
+type MonthlyFinanceBucket struct {
+	Month       int   `json:"month"`
+	Income      int64 `json:"income"`
+	Expense     int64 `json:"expense"`
+	Outstanding int64 `json:"outstanding"`
+	Net         int64 `json:"net"`
+}
+
+// FinanceSummary is what the dashboard renders. It aggregates across every
+// apartment the owner has, for a given year.
+type FinanceSummary struct {
+	Year        int                    `json:"year"`
+	Income      int64                  `json:"income"`
+	Expense     int64                  `json:"expense"`
+	Balance     int64                  `json:"balance"`
+	Outstanding int64                  `json:"outstanding"`
+	VacantRooms int64                  `json:"vacantRooms"`
+	TotalRooms  int64                  `json:"totalRooms"`
+	Monthly     []MonthlyFinanceBucket `json:"monthly"`
+}

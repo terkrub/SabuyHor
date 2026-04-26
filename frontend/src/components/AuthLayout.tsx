@@ -8,6 +8,7 @@ import { Typography } from 'antd'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import sabaiHorLogo from '../img/SabaiHorLogo.png'
+import { BrandText } from './BrandText'
 
 type Props = {
   title: string
@@ -68,7 +69,7 @@ export function AuthLayout({ title, subtitle, children, footer }: Props) {
                 className="h-11 w-11 rounded-xl bg-white p-1.5 shadow-sm"
               />
               <span className="text-xl font-semibold tracking-wide">
-                สบายหอ
+                <BrandText size="lg" light />
               </span>
             </Link>
 
@@ -108,7 +109,7 @@ export function AuthLayout({ title, subtitle, children, footer }: Props) {
             <div className="flex items-center gap-2 text-xs text-white/55">
               <CheckCircleFilled className="text-emerald-300/80" />
               <span>
-                © {new Date().getFullYear()} สบายหอ · SabaiHor — ข้อมูลปลอดภัย
+                © {new Date().getFullYear()} <BrandText size="sm" light /> · SabaiHor — ข้อมูลปลอดภัย
                 เข้ารหัสทุกบัญชี
               </span>
             </div>
@@ -137,7 +138,7 @@ export function AuthLayout({ title, subtitle, children, footer }: Props) {
                   className="h-12 w-12 rounded-xl bg-white p-1.5 shadow-sm ring-1 ring-slate-900/5"
                 />
                 <span className="text-xl font-semibold text-slate-800">
-                  สบายหอ
+                  <BrandText size="lg" />
                 </span>
               </Link>
             </div>
@@ -165,7 +166,7 @@ export function AuthLayout({ title, subtitle, children, footer }: Props) {
             ) : null}
 
             <p className="mt-10 text-center text-xs text-slate-400 lg:hidden">
-              © {new Date().getFullYear()} สบายหอ · SabaiHor
+              © {new Date().getFullYear()} <BrandText size="sm" /> · SabaiHor
             </p>
           </div>
         </main>

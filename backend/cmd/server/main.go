@@ -40,6 +40,9 @@ func main() {
 	userRepo := repositories.NewUserRepository(mongo.Database)
 	apartmentRepo := repositories.NewApartmentRepository(mongo.Database)
 	creditsTxRepo := repositories.NewCreditTransactionRepository(mongo.Database)
+	roomRepo := repositories.NewRoomRepository(mongo.Database)
+	financeRepo := repositories.NewFinanceRepository(mongo.Database)
+	billTemplateRepo := repositories.NewBillTemplateRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -50,18 +53,33 @@ func main() {
 	if err := creditsTxRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create credit_transactions indexes: %v", err)
 	}
+	if err := roomRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create room indexes: %v", err)
+	}
+	if err := financeRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create finance indexes: %v", err)
+	}
+	if err := billTemplateRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create bill_template indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
-	apartmentCtrl := controllers.NewApartmentController(apartmentRepo)
+	apartmentCtrl := controllers.NewApartmentController(apartmentRepo, roomRepo, financeRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
+	roomCtrl := controllers.NewRoomController(roomRepo, apartmentRepo)
+	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
+	billTemplateCtrl := controllers.NewBillTemplateController(billTemplateRepo, apartmentRepo)
 
 	handler := routes.Register(routes.Dependencies{
-		Health:    healthCtrl,
-		Auth:      authCtrl,
-		Apartment: apartmentCtrl,
-		Credits:   creditsCtrl,
-		JWTSecret: cfg.JWTSecret,
+		Health:       healthCtrl,
+		Auth:         authCtrl,
+		Apartment:    apartmentCtrl,
+		Credits:      creditsCtrl,
+		Room:         roomCtrl,
+		Finance:      financeCtrl,
+		BillTemplate: billTemplateCtrl,
+		JWTSecret:    cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 

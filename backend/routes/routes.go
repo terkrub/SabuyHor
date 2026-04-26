@@ -8,11 +8,14 @@ import (
 )
 
 type Dependencies struct {
-	Health    *controllers.HealthController
-	Auth      *controllers.AuthController
-	Apartment *controllers.ApartmentController
-	Credits   *controllers.CreditsController
-	JWTSecret string
+	Health       *controllers.HealthController
+	Auth         *controllers.AuthController
+	Apartment    *controllers.ApartmentController
+	Credits      *controllers.CreditsController
+	Room         *controllers.RoomController
+	Finance      *controllers.FinanceController
+	BillTemplate *controllers.BillTemplateController
+	JWTSecret    string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -43,6 +46,28 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/credits", deps.Credits.Balance)
 	protected("GET /api/credits/transactions", deps.Credits.History)
 	protected("POST /api/credits/topup", deps.Credits.Topup)
+
+	// Rooms are always addressed relative to the apartment they belong to
+	// (path-scoped), so ownership is verified both by {apartmentId} and the
+	// JWT owner_id before any write happens.
+	protected("GET /api/apartments/{apartmentId}/rooms", deps.Room.List)
+	protected("POST /api/apartments/{apartmentId}/rooms", deps.Room.Create)
+	protected("POST /api/apartments/{apartmentId}/rooms/bulk", deps.Room.BulkCreate)
+	protected("PUT /api/rooms/{id}", deps.Room.Update)
+	protected("DELETE /api/rooms/{id}", deps.Room.Delete)
+
+	// Finance ledger: apartment-scoped list/create, entry-scoped update/delete.
+	protected("GET /api/finance/summary", deps.Finance.Summary)
+	protected("GET /api/apartments/{apartmentId}/finance", deps.Finance.List)
+	protected("POST /api/apartments/{apartmentId}/finance", deps.Finance.Create)
+	protected("GET /api/apartments/{apartmentId}/finance/summary", deps.Finance.ApartmentSummary)
+	protected("PUT /api/finance/{id}", deps.Finance.Update)
+	protected("DELETE /api/finance/{id}", deps.Finance.Delete)
+
+	// Bill template — per-apartment customisation for invoice generation.
+	protected("GET /api/apartments/{apartmentId}/bill-template", deps.BillTemplate.Get)
+	protected("PUT /api/apartments/{apartmentId}/bill-template", deps.BillTemplate.Upsert)
+	protected("POST /api/apartments/{apartmentId}/bill-template/generate", deps.BillTemplate.GenerateBill)
 
 	return mux
 }

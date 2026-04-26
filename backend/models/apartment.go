@@ -9,14 +9,21 @@ import (
 // Apartment is a building/property owned by a user (SaaS tenant).
 // Every record is scoped to OwnerID so a user only sees their own apartments.
 type Apartment struct {
-	ID          bson.ObjectID `bson:"_id,omitempty" json:"id"`
-	OwnerID     bson.ObjectID `bson:"owner_id" json:"ownerId"`
-	Name        string        `bson:"name" json:"name"`
-	Address     string        `bson:"address,omitempty" json:"address,omitempty"`
-	Description string        `bson:"description,omitempty" json:"description,omitempty"`
-	TotalRooms  int           `bson:"total_rooms" json:"totalRooms"`
-	CreatedAt   time.Time     `bson:"created_at" json:"createdAt"`
-	UpdatedAt   time.Time     `bson:"updated_at" json:"updatedAt"`
+	ID             bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	OwnerID        bson.ObjectID `bson:"owner_id" json:"ownerId"`
+	Name           string        `bson:"name" json:"name"`
+	Address        string        `bson:"address,omitempty" json:"address,omitempty"`
+	Description    string        `bson:"description,omitempty" json:"description,omitempty"`
+	TotalRooms     int           `bson:"total_rooms" json:"totalRooms"`
+	AvailableRooms int           `bson:"available_rooms" json:"availableRooms"`
+	// MonthlyRate is the per-room asking price per month, in THB (no decimals).
+	MonthlyRate int64 `bson:"monthly_rate" json:"monthlyRate"`
+	// WaterRate is THB per water unit (m³). May have decimals (e.g. 18.50).
+	WaterRate float64 `bson:"water_rate" json:"waterRate"`
+	// ElectricRate is THB per electric unit (kWh). May have decimals.
+	ElectricRate float64   `bson:"electric_rate" json:"electricRate"`
+	CreatedAt    time.Time `bson:"created_at" json:"createdAt"`
+	UpdatedAt    time.Time `bson:"updated_at" json:"updatedAt"`
 }
 
 type CreateApartmentRequest struct {
@@ -24,11 +31,22 @@ type CreateApartmentRequest struct {
 	Address     string `json:"address"`
 	Description string `json:"description"`
 	TotalRooms  int    `json:"totalRooms"`
+	// AvailableRooms is optional. When nil, the controller defaults it to
+	// TotalRooms so a freshly created apartment starts fully vacant. The
+	// eventual Room model will keep this value in sync automatically.
+	AvailableRooms *int    `json:"availableRooms,omitempty"`
+	MonthlyRate    int64   `json:"monthlyRate"`
+	WaterRate      float64 `json:"waterRate"`
+	ElectricRate   float64 `json:"electricRate"`
 }
 
 type UpdateApartmentRequest struct {
-	Name        *string `json:"name"`
-	Address     *string `json:"address"`
-	Description *string `json:"description"`
-	TotalRooms  *int    `json:"totalRooms"`
+	Name           *string  `json:"name"`
+	Address        *string  `json:"address"`
+	Description    *string  `json:"description"`
+	TotalRooms     *int     `json:"totalRooms"`
+	AvailableRooms *int     `json:"availableRooms"`
+	MonthlyRate    *int64   `json:"monthlyRate"`
+	WaterRate      *float64 `json:"waterRate"`
+	ElectricRate   *float64 `json:"electricRate"`
 }

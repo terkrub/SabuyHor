@@ -7,3 +7,85 @@ body {
 #root {
   min-height: 100vh;
 }
+
+/* ─── Print Styles ─────────────────────────────────────────────────────────── */
+@media print {
+  /* Hide everything except the bill */
+  .no-print,
+  header,
+  footer,
+  nav,
+  .ant-breadcrumb,
+  .ant-tabs-nav,
+  .ant-btn {
+    display: none !important;
+  }
+
+  body {
+    background: white !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  #root {
+    min-height: auto;
+  }
+
+  .bill-print-container {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .bill-print-page {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 10mm !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  /* Ensure table colors print */
+  table th,
+  table td {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Avoid page breaks inside elements */
+  .bill-print-page table,
+  .bill-print-page div {
+    page-break-inside: avoid;
+  }
+}
+
+/* ─── Responsive helpers ───────────────────────────────────────────────────── */
+
+/* Ensure touch targets are big enough on mobile */
+@media (max-width: 640px) {
+  .ant-input,
+  .ant-input-number,
+  .ant-select-selector,
+  .ant-picker {
+    min-height: 40px !important;
+  }
+
+  .ant-btn {
+    min-height: 36px;
+  }
+
+  /* Stack breadcrumbs on very small screens */
+  .ant-breadcrumb {
+    font-size: 12px;
+  }
+}
+
+/* Bill preview scaling on small screens */
+@media (max-width: 480px) {
+  .bill-preview-scale {
+    transform: scale(0.85);
+    transform-origin: top center;
+    margin-bottom: -10%;
+  }
+}
+

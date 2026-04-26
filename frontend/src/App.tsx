@@ -10,6 +10,19 @@ const DashboardPage = lazy(() =>
 const ApartmentsPage = lazy(() =>
   import('./pages/ApartmentsPage').then((m) => ({ default: m.ApartmentsPage })),
 )
+const RoomsPage = lazy(() =>
+  import('./pages/RoomsPage').then((m) => ({ default: m.RoomsPage })),
+)
+const ApartmentFinancePage = lazy(() =>
+  import('./pages/ApartmentFinancePage').then((m) => ({
+    default: m.ApartmentFinancePage,
+  })),
+)
+const BillTemplatePage = lazy(() =>
+  import('./pages/BillTemplatePage').then((m) => ({
+    default: m.BillTemplatePage,
+  })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
 )
@@ -39,6 +52,30 @@ function App() {
               element={
                 <ProtectedRoute>
                   <ApartmentsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/rooms"
+              element={
+                <ProtectedRoute>
+                  <RoomsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/finance"
+              element={
+                <ProtectedRoute>
+                  <ApartmentFinancePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/bill-template"
+              element={
+                <ProtectedRoute>
+                  <BillTemplatePage />
                 </ProtectedRoute>
               }
             />
