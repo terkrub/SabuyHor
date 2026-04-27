@@ -245,6 +245,69 @@ export function DashboardPage() {
         />
       </section>
 
+      {/* account + inventory quick stats */}
+      <section>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} sm={12} lg={6}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="เครดิตคงเหลือ"
+                value={user?.credits ?? 0}
+                valueStyle={{ color: '#0f766e' }}
+                prefix={<ThunderboltOutlined />}
+              />
+              <Text type="secondary" className="!text-xs">
+                ใช้สำหรับฟีเจอร์ SaaS เช่น SMS, ออกบิล
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={6}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="หอพักที่เป็นเจ้าของ"
+                value={items?.length ?? 0}
+                prefix={<AppstoreOutlined />}
+              />
+              <Link to="/apartments">
+                <Button type="link" className="!px-0">
+                  จัดการหอพัก <ArrowRightOutlined />
+                </Button>
+              </Link>
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={6}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="จำนวนห้องรวม"
+                value={totalRooms}
+                prefix={<HomeOutlined />}
+              />
+              <Text type="secondary" className="!text-xs">
+                รวมทุกหอพักที่คุณเป็นเจ้าของ
+              </Text>
+            </Card>
+          </Col>
+          <Col xs={24} sm={12} lg={6}>
+            <Card className="h-full border-sky-900/10 shadow-sm">
+              <Statistic
+                title="ห้องว่าง"
+                value={vacantRooms}
+                valueStyle={{ color: '#1e5a8a' }}
+                prefix={<UnlockOutlined />}
+                suffix={
+                  <span className="text-sm font-normal text-slate-400">
+                    / {totalRooms}
+                  </span>
+                }
+              />
+              <Text type="secondary" className="!text-xs">
+                มีผู้เช่าแล้ว {Math.max(0, totalRooms - vacantRooms)} ห้อง
+              </Text>
+            </Card>
+          </Col>
+        </Row>
+      </section>
+
       {/* Row 1 — The 5 finance KPIs matching user's mock-up */}
       <section>
         <Row gutter={[16, 16]}>
@@ -360,68 +423,6 @@ export function DashboardPage() {
         </Card>
       </section>
 
-      {/* Row 3 — account + inventory quick stats */}
-      <section>
-        <Row gutter={[16, 16]}>
-          <Col xs={24} sm={12} lg={6}>
-            <Card className="h-full border-sky-900/10 shadow-sm">
-              <Statistic
-                title="เครดิตคงเหลือ"
-                value={user?.credits ?? 0}
-                valueStyle={{ color: '#0f766e' }}
-                prefix={<ThunderboltOutlined />}
-              />
-              <Text type="secondary" className="!text-xs">
-                ใช้สำหรับฟีเจอร์ SaaS เช่น SMS, ออกบิล
-              </Text>
-            </Card>
-          </Col>
-          <Col xs={24} sm={12} lg={6}>
-            <Card className="h-full border-sky-900/10 shadow-sm">
-              <Statistic
-                title="หอพักที่เป็นเจ้าของ"
-                value={items?.length ?? 0}
-                prefix={<AppstoreOutlined />}
-              />
-              <Link to="/apartments">
-                <Button type="link" className="!px-0">
-                  จัดการหอพัก <ArrowRightOutlined />
-                </Button>
-              </Link>
-            </Card>
-          </Col>
-          <Col xs={24} sm={12} lg={6}>
-            <Card className="h-full border-sky-900/10 shadow-sm">
-              <Statistic
-                title="จำนวนห้องรวม"
-                value={totalRooms}
-                prefix={<HomeOutlined />}
-              />
-              <Text type="secondary" className="!text-xs">
-                รวมทุกหอพักที่คุณเป็นเจ้าของ
-              </Text>
-            </Card>
-          </Col>
-          <Col xs={24} sm={12} lg={6}>
-            <Card className="h-full border-sky-900/10 shadow-sm">
-              <Statistic
-                title="ห้องว่าง"
-                value={vacantRooms}
-                valueStyle={{ color: '#1e5a8a' }}
-                prefix={<UnlockOutlined />}
-                suffix={
-                  <span className="text-sm font-normal text-slate-400">
-                    / {totalRooms}
-                  </span>
-                }
-              />
-              <Text type="secondary" className="!text-xs">
-                มีผู้เช่าแล้ว {Math.max(0, totalRooms - vacantRooms)} ห้อง
-              </Text>
-            </Card>
-          </Col>
-        </Row>
-      </section>
 
       {/* Row 4 — Recent apartments with quick link to finance */}
       <section>

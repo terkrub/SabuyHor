@@ -11,7 +11,6 @@ import {
   Typography,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useEffect } from 'react'
 import { rooms, type CreateRoomInput, type Room, type UpdateRoomInput } from '../lib/rooms'
 import {
   THAI_DATE_PICKER_FORMAT,
@@ -29,6 +28,7 @@ type FormValues = {
   keyCards?: number
   deposit?: number
   backupCode?: string
+  roomPrice?: number | null
 }
 
 type Props = {
@@ -51,29 +51,13 @@ export function RoomEditModal({
   const { message } = AntApp.useApp()
   const [form] = Form.useForm<FormValues>()
 
-  useEffect(() => {
-    if (!open) return
-    if (mode === 'edit' && room) {
-      form.setFieldsValue({
-        number: room.number,
-        tenantName: room.tenantName,
-        tenantPhone: room.tenantPhone,
-        moveInAt: room.moveInAt ? dayjs(room.moveInAt) : null,
-        moveOutAt: room.moveOutAt ? dayjs(room.moveOutAt) : null,
-        keyCards: room.keyCards,
-        deposit: room.deposit,
-        backupCode: room.backupCode,
-      })
-    } else {
-      form.resetFields()
-    }
-  }, [open, mode, room, form])
+
 
   async function handleSubmit() {
     try {
       const v = await form.validateFields()
       const payload: CreateRoomInput & UpdateRoomInput = {
-        number: v.number.trim(),
+        number: mode === 'edit' && room ? room.number : (v.number?.trim() ?? ''),
         tenantName: v.tenantName?.trim() ?? '',
         tenantPhone: v.tenantPhone?.trim() ?? '',
         moveInAt: v.moveInAt ? v.moveInAt.toISOString() : null,
@@ -81,6 +65,7 @@ export function RoomEditModal({
         keyCards: v.keyCards ?? 0,
         deposit: v.deposit ?? 0,
         backupCode: v.backupCode?.trim() ?? '',
+        roomPrice: v.roomPrice === null ? -1 : v.roomPrice,
       }
       let saved: Room
       if (mode === 'edit' && room) {
@@ -114,16 +99,32 @@ export function RoomEditModal({
       <Form<FormValues>
         form={form}
         layout="vertical"
-        initialValues={{ keyCards: 0, deposit: 0 }}
+        initialValues={
+          mode === 'edit' && room
+            ? {
+                number: room.number,
+                tenantName: room.tenantName,
+                tenantPhone: room.tenantPhone,
+                moveInAt: room.moveInAt ? dayjs(room.moveInAt) : null,
+                moveOutAt: room.moveOutAt ? dayjs(room.moveOutAt) : null,
+                keyCards: room.keyCards,
+                deposit: room.deposit,
+                backupCode: room.backupCode,
+                roomPrice: room.roomPrice ?? null,
+              }
+            : { keyCards: 0, deposit: 0 }
+        }
         preserve={false}
       >
-        <Form.Item
-          name="number"
-          label="หมายเลขห้อง"
-          rules={[{ required: true, message: 'กรุณากรอกหมายเลขห้อง' }]}
-        >
-          <Input placeholder="เช่น 101, A01" />
-        </Form.Item>
+        {mode === 'create' && (
+          <Form.Item
+            name="number"
+            label="หมายเลขห้อง"
+            rules={[{ required: true, message: 'กรุณากรอกหมายเลขห้อง' }]}
+          >
+            <Input placeholder="เช่น 101, A01" />
+          </Form.Item>
+        )}
 
         <Divider titlePlacement="start" plain>
           <Title level={5} className="!mb-0 !text-slate-600">
@@ -190,6 +191,11 @@ export function RoomEditModal({
           <Col xs={24} sm={8}>
             <Form.Item name="backupCode" label="รหัสสำรอง">
               <Input placeholder="เช่น 4521" maxLength={32} />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={8}>
+            <Form.Item name="roomPrice" label="ค่าเช่าห้อง (พิเศษ)">
+              <InputNumber min={0} step={100} className="!w-full" addonAfter="บาท" placeholder="ตามราคาหอพัก" />
             </Form.Item>
           </Col>
         </Row>

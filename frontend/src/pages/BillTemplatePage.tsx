@@ -41,8 +41,8 @@ import {
   type BillTemplate,
   type GeneratedBill,
 } from '../lib/billTemplate'
-import { GenerateBillModal } from '../components/GenerateBillModal'
 import { BillPrintView } from '../components/BillPrintView'
+import { BillGeneratorPanel } from '../components/BillGeneratorPanel'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -94,8 +94,7 @@ export function BillTemplatePage() {
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState('edit')
   const initialRef = useRef<BillTemplate | null>(null)
-  const [generateOpen, setGenerateOpen] = useState(false)
-  const [generatedBill, setGeneratedBill] = useState<GeneratedBill | null>(null)
+  const [generatedBills, setGeneratedBills] = useState<GeneratedBill[] | null>(null)
 
   // Load apartment + template
   useEffect(() => {
@@ -231,12 +230,13 @@ export function BillTemplatePage() {
     return tpl.items.reduce((sum, it) => sum + computeLineTotal(it, it.defaultQty), 0)
   }, [tpl])
 
-  // Show generated bill print view
-  if (generatedBill) {
+  // ─── Render ───────────────────────────────────────────────────────────────
+
+  if (generatedBills && generatedBills.length > 0) {
     return (
       <BillPrintView
-        bill={generatedBill}
-        onClose={() => setGeneratedBill(null)}
+        bills={generatedBills}
+        onBack={() => setGeneratedBills(null)}
       />
     )
   }
@@ -463,53 +463,67 @@ export function BillTemplatePage() {
             </Paragraph>
           </div>
         </div>
-        <Space wrap>
-          <Button
-            icon={<PrinterOutlined />}
-            onClick={() => setGenerateOpen(true)}
-            size="large"
-            className="!border-[#0f766e] !text-[#0f766e] hover:!bg-[#0f766e]/5"
-          >
-            สร้างบิล
-          </Button>
-          <Tooltip title="รีเซ็ตเป็นค่าเริ่มต้น">
-            <Button icon={<ReloadOutlined />} onClick={handleReset}>รีเซ็ต</Button>
-          </Tooltip>
-          <Button type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving} size="large">
-            บันทึก
-          </Button>
-        </Space>
+        {activeTab !== 'generate' && (
+          <Space wrap>
+            <Tooltip title="รีเซ็ตเป็นค่าเริ่มต้น">
+              <Button icon={<ReloadOutlined />} onClick={handleReset}>รีเซ็ต</Button>
+            </Tooltip>
+            <Button type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving} size="large">
+              บันทึก
+            </Button>
+          </Space>
+        )}
       </div>
 
-      {/* Desktop: side-by-side / Mobile: tabs */}
-      <div className="hidden lg:grid lg:grid-cols-2 lg:gap-5">
-        <div>{editorPanel}</div>
-        <div className="sticky top-20 self-start">
-          <Card title={<><EyeOutlined className="mr-2" />ตัวอย่างบิล</>} className="border-sky-900/10">
-            {previewPanel}
-          </Card>
-        </div>
-      </div>
-
-      <div className="lg:hidden">
+      {/* Tab bar */}
+      <div className="lg:hidden mb-4">
         <Tabs
           activeKey={activeTab}
           onChange={setActiveTab}
           items={[
-            { key: 'edit', label: <><FormOutlined /> แก้ไข</>, children: editorPanel },
-            { key: 'preview', label: <><EyeOutlined /> ตัวอย่าง</>, children: previewPanel },
+            { key: 'edit', label: <><FormOutlined /> แก้ไข</> },
+            { key: 'preview', label: <><EyeOutlined /> ตัวอย่าง</> },
+            { key: 'generate', label: <><PrinterOutlined /> สร้างบิล</> },
           ]}
         />
       </div>
 
-      {/* Generate Bill Modal */}
-      <GenerateBillModal
-        open={generateOpen}
-        apartmentId={apartmentId}
-        tpl={tpl}
-        onClose={() => setGenerateOpen(false)}
-        onGenerated={(bill) => setGeneratedBill(bill)}
-      />
+      {/* Desktop generate tab button */}
+      <div className="hidden lg:block mb-6">
+        <Tabs
+          activeKey={activeTab}
+          onChange={setActiveTab}
+          items={[
+            { key: 'edit', label: <><FormOutlined /> แก้ไข / ตัวอย่าง</> },
+            { key: 'generate', label: <><PrinterOutlined /> สร้างบิล</> },
+          ]}
+        />
+      </div>
+
+      {/* Desktop: side-by-side / Mobile: tabs */}
+      {activeTab === 'generate' ? (
+        <BillGeneratorPanel
+          apartmentId={apartmentId}
+          tpl={tpl}
+          onGenerated={(bills) => setGeneratedBills(bills)}
+        />
+      ) : (
+        <>
+          <div className="hidden lg:grid lg:grid-cols-2 lg:gap-5">
+            <div>{editorPanel}</div>
+            <div className="sticky top-20 self-start">
+              <Card title={<><EyeOutlined className="mr-2" />ตัวอย่างบิล</>} className="border-sky-900/10">
+                {previewPanel}
+              </Card>
+            </div>
+          </div>
+
+          <div className="lg:hidden">
+            {activeTab === 'edit' && editorPanel}
+            {activeTab === 'preview' && previewPanel}
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -525,7 +539,7 @@ function BillPreview({ tpl, grandTotal }: { tpl: BillTemplate; grandTotal: numbe
       {/* Header */}
       <div className="mb-3 border-b-2 border-[#1e5a8a] pb-3 text-center">
         {tpl.logoDataUrl && (
-          <img src={tpl.logoDataUrl} alt="logo" className="mx-auto mb-2 h-12 w-12 rounded object-contain" />
+          <img src={tpl.logoDataUrl} alt="logo" className="mx-auto mb-2 h-20 w-20 rounded object-contain" />
         )}
         <div className="text-base font-bold text-slate-900">
           {tpl.title || 'ใบแจ้งหนี้/ใบเสร็จรับเงิน'}

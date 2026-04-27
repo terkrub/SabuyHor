@@ -12,6 +12,7 @@ export type Room = {
   keyCards: number
   deposit: number
   backupCode: string
+  roomPrice?: number
   createdAt: string
   updatedAt: string
 }
@@ -44,6 +45,7 @@ export type CreateRoomInput = {
   keyCards?: number
   deposit?: number
   backupCode?: string
+  roomPrice?: number
 }
 
 export type UpdateRoomInput = Partial<CreateRoomInput>

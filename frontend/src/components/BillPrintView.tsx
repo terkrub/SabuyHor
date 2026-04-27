@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react'
+import { exportBillsToPdf } from '../lib/pdfExport'
 import { type GeneratedBill } from '../lib/billTemplate'
 
 const THAI_MONTHS = [
@@ -13,14 +15,26 @@ const thb = new Intl.NumberFormat('th-TH', {
 })
 
 type Props = {
-  bill: GeneratedBill
-  onClose?: () => void
+  bills: GeneratedBill[]
+  onBack?: () => void
 }
 
-export function BillPrintView({ bill, onClose }: Props) {
+export function BillPrintView({ bills, onBack }: Props) {
+  const pagesRef = useRef<HTMLDivElement>(null)
+  const [pdfLoading, setPdfLoading] = useState(false)
 
-  function handlePrint() {
-    window.print()
+  async function handleDownloadPdf() {
+    if (!pagesRef.current) return
+    setPdfLoading(true)
+    try {
+      const filenames = bills.map(bill => `bill-${bill.roomNumber}-${bill.month}-${bill.year}.pdf`)
+      const zipFilename = bills.length > 0
+        ? `bills-${bills.length}-rooms-${bills[0].month}-${bills[0].year}.zip`
+        : undefined
+      await exportBillsToPdf(pagesRef.current, filenames, zipFilename)
+    } finally {
+      setPdfLoading(false)
+    }
   }
 
   return (
@@ -28,28 +42,31 @@ export function BillPrintView({ bill, onClose }: Props) {
       {/* Print controls — hidden when printing */}
       <div className="no-print sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 shadow-sm sm:px-6">
         <div className="text-sm text-slate-600">
-          ตัวอย่างใบแจ้งหนี้ — <strong>{bill.billNumber}</strong>
+          ตัวอย่างใบแจ้งหนี้ — <strong>{bills.length === 1 ? bills[0].billNumber : `จำนวน ${bills.length} ฉบับ`}</strong>
         </div>
         <div className="flex gap-2">
-          {onClose && (
+          {onBack && (
             <button
-              onClick={onClose}
+              onClick={onBack}
               className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 transition hover:bg-slate-50"
             >
               ← กลับ
             </button>
           )}
           <button
-            onClick={handlePrint}
-            className="rounded-lg bg-[#1e5a8a] px-5 py-2 text-sm font-medium text-white shadow transition hover:bg-[#164a72]"
+            onClick={handleDownloadPdf}
+            disabled={pdfLoading}
+            className="rounded-lg border border-[#1e5a8a] bg-white px-5 py-2 text-sm font-medium text-[#1e5a8a] shadow transition hover:bg-slate-50 disabled:opacity-60"
           >
-            🖨️ พิมพ์ / บันทึก PDF
+            {pdfLoading ? '⏳ กำลังสร้าง...' : '⬇️ ดาวน์โหลด PDF'}
           </button>
         </div>
       </div>
 
-      {/* Bill Document */}
-      <div className="bill-print-page mx-auto my-6 w-full max-w-[210mm] bg-white p-6 shadow-lg sm:my-8 sm:rounded-xl sm:p-10">
+      {/* Pages */}
+      <div ref={pagesRef} className="print-pages">
+        {bills.map((bill, index) => (
+          <div key={bill.billNumber || index} className="pdf-page print-page mx-auto my-6 w-full max-w-[210mm] bg-white p-6 shadow-lg sm:my-8 sm:rounded-xl sm:p-10" style={{ pageBreakAfter: 'always' }}>
         {/* ─── Header ─────────────────────────────────────── */}
         <div className="mb-4 border-b-2 border-[#1e5a8a] pb-4 text-center">
           {bill.logoDataUrl && (
@@ -217,6 +234,8 @@ export function BillPrintView({ bill, onClose }: Props) {
         <div className="mt-6 border-t border-slate-200 pt-4 text-center text-[10px] text-slate-400 sm:text-xs">
           วันที่ออกบิล: {bill.billDate} · เลขที่: {bill.billNumber}
         </div>
+          </div>
+        ))}
       </div>
     </div>
   )

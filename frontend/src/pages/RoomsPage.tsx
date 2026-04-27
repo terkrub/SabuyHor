@@ -177,6 +177,20 @@ export function RoomsPage() {
       width: 100,
     },
     {
+      title: 'ค่าเช่า',
+      dataIndex: 'roomPrice',
+      key: 'roomPrice',
+      align: 'right',
+      render: (v: number | undefined) =>
+        v != null && v >= 0 ? (
+          <span className="font-semibold text-sky-700">{thb.format(v)}</span>
+        ) : (
+          <span className="text-slate-400 italic">
+            {apartment?.monthlyRate ? thb.format(apartment.monthlyRate) : '—'}
+          </span>
+        ),
+    },
+    {
       title: 'เงินมัดจำ',
       dataIndex: 'deposit',
       key: 'deposit',

@@ -140,6 +140,10 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "เงินมัดจำต้องไม่ติดลบ", "invalid_deposit")
 		return
 	}
+	if req.RoomPrice != nil && *req.RoomPrice < 0 {
+		helpers.WriteError(w, http.StatusBadRequest, "ค่าเช่าต้องไม่ติดลบ", "invalid_room_price")
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -155,6 +159,7 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 		KeyCards:    req.KeyCards,
 		Deposit:     req.Deposit,
 		BackupCode:  req.BackupCode,
+		RoomPrice:   req.RoomPrice,
 	}
 	if err := c.Rooms.Create(ctx, rm); err != nil {
 		if repositories.IsDuplicateKey(err) {
@@ -236,6 +241,13 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BackupCode != nil {
 		set["backup_code"] = strings.TrimSpace(*req.BackupCode)
+	}
+	if req.RoomPrice != nil {
+		if *req.RoomPrice < 0 {
+			unset["room_price"] = ""
+		} else {
+			set["room_price"] = *req.RoomPrice
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

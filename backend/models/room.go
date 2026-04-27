@@ -24,6 +24,7 @@ type Room struct {
 	KeyCards   int    `bson:"key_cards" json:"keyCards"`
 	Deposit    int64  `bson:"deposit" json:"deposit"`
 	BackupCode string `bson:"backup_code,omitempty" json:"backupCode"`
+	RoomPrice  *int64 `bson:"room_price,omitempty" json:"roomPrice,omitempty"`
 
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
@@ -65,6 +66,7 @@ type CreateRoomRequest struct {
 	KeyCards    int        `json:"keyCards"`
 	Deposit     int64      `json:"deposit"`
 	BackupCode  string     `json:"backupCode"`
+	RoomPrice   *int64     `json:"roomPrice"`
 }
 
 // UpdateRoomRequest — every field is a pointer so the caller can patch
@@ -78,4 +80,5 @@ type UpdateRoomRequest struct {
 	KeyCards    *int       `json:"keyCards"`
 	Deposit     *int64     `json:"deposit"`
 	BackupCode  *string    `json:"backupCode"`
+	RoomPrice   *int64     `json:"roomPrice"`
 }
