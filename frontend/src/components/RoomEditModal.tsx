@@ -1,5 +1,7 @@
+import { ClearOutlined } from '@ant-design/icons'
 import {
   App as AntApp,
+  Button,
   Col,
   DatePicker,
   Divider,
@@ -11,11 +13,22 @@ import {
   Typography,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
+import { useState } from 'react'
 import { rooms, type CreateRoomInput, type Room, type UpdateRoomInput } from '../lib/rooms'
 import {
   THAI_DATE_PICKER_FORMAT,
   thaiBuddhistPickerLocale,
 } from '../lib/thaiDatePicker'
+
+// Sentinel sent to the backend to mean "clear this date field". The backend
+// (room_controller.go) interprets a non-nil time.Time with IsZero() == true
+// as $unset; nil/null is treated as "no change", which is why we can't just
+// send null when the user clears the picker.
+const ZERO_TIME = '0001-01-01T00:00:00Z'
+
+function dateOrZero(d: Dayjs | null | undefined): string {
+  return d ? d.toISOString() : ZERO_TIME
+}
 
 const { Title } = Typography
 
@@ -48,20 +61,36 @@ export function RoomEditModal({
   onClose,
   onSaved,
 }: Props) {
-  const { message } = AntApp.useApp()
+  const { message, modal } = AntApp.useApp()
   const [form] = Form.useForm<FormValues>()
+  const [submitting, setSubmitting] = useState(false)
+  const [clearing, setClearing] = useState(false)
 
-
+  // Whether there's any rental info worth clearing. Used to hide the
+  // ล้างข้อมูลผู้เช่า button when the room is already vacant. backupCode is
+  // intentionally excluded — it's a room property (door/keypad code), not
+  // tenant data, so clearing-tenant doesn't touch it.
+  const hasRentalInfo = !!(
+    room && (
+      room.tenantName?.trim() ||
+      room.tenantPhone?.trim() ||
+      room.moveInAt ||
+      room.moveOutAt ||
+      (room.deposit && room.deposit > 0) ||
+      (room.keyCards && room.keyCards > 0)
+    )
+  )
 
   async function handleSubmit() {
+    setSubmitting(true)
     try {
       const v = await form.validateFields()
       const payload: CreateRoomInput & UpdateRoomInput = {
         number: mode === 'edit' && room ? room.number : (v.number?.trim() ?? ''),
         tenantName: v.tenantName?.trim() ?? '',
         tenantPhone: v.tenantPhone?.trim() ?? '',
-        moveInAt: v.moveInAt ? v.moveInAt.toISOString() : null,
-        moveOutAt: v.moveOutAt ? v.moveOutAt.toISOString() : null,
+        moveInAt: dateOrZero(v.moveInAt),
+        moveOutAt: dateOrZero(v.moveOutAt),
         keyCards: v.keyCards ?? 0,
         deposit: v.deposit ?? 0,
         backupCode: v.backupCode?.trim() ?? '',
@@ -82,19 +111,96 @@ export function RoomEditModal({
       if (!apiErr.errorFields && apiErr.message) {
         void message.error(apiErr.message)
       }
+    } finally {
+      setSubmitting(false)
     }
   }
+
+  // Wipe all tenant-tied fields back to a vacant state. Preserves backupCode
+  // (room hardware) and roomPrice (room property), and never touches the
+  // room number itself.
+  async function handleClearRentalInfo() {
+    if (!room) return
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: `ล้างข้อมูลผู้เช่าห้อง ${room.number}?`,
+        content:
+          'ระบบจะลบชื่อผู้เช่า เบอร์ติดต่อ วันที่เข้าพัก/ย้ายออก เงินมัดจำ ' +
+          'และจำนวนคีย์การ์ด — ใช้เมื่อผู้เช่าย้ายออกแล้ว (รหัสสำรองและค่าเช่าพิเศษจะไม่ถูกลบ)',
+        okText: 'ล้างข้อมูล',
+        cancelText: 'ยกเลิก',
+        okButtonProps: { danger: true },
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+
+    setClearing(true)
+    try {
+      const saved = await rooms.update(room.id, {
+        tenantName: '',
+        tenantPhone: '',
+        moveInAt: ZERO_TIME,
+        moveOutAt: ZERO_TIME,
+        keyCards: 0,
+        deposit: 0,
+        // backupCode + roomPrice intentionally omitted → backend leaves them alone
+      })
+      void message.success(`ล้างข้อมูลผู้เช่าห้อง ${saved.number} แล้ว`)
+      onSaved(saved, 'edit')
+      onClose()
+    } catch (err) {
+      const apiErr = err as { message?: string }
+      void message.error(apiErr.message ?? 'ล้างข้อมูลไม่สำเร็จ')
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  // Custom footer so we can left-align the danger "clear rental info" action
+  // away from the primary save/cancel pair.
+  const showClear = mode === 'edit' && hasRentalInfo
+  const footer = (
+    <div className="flex w-full items-center justify-between">
+      <div>
+        {showClear && (
+          <Button
+            type="text"
+            danger
+            icon={<ClearOutlined />}
+            onClick={handleClearRentalInfo}
+            loading={clearing}
+            disabled={submitting}
+          >
+            ล้างข้อมูลผู้เช่า
+          </Button>
+        )}
+      </div>
+      <div className="flex gap-2">
+        <Button onClick={onClose} disabled={submitting || clearing}>
+          ยกเลิก
+        </Button>
+        <Button
+          type="primary"
+          onClick={handleSubmit}
+          loading={submitting}
+          disabled={clearing}
+        >
+          {mode === 'edit' ? 'บันทึก' : 'เพิ่ม'}
+        </Button>
+      </div>
+    </div>
+  )
 
   return (
     <Modal
       open={open}
       onCancel={onClose}
-      onOk={handleSubmit}
       title={mode === 'edit' ? `แก้ไขห้อง ${room?.number ?? ''}` : 'เพิ่มห้องใหม่'}
-      okText={mode === 'edit' ? 'บันทึก' : 'เพิ่ม'}
-      cancelText="ยกเลิก"
       width={640}
       destroyOnClose
+      footer={footer}
     >
       <Form<FormValues>
         form={form}

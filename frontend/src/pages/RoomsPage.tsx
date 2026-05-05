@@ -37,6 +37,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { LineLinkCodeModal } from '../components/LineLinkCodeModal'
 import { MoveInBillModal } from '../components/MoveInBillModal'
 import { ReservationModal } from '../components/ReservationModal'
 import { ReservationPrintView } from '../components/ReservationPrintView'
@@ -78,6 +79,7 @@ export function RoomsPage() {
   const [reservingRoom, setReservingRoom] = useState<Room | null>(null)
   const [movingInRoom, setMovingInRoom] = useState<Room | null>(null)
   const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
+  const [lineLinkRoom, setLineLinkRoom] = useState<Room | null>(null)
 
   const refreshReservations = useCallback(async () => {
     if (!apartmentId) return
@@ -412,6 +414,15 @@ export function RoomsPage() {
             <Button
               type="text"
               size="small"
+              title="เชื่อม LINE"
+              onClick={() => setLineLinkRoom(record)}
+              style={{ color: '#06c755' }}
+            >
+              🔗
+            </Button>
+            <Button
+              type="text"
+              size="small"
               icon={<EditOutlined />}
               onClick={() => setEditing(record)}
             />
@@ -479,11 +490,22 @@ export function RoomsPage() {
                   label: 'เทมเพลตบิลรายเดือน',
                   onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
                 },
+                { type: 'divider' },
+                {
+                  key: 'line-settings',
+                  label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
+                  onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
+                },
+                {
+                  key: 'line-users',
+                  label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
+                  onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
+                },
               ],
             }}
           >
             <Button icon={<FileTextOutlined />} size="large">
-              เทมเพลต <DownOutlined />
+              เทมเพลต / LINE <DownOutlined />
             </Button>
           </Dropdown>
           <Button
@@ -666,6 +688,13 @@ export function RoomsPage() {
           />
         )}
       </Modal>
+
+      <LineLinkCodeModal
+        open={lineLinkRoom !== null}
+        apartmentId={apartmentId}
+        room={lineLinkRoom}
+        onClose={() => setLineLinkRoom(null)}
+      />
     </div>
   )
 }

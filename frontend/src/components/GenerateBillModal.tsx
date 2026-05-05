@@ -23,7 +23,6 @@ import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
-  billTemplateApi,
   billsApi,
   computeLineTotal,
   type BillTemplate,

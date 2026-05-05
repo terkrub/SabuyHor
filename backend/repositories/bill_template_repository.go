@@ -108,6 +108,33 @@ func (r *BillTemplateRepository) Upsert(
 	return &stored, nil
 }
 
+// UpdateRentPrice patches just the unit_price of the line item with id="rent"
+// inside the apartment's bill template. Used to keep apartments.monthly_rate
+// and the template's rent line in sync without rewriting the whole template.
+//
+// Silent no-op when:
+//   - the apartment has no template yet (MatchedCount == 0)
+//   - the template has no item with id="rent" (the owner deleted it)
+func (r *BillTemplateRepository) UpdateRentPrice(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	newPrice float64,
+) error {
+	filter := bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"items.id":     "rent",
+	}
+	update := bson.M{
+		"$set": bson.M{
+			"items.$.unit_price": newPrice,
+			"updated_at":         time.Now().UTC(),
+		},
+	}
+	_, err := r.coll.UpdateOne(ctx, filter, update)
+	return err
+}
+
 // DeleteByApartment removes the saved template for an apartment. Used by the
 // cascade-delete path when the apartment itself is removed. Returns the
 // number of documents deleted (0 or 1).

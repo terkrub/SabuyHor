@@ -42,11 +42,15 @@ type FormValues = {
   name: string;
   address?: string;
   description?: string;
-  totalRooms?: number;
   monthlyRate?: number;
   waterRate?: number;
   electricRate?: number;
 };
+
+// totalRooms / availableRooms are NOT here — they're derived server-side
+// from the rooms collection via syncApartmentCounts. Sending stale values
+// would (and did) trip the backend's "available <= total" invariant when
+// rooms exist.
 
 const thb = new Intl.NumberFormat("th-TH", {
   style: "currency",
@@ -99,7 +103,6 @@ export function ApartmentsPage() {
       name: a.name,
       address: a.address,
       description: a.description,
-      totalRooms: a.totalRooms,
       monthlyRate: a.monthlyRate,
       waterRate: a.waterRate,
       electricRate: a.electricRate,
@@ -110,16 +113,15 @@ export function ApartmentsPage() {
   async function handleSubmit() {
     try {
       const values = await form.validateFields();
-      const total = values.totalRooms ?? 0;
       setSaving(true);
-      // availableRooms is derived server-side from the Room collection
-      // (future) — we intentionally omit it from the payload so the backend
-      // can default or keep its current value.
+      // totalRooms + availableRooms are deliberately omitted from the
+      // payload — both are derived server-side from the rooms collection
+      // (room_controller.syncApartmentCounts). Sending stale values from
+      // the form would trip the "available <= total" invariant.
       const payload: CreateApartmentInput = {
         name: values.name.trim(),
         address: values.address?.trim() ?? "",
         description: values.description?.trim() ?? "",
-        totalRooms: total,
         monthlyRate: values.monthlyRate ?? 0,
         waterRate: values.waterRate ?? 0,
         electricRate: values.electricRate ?? 0,
@@ -356,13 +358,18 @@ export function ApartmentsPage() {
         okText={editing ? "บันทึก" : "สร้าง"}
         cancelText="ยกเลิก"
         confirmLoading={saving}
-        destroyOnClose
+        // forceRender: mount the Form on page load instead of lazily on first
+        // open. AntD's default lazy rendering means the very first openEdit()
+        // calls form.setFieldsValue() against a not-yet-mounted Form, then
+        // initialValues clobbers those values when the Form finally mounts.
+        // forceRender keeps the Form alive so setFieldsValue always wins.
+        // Do NOT add destroyOnClose — same reason in reverse.
+        forceRender
       >
         <Form
           form={form}
           layout="vertical"
           initialValues={{
-            totalRooms: 0,
             monthlyRate: 0,
             waterRate: 0,
             electricRate: 0,

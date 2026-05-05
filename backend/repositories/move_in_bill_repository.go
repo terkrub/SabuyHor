@@ -70,6 +70,23 @@ func (r *MoveInBillRepository) GetByID(
 	return &b, nil
 }
 
+// GetByIDPublic fetches without the owner-scope check. ONLY for the
+// public bill-share route which guards access via signed token.
+func (r *MoveInBillRepository) GetByIDPublic(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.MoveInBill, error) {
+	var b models.MoveInBill
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
 func (r *MoveInBillRepository) ListByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,

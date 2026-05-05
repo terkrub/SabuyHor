@@ -139,7 +139,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       .list(apartmentId)
       .then(async (list) => {
         if (!alive) return
-        const sorted = list.sort((a, b) => a.number.localeCompare(b.number, 'th', { numeric: true }))
+        // Hide rooms with no tenant — only occupied rooms get monthly bills.
+        // Vacant + reserved rooms (where tenantName is still empty until the
+        // move-in bill flips them to occupied) are skipped here.
+        const sorted = list
+          .filter((r) => r.tenantName.trim() !== '')
+          .sort((a, b) => a.number.localeCompare(b.number, 'th', { numeric: true }))
         setRoomList(sorted)
 
         // Restore draft
@@ -172,22 +177,24 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                   if (rd.after !== undefined) patch.electricAfter = rd.after
                 }
               }
-              // Only set if we don't already have draft data for this room
+              // Only set if we don't already have draft data for this room.
+              // Priority for each field: backend patch > existing draft > 0.
+              // (The previous duplicate-key spread pattern expressed the
+              // same intent but tripped TS's no-overwrite check.)
               if (!draft?.rooms?.[room.id]) {
-                setMeterData((prev) => ({
-                  ...prev,
-                  [room.id]: {
-                    waterBefore: patch.waterBefore ?? 0,
-                    waterAfter: patch.waterAfter ?? 0,
-                    electricBefore: patch.electricBefore ?? 0,
-                    electricAfter: patch.electricAfter ?? 0,
-                    ...prev[room.id],
-                    ...(patch.waterBefore !== undefined ? { waterBefore: patch.waterBefore } : {}),
-                    ...(patch.electricBefore !== undefined ? { electricBefore: patch.electricBefore } : {}),
-                    ...(patch.waterAfter !== undefined ? { waterAfter: patch.waterAfter } : {}),
-                    ...(patch.electricAfter !== undefined ? { electricAfter: patch.electricAfter } : {}),
-                  },
-                }))
+                setMeterData((prev) => {
+                  const prevRoom = prev[room.id]
+                  return {
+                    ...prev,
+                    [room.id]: {
+                      ...prevRoom,
+                      waterBefore: patch.waterBefore ?? prevRoom?.waterBefore ?? 0,
+                      waterAfter: patch.waterAfter ?? prevRoom?.waterAfter ?? 0,
+                      electricBefore: patch.electricBefore ?? prevRoom?.electricBefore ?? 0,
+                      electricAfter: patch.electricAfter ?? prevRoom?.electricAfter ?? 0,
+                    },
+                  }
+                })
               }
             }
           } catch {
@@ -385,8 +392,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
       const bill = await billsApi.create(apartmentId, req)
 
-      // Convert persisted Bill → GeneratedBill for print view
+      // Convert persisted Bill → GeneratedBill for print view. The `id`
+      // is carried through so the batch-send-LINE action in BillPrintView
+      // can target each persisted bill via its ID.
       const generatedBill: GeneratedBill = {
+        id: bill.id,
         title: bill.templateSnapshot.title,
         businessName: bill.templateSnapshot.businessName,
         address: bill.templateSnapshot.address,
@@ -446,6 +456,21 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
   if (!roomList) {
     return <Skeleton active paragraph={{ rows: 6 }} />
+  }
+
+  if (roomList.length === 0) {
+    // Empty after filtering — every room is either vacant or only reserved.
+    return (
+      <Card className="border-sky-900/10">
+        <div className="py-8 text-center">
+          <div className="mb-2 text-3xl">🏚️</div>
+          <Text strong className="block text-base">ยังไม่มีห้องที่มีผู้เช่า</Text>
+          <Text type="secondary" className="text-sm">
+            บิลรายเดือนจะออกได้เฉพาะห้องที่มีผู้เช่าแล้ว — ห้องว่างและห้องที่ยังจองล่วงหน้าจะถูกซ่อนจากหน้านี้
+          </Text>
+        </div>
+      </Card>
+    )
   }
 
   return (

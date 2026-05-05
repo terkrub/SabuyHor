@@ -1,0 +1,237 @@
+package controllers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"sabuyhor/backend/helpers"
+	"sabuyhor/backend/models"
+	"sabuyhor/backend/repositories"
+)
+
+// LineSettingsController owns the per-apartment LINE channel credentials.
+// The ChannelAccessToken/ChannelSecret are stored server-side only — the
+// public API echoes them back masked so the owner can confirm a value is set
+// without us re-emitting the secret.
+type LineSettingsController struct {
+	Settings   *repositories.ApartmentLineSettingsRepository
+	Apartments *repositories.ApartmentRepository
+	BaseURL    string
+}
+
+func NewLineSettingsController(
+	settings *repositories.ApartmentLineSettingsRepository,
+	apartments *repositories.ApartmentRepository,
+	baseURL string,
+) *LineSettingsController {
+	return &LineSettingsController{
+		Settings:   settings,
+		Apartments: apartments,
+		BaseURL:    baseURL,
+	}
+}
+
+// MaskedLineSettings is the API-safe view of ApartmentLineSettings — secrets
+// are replaced by `••••••XXXX` (last 4 chars only) so the owner can confirm
+// the value is set without us echoing the actual secret.
+type MaskedLineSettings struct {
+	ID                       string `json:"id,omitempty"`
+	ApartmentID              string `json:"apartmentId"`
+	ChannelAccessTokenMasked string `json:"channelAccessTokenMasked"`
+	ChannelSecretMasked      string `json:"channelSecretMasked"`
+	HasAccessToken           bool   `json:"hasAccessToken"`
+	HasChannelSecret         bool   `json:"hasChannelSecret"`
+	LineOfficialID           string `json:"lineOfficialId"`
+	BasicID                  string `json:"basicId"`
+	FriendURL                string `json:"friendUrl"`
+	WebhookURL               string `json:"webhookUrl"`
+	Enabled                  bool   `json:"enabled"`
+	WebhookSetUpAt           string `json:"webhookSetUpAt,omitempty"`
+	UpdatedAt                string `json:"updatedAt,omitempty"`
+	// Message templates — empty values are returned as the canonical defaults
+	// so the editor renders something useful on first open.
+	MessageMonthlyBill       string `json:"messageMonthlyBill"`
+	MessageMoveInBill        string `json:"messageMoveInBill"`
+	DefaultMessageMonthlyBill string `json:"defaultMessageMonthlyBill"`
+	DefaultMessageMoveInBill  string `json:"defaultMessageMoveInBill"`
+}
+
+func (c *LineSettingsController) toMasked(s *models.ApartmentLineSettings) MaskedLineSettings {
+	out := MaskedLineSettings{
+		ApartmentID:               s.ApartmentID.Hex(),
+		ChannelAccessTokenMasked:  helpers.MaskToken(s.ChannelAccessToken),
+		ChannelSecretMasked:       helpers.MaskToken(s.ChannelSecret),
+		HasAccessToken:            strings.TrimSpace(s.ChannelAccessToken) != "",
+		HasChannelSecret:          strings.TrimSpace(s.ChannelSecret) != "",
+		LineOfficialID:            s.LineOfficialID,
+		BasicID:                   s.BasicID,
+		Enabled:                   s.Enabled,
+		WebhookURL:                c.webhookURL(s.ApartmentID),
+		MessageMonthlyBill:        s.MessageMonthlyBill,
+		MessageMoveInBill:         s.MessageMoveInBill,
+		DefaultMessageMonthlyBill: models.DefaultMonthlyBillMessage,
+		DefaultMessageMoveInBill:  models.DefaultMoveInBillMessage,
+	}
+	if !s.ID.IsZero() {
+		out.ID = s.ID.Hex()
+	}
+	if s.BasicID != "" {
+		out.FriendURL = "https://line.me/R/ti/p/" + s.BasicID
+	}
+	if s.WebhookSetUpAt != nil {
+		out.WebhookSetUpAt = s.WebhookSetUpAt.Format(time.RFC3339)
+	}
+	if !s.UpdatedAt.IsZero() {
+		out.UpdatedAt = s.UpdatedAt.Format(time.RFC3339)
+	}
+	return out
+}
+
+func (c *LineSettingsController) webhookURL(apartmentID bson.ObjectID) string {
+	if c.BaseURL == "" {
+		return "/api/line/webhook/" + apartmentID.Hex()
+	}
+	base := strings.TrimRight(c.BaseURL, "/")
+	return base + "/api/line/webhook/" + apartmentID.Hex()
+}
+
+// ─── GET /apartments/{apartmentId}/line-settings ────────────────────────────
+
+func (c *LineSettingsController) Get(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	s, err := c.Settings.GetByApartment(ctx, ownerID, apartmentID)
+	if errors.Is(err, repositories.ErrNotFound) {
+		// Return an empty placeholder so the frontend can render the form
+		// without juggling 404s.
+		empty := &models.ApartmentLineSettings{ApartmentID: apartmentID}
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{"settings": c.toMasked(empty)})
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดการตั้งค่า LINE ไม่สำเร็จ", "load_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"settings": c.toMasked(s)})
+}
+
+// ─── PUT /apartments/{apartmentId}/line-settings ────────────────────────────
+// Empty/missing token or secret = "do not change" so the owner doesn't have
+// to re-paste them every time they edit other fields.
+func (c *LineSettingsController) Upsert(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+
+	var req models.UpsertApartmentLineSettingsRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+
+	set := bson.M{}
+	if req.ChannelAccessToken != nil && strings.TrimSpace(*req.ChannelAccessToken) != "" {
+		set["channel_access_token"] = strings.TrimSpace(*req.ChannelAccessToken)
+	}
+	if req.ChannelSecret != nil && strings.TrimSpace(*req.ChannelSecret) != "" {
+		set["channel_secret"] = strings.TrimSpace(*req.ChannelSecret)
+	}
+	if req.LineOfficialID != nil {
+		set["line_official_id"] = strings.TrimSpace(*req.LineOfficialID)
+	}
+	if req.BasicID != nil {
+		set["basic_id"] = strings.TrimSpace(*req.BasicID)
+	}
+	if req.Enabled != nil {
+		set["enabled"] = *req.Enabled
+	}
+	// Message templates — nil = no change; empty string = clear (will fall
+	// back to the default at send time).
+	if req.MessageMonthlyBill != nil {
+		set["message_monthly_bill"] = strings.TrimRight(*req.MessageMonthlyBill, " \t")
+	}
+	if req.MessageMoveInBill != nil {
+		set["message_move_in_bill"] = strings.TrimRight(*req.MessageMoveInBill, " \t")
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	stored, err := c.Settings.Upsert(ctx, ownerID, apartmentID, set)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกการตั้งค่า LINE ไม่สำเร็จ", "save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"settings": c.toMasked(stored)})
+}
+
+// ─── POST /apartments/{apartmentId}/line-settings/test ──────────────────────
+// Calls /v2/bot/info to verify the credentials are valid and reachable.
+func (c *LineSettingsController) Test(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	s, err := c.Settings.GetByApartment(ctx, ownerID, apartmentID)
+	if errors.Is(err, repositories.ErrNotFound) || s.ChannelAccessToken == "" {
+		helpers.WriteError(w, http.StatusBadRequest, "ยังไม่ได้ตั้งค่า Channel Access Token", "no_token")
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดการตั้งค่า LINE ไม่สำเร็จ", "load_failed")
+		return
+	}
+
+	client := helpers.NewLineClient(s.ChannelAccessToken)
+	info, err := client.GetBotInfo(ctx)
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadGateway, "ตรวจสอบ LINE ไม่สำเร็จ: "+err.Error(), "line_unreachable")
+		return
+	}
+
+	// Auto-fill basicId if the owner left it blank.
+	if s.BasicID == "" && info.BasicID != "" {
+		_, _ = c.Settings.Upsert(ctx, ownerID, apartmentID, bson.M{"basic_id": info.BasicID})
+	}
+
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"info": info,
+	})
+}
+
+func (c *LineSettingsController) resolveApartment(
+	w http.ResponseWriter, r *http.Request,
+) (bson.ObjectID, bson.ObjectID, bool) {
+	ownerID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	apartmentID, ok := parseObjectIDPath(r, "apartmentId")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสหอพักไม่ถูกต้อง", "invalid_id")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	return ownerID, apartmentID, true
+}

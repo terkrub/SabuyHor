@@ -1,6 +1,9 @@
-import { useRef, useState } from 'react'
+import { App as AntApp, Modal, Progress } from 'antd'
+import { useMemo, useRef, useState } from 'react'
+import { captureBill } from '../lib/billCapture'
 import { exportBillsToPdf } from '../lib/pdfExport'
 import { type GeneratedBill } from '../lib/billTemplate'
+import { lineSendApi } from '../lib/lineSettings'
 
 const THAI_MONTHS = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน',
@@ -20,8 +23,21 @@ type Props = {
 }
 
 export function BillPrintView({ bills, onBack }: Props) {
+  const { message, modal } = AntApp.useApp()
   const pagesRef = useRef<HTMLDivElement>(null)
   const [pdfLoading, setPdfLoading] = useState(false)
+  const [sendingLine, setSendingLine] = useState(false)
+  const [sendProgress, setSendProgress] = useState({ current: 0, total: 0 })
+
+  // Bills with persisted IDs are the only ones the LINE batch-send can
+  // target. Pure preview bills (no `id`) hide the button entirely.
+  const sendableBills = useMemo(
+    () =>
+      bills
+        .map((bill, idx) => ({ bill, idx }))
+        .filter((entry) => !!entry.bill.id),
+    [bills],
+  )
 
   async function handleDownloadPdf() {
     if (!pagesRef.current) return
@@ -34,6 +50,90 @@ export function BillPrintView({ bills, onBack }: Props) {
       await exportBillsToPdf(pagesRef.current, filenames, zipFilename)
     } finally {
       setPdfLoading(false)
+    }
+  }
+
+  async function handleSendAllToLine() {
+    if (!pagesRef.current || sendableBills.length === 0) return
+
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: `ส่งบิลทั้งหมด ${sendableBills.length} ใบทาง LINE?`,
+        content:
+          'แต่ละบิลจะถูกส่งให้เฉพาะผู้เช่าของห้องนั้นที่เชื่อม LINE ไว้แล้ว ' +
+          'ห้องที่ยังไม่ได้เชื่อมจะข้ามและรายงานในตอนท้าย',
+        okText: 'ส่ง',
+        cancelText: 'ยกเลิก',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+
+    setSendingLine(true)
+    setSendProgress({ current: 0, total: sendableBills.length })
+
+    // The print view renders one .pdf-page per bill in the same order as
+    // `bills`. Use the original index to grab the matching DOM node.
+    const pages = Array.from(
+      pagesRef.current.querySelectorAll<HTMLElement>('.pdf-page'),
+    )
+
+    let success = 0
+    const failures: { billNumber: string; roomNumber: string; reason: string }[] = []
+
+    for (let i = 0; i < sendableBills.length; i++) {
+      const { bill, idx } = sendableBills[i]
+      setSendProgress({ current: i + 1, total: sendableBills.length })
+
+      try {
+        const node = pages[idx]
+        let imageDataUrl: string | undefined
+        let pdfDataUrl: string | undefined
+        if (node) {
+          const captured = await captureBill(node)
+          imageDataUrl = captured.pngDataUrl
+          pdfDataUrl = captured.pdfDataUrl
+        }
+        // Privacy: backend resolves recipient from billId → roomId →
+        // linked LINE user. We never name a recipient client-side.
+        await lineSendApi.sendMonthlyBill(bill.id!, { imageDataUrl, pdfDataUrl })
+        success++
+      } catch (err: unknown) {
+        const reason = (err as { message?: string })?.message ?? 'ไม่ทราบสาเหตุ'
+        failures.push({
+          billNumber: bill.billNumber,
+          roomNumber: bill.roomNumber,
+          reason,
+        })
+      }
+    }
+
+    setSendingLine(false)
+
+    if (failures.length === 0) {
+      void message.success(`ส่งบิลทั้งหมด ${success} ใบสำเร็จ`)
+    } else {
+      modal.warning({
+        title: `ส่งสำเร็จ ${success}/${sendableBills.length} ใบ`,
+        width: 520,
+        content: (
+          <div>
+            <div className="mb-2 text-sm">
+              บิลที่ส่งไม่สำเร็จ ({failures.length} ใบ):
+            </div>
+            <ul className="ml-4 list-disc text-xs">
+              {failures.map((f) => (
+                <li key={f.billNumber} className="mb-1">
+                  <span className="font-mono">{f.billNumber}</span>{' '}
+                  <span className="text-slate-500">(ห้อง {f.roomNumber})</span>
+                  <div className="ml-2 text-slate-600">{f.reason}</div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ),
+      })
     }
   }
 
@@ -53,15 +153,55 @@ export function BillPrintView({ bills, onBack }: Props) {
               ← กลับ
             </button>
           )}
+          {sendableBills.length > 0 && (
+            <button
+              onClick={handleSendAllToLine}
+              disabled={sendingLine || pdfLoading}
+              className="rounded-lg border border-[#06c755] bg-[#06c755] px-5 py-2 text-sm font-medium text-white shadow transition hover:bg-[#05b84d] disabled:opacity-60"
+            >
+              💬 ส่ง LINE ทั้งหมด ({sendableBills.length})
+            </button>
+          )}
           <button
             onClick={handleDownloadPdf}
-            disabled={pdfLoading}
+            disabled={pdfLoading || sendingLine}
             className="rounded-lg border border-[#1e5a8a] bg-white px-5 py-2 text-sm font-medium text-[#1e5a8a] shadow transition hover:bg-slate-50 disabled:opacity-60"
           >
             {pdfLoading ? '⏳ กำลังสร้าง...' : '⬇️ ดาวน์โหลด PDF'}
           </button>
         </div>
       </div>
+
+      {/* Send-progress overlay — shown only while batch send is in flight. */}
+      <Modal
+        open={sendingLine}
+        closable={false}
+        footer={null}
+        maskClosable={false}
+        keyboard={false}
+        centered
+        width={360}
+      >
+        <div className="text-center">
+          <div className="mb-2 text-base font-medium">
+            <span className="mr-1 text-[#06c755]">●</span>กำลังส่งบิลทาง LINE
+          </div>
+          <div className="mb-3 text-sm text-slate-500">
+            {sendProgress.current} / {sendProgress.total}
+          </div>
+          <Progress
+            percent={
+              sendProgress.total > 0
+                ? Math.round((sendProgress.current / sendProgress.total) * 100)
+                : 0
+            }
+            strokeColor="#06c755"
+          />
+          <div className="mt-2 text-xs text-slate-400">
+            กำลังสร้างภาพบิลและส่งให้ผู้เช่าทีละห้อง — กรุณารอสักครู่
+          </div>
+        </div>
+      </Modal>
 
       {/* Pages */}
       <div ref={pagesRef} className="print-pages">

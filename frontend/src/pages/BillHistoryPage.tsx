@@ -8,6 +8,7 @@ import {
   FormOutlined,
   LoginOutlined,
   PrinterOutlined,
+  SendOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
 import {
@@ -36,6 +37,7 @@ import {
   type BillStatus,
   type GeneratedBill,
 } from '../lib/billTemplate'
+import { SendBillToLineModal } from '../components/SendBillToLineModal'
 import { moveInBillsApi, type MoveInBill } from '../lib/moveInTemplate'
 import {
   reservationsApi,
@@ -84,7 +86,10 @@ export function BillHistoryPage() {
 
   const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn'>('monthly')
   const [year, setYear] = useState(dayjs().year())
-  const [monthFilter, setMonthFilter] = useState<number | undefined>()
+  // Default to the current calendar month so owners see the bills they
+  // most likely care about. Clearing the filter (the X button on the Select)
+  // sets this to undefined and falls through to "ทุกเดือน".
+  const [monthFilter, setMonthFilter] = useState<number | undefined>(dayjs().month() + 1)
 
   const [bills, setBills] = useState<Bill[]>([])
   const [billsLoading, setBillsLoading] = useState(false)
@@ -137,14 +142,19 @@ export function BillHistoryPage() {
     }
   }, [apartmentId, message])
 
+  // Fetch all three lists eagerly so the tab labels show accurate counts
+  // before the user clicks into them. Monthly bills re-fetch when the
+  // year/month filter changes (handled by fetchBills' dependency array);
+  // reservations + move-in bills are not period-filtered so they only
+  // run on apartment change.
   useEffect(() => {
     void fetchBills()
   }, [fetchBills])
 
   useEffect(() => {
-    if (tab === 'reservations' && reservations.length === 0) void fetchReservations()
-    if (tab === 'moveIn' && moveInBills.length === 0) void fetchMoveIn()
-  }, [tab, reservations.length, moveInBills.length, fetchReservations, fetchMoveIn])
+    void fetchReservations()
+    void fetchMoveIn()
+  }, [fetchReservations, fetchMoveIn])
 
   const yearOptions = useMemo(() => {
     const current = dayjs().year()
@@ -154,11 +164,12 @@ export function BillHistoryPage() {
     }))
   }, [])
 
+  // No explicit "ทุกเดือน" option — AntD Select doesn't reliably handle
+  // an option whose `value` is `undefined`, so picking it from the dropdown
+  // wouldn't actually clear the filter. Use the X button (allowClear) +
+  // placeholder "ทุกเดือน" to express the unset state instead.
   const monthOptions = useMemo(
-    () => [
-      { value: undefined as unknown as number, label: 'ทุกเดือน' },
-      ...THAI_MONTHS.slice(1).map((label, i) => ({ value: i + 1, label })),
-    ],
+    () => THAI_MONTHS.slice(1).map((label, i) => ({ value: i + 1, label })),
     [],
   )
 
@@ -225,6 +236,22 @@ export function BillHistoryPage() {
     }
   }
 
+  // The send-to-LINE flow is now driven by a modal so the owner can preview
+  // the rendered bill image and tweak the message before pushing.
+  const [sendingBill, setSendingBill] = useState<
+    | { kind: 'monthly'; data: Bill }
+    | { kind: 'moveIn'; data: MoveInBill }
+    | null
+  >(null)
+
+  function handleSendMonthlyBillToLine(bill: Bill) {
+    setSendingBill({ kind: 'monthly', data: bill })
+  }
+
+  function handleSendMoveInBillToLine(bill: MoveInBill) {
+    setSendingBill({ kind: 'moveIn', data: bill })
+  }
+
   async function handleReservationStatus(res: Reservation, status: ReservationStatus) {
     try {
       const updated = await reservationsApi.updateStatus(res.id, status)
@@ -275,10 +302,20 @@ export function BillHistoryPage() {
     {
       title: 'จัดการ',
       key: 'actions',
-      width: 220,
+      width: 280,
       render: (_: unknown, record: Bill) => (
         <Space size="small" wrap>
           <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewBill(billToGeneratedBill(record))}>ดู</Button>
+          {record.status !== 'void' && (
+            <Button
+              size="small"
+              icon={<SendOutlined />}
+              onClick={() => handleSendMonthlyBillToLine(record)}
+              style={{ borderColor: '#06c755', color: '#06c755' }}
+            >
+              ส่ง LINE
+            </Button>
+          )}
           {record.status === 'pending' && (
             <Button
               size="small"
@@ -400,10 +437,20 @@ export function BillHistoryPage() {
     {
       title: 'จัดการ',
       key: 'actions',
-      width: 200,
+      width: 280,
       render: (_: unknown, record: MoveInBill) => (
         <Space size="small" wrap>
           <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewMoveIn(record)}>ดู</Button>
+          {record.status !== 'void' && (
+            <Button
+              size="small"
+              icon={<SendOutlined />}
+              onClick={() => handleSendMoveInBillToLine(record)}
+              style={{ borderColor: '#06c755', color: '#06c755' }}
+            >
+              ส่ง LINE
+            </Button>
+          )}
           {record.status === 'pending' && (
             <Button
               size="small"
@@ -438,7 +485,7 @@ export function BillHistoryPage() {
               <Select value={year} onChange={setYear} options={yearOptions} style={{ width: 140 }} />
               <Select
                 value={monthFilter}
-                onChange={setMonthFilter}
+                onChange={(v) => setMonthFilter(v ?? undefined)}
                 options={monthOptions}
                 style={{ width: 140 }}
                 placeholder="ทุกเดือน"
@@ -551,6 +598,13 @@ export function BillHistoryPage() {
           <MoveInBillPrintView bills={[previewMoveIn]} onBack={() => setPreviewMoveIn(null)} />
         )}
       </Modal>
+
+      <SendBillToLineModal
+        open={sendingBill !== null}
+        apartmentId={apartmentId ?? ''}
+        bill={sendingBill}
+        onClose={() => setSendingBill(null)}
+      />
     </>
   )
 }

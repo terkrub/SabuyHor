@@ -74,6 +74,24 @@ func (r *BillRepository) GetByID(
 	return &b, nil
 }
 
+// GetByIDPublic fetches a bill without the owner-scope check. ONLY use this
+// when the caller has otherwise proven authority — the public bill-share
+// route guards access via an HMAC-signed token tied to this bill ID.
+func (r *BillRepository) GetByIDPublic(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.Bill, error) {
+	var b models.Bill
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
 // ListByApartment returns bills for an apartment, optionally filtered by
 // year and month.
 func (r *BillRepository) ListByApartment(

@@ -49,6 +49,10 @@ func main() {
 	reservationRepo := repositories.NewReservationRepository(mongo.Database)
 	moveInTemplateRepo := repositories.NewMoveInTemplateRepository(mongo.Database)
 	moveInBillRepo := repositories.NewMoveInBillRepository(mongo.Database)
+	lineSettingsRepo := repositories.NewApartmentLineSettingsRepository(mongo.Database)
+	lineUserRepo := repositories.NewApartmentLineUserRepository(mongo.Database)
+	lineLinkCodeRepo := repositories.NewRoomLineLinkCodeRepository(mongo.Database)
+	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -86,10 +90,22 @@ func main() {
 	if err := moveInBillRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_in_bill indexes: %v", err)
 	}
+	if err := lineSettingsRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create line_settings indexes: %v", err)
+	}
+	if err := lineUserRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create line_user indexes: %v", err)
+	}
+	if err := lineLinkCodeRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create line_link_code indexes: %v", err)
+	}
+	if err := billAttachmentRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create bill_attachment indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
-	apartmentCtrl := controllers.NewApartmentController(apartmentRepo, roomRepo, financeRepo)
+	apartmentCtrl := controllers.NewApartmentController(apartmentRepo, roomRepo, financeRepo, billTemplateRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
 	roomCtrl := controllers.NewRoomController(roomRepo, apartmentRepo)
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
@@ -97,19 +113,29 @@ func main() {
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
 	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
 	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
+	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
+	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
+	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo)
+	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
+	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
 	handler := routes.Register(routes.Dependencies{
-		Health:       healthCtrl,
-		Auth:         authCtrl,
-		Apartment:    apartmentCtrl,
-		Credits:      creditsCtrl,
-		Room:         roomCtrl,
-		Finance:      financeCtrl,
-		BillTemplate: billTemplateCtrl,
-		Bill:         billCtrl,
-		Reservation:  reservationCtrl,
-		MoveInBill:   moveInBillCtrl,
-		JWTSecret:    cfg.JWTSecret,
+		Health:         healthCtrl,
+		Auth:           authCtrl,
+		Apartment:      apartmentCtrl,
+		Credits:        creditsCtrl,
+		Room:           roomCtrl,
+		Finance:        financeCtrl,
+		BillTemplate:   billTemplateCtrl,
+		Bill:           billCtrl,
+		Reservation:    reservationCtrl,
+		MoveInBill:     moveInBillCtrl,
+		LineSettings:   lineSettingsCtrl,
+		LineUser:       lineUserCtrl,
+		LineWebhook:    lineWebhookCtrl,
+		BillShare:      billShareCtrl,
+		BillAttachment: billAttachmentCtrl,
+		JWTSecret:      cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 

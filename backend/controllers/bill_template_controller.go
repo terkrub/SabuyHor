@@ -92,6 +92,19 @@ func (c *BillTemplateController) Upsert(w http.ResponseWriter, r *http.Request) 
 			"บันทึกเทมเพลตใบแจ้งหนี้ไม่สำเร็จ", "save_failed")
 		return
 	}
+
+	// Two-way rent sync: mirror the template's "ค่าเช่าห้อง" line price
+	// back into apartments.monthly_rate so the apartment card and the
+	// template editor never disagree. Best-effort.
+	for _, item := range stored.Items {
+		if item.ID == "rent" && item.UnitPrice >= 0 {
+			_, _ = c.Apartments.UpdateOwned(ctx, ownerID, apartmentID, bson.M{
+				"monthly_rate": int64(item.UnitPrice),
+			})
+			break
+		}
+	}
+
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"template": stored})
 }
 

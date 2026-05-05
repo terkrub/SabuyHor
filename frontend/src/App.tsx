@@ -38,6 +38,15 @@ const MoveInBillTemplatePage = lazy(() =>
     default: m.MoveInBillTemplatePage,
   })),
 )
+const LineSettingsPage = lazy(() =>
+  import('./pages/LineSettingsPage').then((m) => ({ default: m.LineSettingsPage })),
+)
+const LineUsersPage = lazy(() =>
+  import('./pages/LineUsersPage').then((m) => ({ default: m.LineUsersPage })),
+)
+const PublicBillPage = lazy(() =>
+  import('./pages/PublicBillPage').then((m) => ({ default: m.PublicBillPage })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
 )
@@ -118,6 +127,25 @@ function App() {
                 </ProtectedRoute>
               }
             />
+            <Route
+              path="/apartments/:id/line-settings"
+              element={
+                <ProtectedRoute>
+                  <LineSettingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/line-users"
+              element={
+                <ProtectedRoute>
+                  <LineUsersPage />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Public route — auth comes from the signed token in the URL. */}
+            <Route path="/b/:token" element={<PublicBillPage />} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

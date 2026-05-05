@@ -18,7 +18,12 @@ type Dependencies struct {
 	Bill         *controllers.BillController
 	Reservation  *controllers.ReservationController
 	MoveInBill   *controllers.MoveInBillController
-	JWTSecret    string
+	LineSettings    *controllers.LineSettingsController
+	LineUser        *controllers.LineUserController
+	LineWebhook     *controllers.LineWebhookController
+	BillShare       *controllers.PublicBillShareController
+	BillAttachment  *controllers.PublicBillAttachmentController
+	JWTSecret       string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -93,6 +98,27 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.Create)
 	protected("GET /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.List)
 	protected("PATCH /api/move-in-bills/{id}/status", deps.MoveInBill.UpdateStatus)
+
+	// LINE channel settings (per apartment).
+	protected("GET /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Get)
+	protected("PUT /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Upsert)
+	protected("POST /api/apartments/{apartmentId}/line-settings/test", deps.LineSettings.Test)
+
+	// LINE users + room linking.
+	protected("GET /api/apartments/{apartmentId}/line-users", deps.LineUser.List)
+	protected("DELETE /api/apartments/{apartmentId}/line-users/{id}/link", deps.LineUser.Unlink)
+	protected("POST /api/apartments/{apartmentId}/rooms/{roomId}/line-link-code", deps.LineUser.GenerateLinkCode)
+	protected("POST /api/apartments/{apartmentId}/line-broadcast", deps.LineUser.Broadcast)
+
+	// Send bills to a tenant's LINE — recipient is derived server-side from
+	// billId → roomId → linked LINE user.
+	protected("POST /api/bills/{billId}/send-line", deps.LineUser.SendMonthlyBill)
+	protected("POST /api/move-in-bills/{billId}/send-line", deps.LineUser.SendMoveInBill)
+
+	// PUBLIC routes (no JWT) — auth comes from per-request signature/token.
+	mux.HandleFunc("POST /api/line/webhook/{apartmentId}", deps.LineWebhook.Handle)
+	mux.HandleFunc("GET /api/public/bills/{token}", deps.BillShare.Handle)
+	mux.HandleFunc("GET /api/public/bill-attachments/{tokenWithExt}", deps.BillAttachment.Handle)
 
 	return mux
 }

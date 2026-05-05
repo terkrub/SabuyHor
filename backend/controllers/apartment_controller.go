@@ -15,20 +15,23 @@ import (
 )
 
 type ApartmentController struct {
-	Apartments *repositories.ApartmentRepository
-	Rooms      *repositories.RoomRepository
-	Finance    *repositories.FinanceRepository
+	Apartments    *repositories.ApartmentRepository
+	Rooms         *repositories.RoomRepository
+	Finance       *repositories.FinanceRepository
+	BillTemplates *repositories.BillTemplateRepository
 }
 
 func NewApartmentController(
 	apartments *repositories.ApartmentRepository,
 	rooms *repositories.RoomRepository,
 	finance *repositories.FinanceRepository,
+	billTemplates *repositories.BillTemplateRepository,
 ) *ApartmentController {
 	return &ApartmentController{
-		Apartments: apartments,
-		Rooms:      rooms,
-		Finance:    finance,
+		Apartments:    apartments,
+		Rooms:         rooms,
+		Finance:       finance,
+		BillTemplates: billTemplates,
 	}
 }
 
@@ -261,6 +264,15 @@ func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตหอพักไม่สำเร็จ", "update_failed")
 		return
 	}
+
+	// Two-way rent sync: when the apartment-level monthly rate changes,
+	// mirror it into the bill template's "ค่าเช่าห้อง" line so all surfaces
+	// stay consistent. Best-effort — a failure here doesn't undo the
+	// successful apartment update.
+	if req.MonthlyRate != nil && c.BillTemplates != nil {
+		_ = c.BillTemplates.UpdateRentPrice(ctx, ownerID, id, float64(*req.MonthlyRate))
+	}
+
 	helpers.WriteJSON(w, http.StatusOK, a)
 }
 

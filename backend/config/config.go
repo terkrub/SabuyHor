@@ -18,6 +18,10 @@ type Config struct {
 	CORSOrigin     string
 	Environment    string
 	StarterCredits int64
+	// PublicBaseURL is the externally-reachable base URL of this server,
+	// used to build links in outgoing LINE messages and the public bill view.
+	// Example: https://app.example.com — no trailing slash.
+	PublicBaseURL string
 }
 
 func Load() (*Config, error) {
@@ -37,6 +41,7 @@ func Load() (*Config, error) {
 		CORSOrigin:     getEnv("CORS_ORIGIN", "*"),
 		Environment:    getEnv("ENV", "development"),
 		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "100")),
+		PublicBaseURL:  getEnv("PUBLIC_BASE_URL", ""),
 	}
 
 	if cfg.JWTSecret == "" {

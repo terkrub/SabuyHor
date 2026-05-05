@@ -1,0 +1,242 @@
+package repositories
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"sabuyhor/backend/models"
+)
+
+type ApartmentLineUserRepository struct {
+	coll *mongo.Collection
+}
+
+func NewApartmentLineUserRepository(db *mongo.Database) *ApartmentLineUserRepository {
+	return &ApartmentLineUserRepository{coll: db.Collection("apartment_line_users")}
+}
+
+func (r *ApartmentLineUserRepository) EnsureIndexes(ctx context.Context) error {
+	_, err := r.coll.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				{Key: "apartment_id", Value: 1},
+				{Key: "line_user_id", Value: 1},
+			},
+			Options: options.Index().SetName("apartment_line_user_unique").SetUnique(true),
+		},
+		{
+			Keys: bson.D{
+				{Key: "apartment_id", Value: 1},
+				{Key: "room_id", Value: 1},
+			},
+			Options: options.Index().SetName("apartment_room"),
+		},
+	})
+	return err
+}
+
+// FindOrCreate ensures an apartment_line_users record exists for the given
+// (apartmentId, lineUserId) pair. Used by the webhook on `follow`/`message`
+// events. Returns the (possibly newly-created) record.
+func (r *ApartmentLineUserRepository) FindOrCreate(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	lineUserID, displayName, pictureURL string,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().
+		SetUpsert(true).
+		SetReturnDocument(options.After)
+
+	set := bson.M{
+		"owner_id":            ownerID,
+		"apartment_id":        apartmentID,
+		"line_user_id":        lineUserID,
+		"last_interaction_at": now,
+		"updated_at":          now,
+	}
+	if displayName != "" {
+		set["display_name"] = displayName
+	}
+	if pictureURL != "" {
+		set["picture_url"] = pictureURL
+	}
+
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"apartment_id": apartmentID, "line_user_id": lineUserID},
+		bson.M{
+			"$set": set,
+			"$setOnInsert": bson.M{
+				"created_at":   now,
+				"followed_at":  now,
+			},
+		},
+		opts,
+	).Decode(&u)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *ApartmentLineUserRepository) MarkUnfollowed(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+) error {
+	now := time.Now().UTC()
+	_, err := r.coll.UpdateOne(ctx,
+		bson.M{"apartment_id": apartmentID, "line_user_id": lineUserID},
+		bson.M{"$set": bson.M{
+			"unfollowed_at": now,
+			"updated_at":    now,
+		}},
+	)
+	return err
+}
+
+// LinkRoom binds an existing user record to a room. Returns ErrNotFound if
+// the user doesn't exist for that apartment.
+func (r *ApartmentLineUserRepository) LinkRoom(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+	roomID bson.ObjectID,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"apartment_id": apartmentID, "line_user_id": lineUserID},
+		bson.M{"$set": bson.M{
+			"room_id":    roomID,
+			"linked_at":  now,
+			"updated_at": now,
+		}},
+		opts,
+	).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// UnlinkRoom clears room_id and linked_at while keeping the LINE user record
+// (so the bot can still talk to them).
+func (r *ApartmentLineUserRepository) UnlinkRoom(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) error {
+	now := time.Now().UTC()
+	res, err := r.coll.UpdateOne(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{
+			"$set":   bson.M{"updated_at": now},
+			"$unset": bson.M{"room_id": "", "linked_at": ""},
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetActiveByRoom returns the linked LINE user for a room, if any.
+// "Active" = roomId set + not unfollowed. Returns (nil, nil) when no link.
+func (r *ApartmentLineUserRepository) GetActiveByRoom(
+	ctx context.Context,
+	ownerID, apartmentID, roomID bson.ObjectID,
+) (*models.ApartmentLineUser, error) {
+	var u models.ApartmentLineUser
+	err := r.coll.FindOne(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"room_id":      roomID,
+		"unfollowed_at": bson.M{"$exists": false},
+	}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// ListByApartment returns every LINE user for an apartment, newest interactions first.
+func (r *ApartmentLineUserRepository) ListByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) ([]models.ApartmentLineUser, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "last_interaction_at", Value: -1}})
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]models.ApartmentLineUser, 0)
+	for cur.Next(ctx) {
+		var u models.ApartmentLineUser
+		if err := cur.Decode(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, cur.Err()
+}
+
+// ListLinkedByApartment returns only LINE users that are linked to a room
+// (used for the broadcast feature so we don't message random anonymous users).
+func (r *ApartmentLineUserRepository) ListLinkedByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) ([]models.ApartmentLineUser, error) {
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":      ownerID,
+		"apartment_id":  apartmentID,
+		"room_id":       bson.M{"$exists": true},
+		"unfollowed_at": bson.M{"$exists": false},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]models.ApartmentLineUser, 0)
+	for cur.Next(ctx) {
+		var u models.ApartmentLineUser
+		if err := cur.Decode(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, cur.Err()
+}
+
+func (r *ApartmentLineUserRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}

@@ -376,6 +376,13 @@ export type GeneratedBillLine = {
 }
 
 export type GeneratedBill = {
+  /**
+   * The persisted Bill ID, present when this `GeneratedBill` was built from
+   * a freshly-saved bill (e.g. after the batch generator). Used by the
+   * print view's "ส่ง LINE ทั้งหมด" action — without it we can't target the
+   * send-bill endpoint, so that action is hidden for purely-preview bills.
+   */
+  id?: string
   title: string
   businessName: string
   address: string
