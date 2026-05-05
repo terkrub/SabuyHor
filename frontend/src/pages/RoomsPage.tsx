@@ -372,14 +372,6 @@ export function RoomsPage() {
             )}
             {(s === 'occupied' || s === 'occupiedQueued') && (
               <>
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<PrinterOutlined />}
-                  onClick={() => navigate(`/apartments/${apartmentId}/bill-template`)}
-                >
-                  ออกบิลรายเดือน
-                </Button>
                 {s === 'occupied' ? (
                   <Button
                     size="small"
