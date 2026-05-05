@@ -1,11 +1,12 @@
 import {
   ArrowLeftOutlined,
-  CalendarOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   DollarOutlined,
   EyeOutlined,
   FileTextOutlined,
+  FormOutlined,
+  LoginOutlined,
   PrinterOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
@@ -13,14 +14,12 @@ import {
   App as AntApp,
   Button,
   Card,
-  Col,
   Modal,
-  Row,
   Select,
   Space,
   Spin,
-  Statistic,
   Table,
+  Tabs,
   Tag,
   Typography,
 } from 'antd'
@@ -29,12 +28,20 @@ import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { BillPrintView } from '../components/BillPrintView'
+import { MoveInBillPrintView } from '../components/MoveInBillPrintView'
+import { ReservationPrintView } from '../components/ReservationPrintView'
 import {
   billsApi,
   type Bill,
   type BillStatus,
   type GeneratedBill,
 } from '../lib/billTemplate'
+import { moveInBillsApi, type MoveInBill } from '../lib/moveInTemplate'
+import {
+  reservationsApi,
+  type Reservation,
+  type ReservationStatus,
+} from '../lib/reservationTemplate'
 
 const { Title, Text } = Typography
 
@@ -50,10 +57,24 @@ const thb = new Intl.NumberFormat('th-TH', {
   maximumFractionDigits: 2,
 })
 
-const STATUS_CONFIG: Record<BillStatus, { color: string; label: string; icon: React.ReactNode }> = {
+const BILL_STATUS: Record<BillStatus, { color: string; label: string; icon: React.ReactNode }> = {
   pending: { color: 'orange', label: 'ค้างชำระ', icon: <SyncOutlined spin /> },
   paid: { color: 'green', label: 'ชำระแล้ว', icon: <CheckCircleOutlined /> },
   void: { color: 'red', label: 'ยกเลิก', icon: <CloseCircleOutlined /> },
+}
+
+const RESERVATION_STATUS: Record<ReservationStatus, { color: string; label: string }> = {
+  pending: { color: 'orange', label: 'รอย้ายเข้า' },
+  converted: { color: 'green', label: 'ทำสัญญาแล้ว' },
+  forfeited: { color: 'red', label: 'ยึดเงินประกัน' },
+  cancelled: { color: 'default', label: 'ยกเลิก/คืนเงิน' },
+}
+
+function formatThaiDate(value?: string | null) {
+  if (!value) return '—'
+  const d = dayjs(value)
+  if (!d.isValid()) return '—'
+  return `${d.format('DD/MM')}/${d.year() + 543}`
 }
 
 export function BillHistoryPage() {
@@ -61,28 +82,69 @@ export function BillHistoryPage() {
   const navigate = useNavigate()
   const { message, modal } = AntApp.useApp()
 
-  const [bills, setBills] = useState<Bill[]>([])
-  const [loading, setLoading] = useState(true)
+  const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn'>('monthly')
   const [year, setYear] = useState(dayjs().year())
   const [monthFilter, setMonthFilter] = useState<number | undefined>()
-  const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
 
+  const [bills, setBills] = useState<Bill[]>([])
+  const [billsLoading, setBillsLoading] = useState(false)
+  const [reservations, setReservations] = useState<Reservation[]>([])
+  const [reservationsLoading, setReservationsLoading] = useState(false)
+  const [moveInBills, setMoveInBills] = useState<MoveInBill[]>([])
+  const [moveInLoading, setMoveInLoading] = useState(false)
+
+  const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
+  const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
+  const [previewMoveIn, setPreviewMoveIn] = useState<MoveInBill | null>(null)
+
+  // Monthly bills — filtered by year/month.
   const fetchBills = useCallback(async () => {
     if (!apartmentId) return
-    setLoading(true)
+    setBillsLoading(true)
     try {
       const data = await billsApi.list(apartmentId, year, monthFilter)
       setBills(data)
     } catch {
-      void message.error('โหลดรายการบิลไม่สำเร็จ')
+      void message.error('โหลดรายการบิลรายเดือนไม่สำเร็จ')
     } finally {
-      setLoading(false)
+      setBillsLoading(false)
     }
   }, [apartmentId, year, monthFilter, message])
+
+  const fetchReservations = useCallback(async () => {
+    if (!apartmentId) return
+    setReservationsLoading(true)
+    try {
+      const data = await reservationsApi.list(apartmentId)
+      setReservations(data)
+    } catch {
+      void message.error('โหลดรายการใบจองไม่สำเร็จ')
+    } finally {
+      setReservationsLoading(false)
+    }
+  }, [apartmentId, message])
+
+  const fetchMoveIn = useCallback(async () => {
+    if (!apartmentId) return
+    setMoveInLoading(true)
+    try {
+      const data = await moveInBillsApi.list(apartmentId)
+      setMoveInBills(data)
+    } catch {
+      void message.error('โหลดรายการบิลแรกเข้าไม่สำเร็จ')
+    } finally {
+      setMoveInLoading(false)
+    }
+  }, [apartmentId, message])
 
   useEffect(() => {
     void fetchBills()
   }, [fetchBills])
+
+  useEffect(() => {
+    if (tab === 'reservations' && reservations.length === 0) void fetchReservations()
+    if (tab === 'moveIn' && moveInBills.length === 0) void fetchMoveIn()
+  }, [tab, reservations.length, moveInBills.length, fetchReservations, fetchMoveIn])
 
   const yearOptions = useMemo(() => {
     const current = dayjs().year()
@@ -125,7 +187,7 @@ export function BillHistoryPage() {
     }
   }
 
-  async function handleStatusChange(bill: Bill, newStatus: BillStatus) {
+  async function handleBillStatusChange(bill: Bill, newStatus: BillStatus) {
     const labels: Record<BillStatus, string> = {
       paid: 'ชำระแล้ว',
       void: 'ยกเลิก',
@@ -134,10 +196,9 @@ export function BillHistoryPage() {
     const confirmed = await new Promise<boolean>((resolve) => {
       modal.confirm({
         title: `เปลี่ยนสถานะเป็น "${labels[newStatus]}"?`,
-        content:
-          newStatus === 'void'
-            ? 'การยกเลิกบิลจะลบรายการรายได้ที่เชื่อมโยงด้วย'
-            : `บิล ${bill.billNumber} จะถูกเปลี่ยนสถานะ`,
+        content: newStatus === 'void'
+          ? 'การยกเลิกบิลจะลบรายการรายได้ที่เชื่อมโยงด้วย'
+          : `บิล ${bill.billNumber} จะถูกเปลี่ยนสถานะ`,
         okText: 'ยืนยัน',
         cancelText: 'ยกเลิก',
         onOk: () => resolve(true),
@@ -145,7 +206,6 @@ export function BillHistoryPage() {
       })
     })
     if (!confirmed) return
-
     try {
       const updated = await billsApi.updateStatus(bill.id, newStatus)
       setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
@@ -155,126 +215,206 @@ export function BillHistoryPage() {
     }
   }
 
-  // Summary stats
-  const stats = useMemo(() => {
-    const active = bills.filter((b) => b.status !== 'void')
-    return {
-      total: active.length,
-      pending: active.filter((b) => b.status === 'pending').length,
-      paid: active.filter((b) => b.status === 'paid').length,
-      totalAmount: active.reduce((s, b) => s + b.grandTotal, 0),
-      paidAmount: active
-        .filter((b) => b.status === 'paid')
-        .reduce((s, b) => s + b.grandTotal, 0),
+  async function handleMoveInStatusChange(bill: MoveInBill, newStatus: BillStatus) {
+    try {
+      const updated = await moveInBillsApi.updateStatus(bill.id, newStatus)
+      setMoveInBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+      void message.success('อัปเดตสถานะแล้ว')
+    } catch {
+      void message.error('อัปเดตสถานะไม่สำเร็จ')
     }
-  }, [bills])
+  }
 
-  const columns: ColumnsType<Bill> = [
+  async function handleReservationStatus(res: Reservation, status: ReservationStatus) {
+    try {
+      const updated = await reservationsApi.updateStatus(res.id, status)
+      setReservations((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
+      void message.success('อัปเดตใบจองแล้ว')
+    } catch {
+      void message.error('อัปเดตใบจองไม่สำเร็จ')
+    }
+  }
+
+  // ─── Columns ──────────────────────────────────────────────────────────────
+
+  const billColumns: ColumnsType<Bill> = [
     {
       title: 'เลขบิล',
       dataIndex: 'billNumber',
       key: 'billNumber',
-      render: (v: string) => (
-        <Text strong className="text-[#1e5a8a]">
-          {v}
-        </Text>
-      ),
+      render: (v: string) => <Text strong className="text-[#1e5a8a]">{v}</Text>,
     },
-    {
-      title: 'ห้อง',
-      dataIndex: 'roomNumber',
-      key: 'roomNumber',
-      width: 100,
-      render: (v: string) => <Tag color="blue">{v}</Tag>,
-    },
+    { title: 'ห้อง', dataIndex: 'roomNumber', width: 90, render: (v: string) => <Tag color="blue">{v}</Tag> },
     {
       title: 'ผู้เช่า',
       dataIndex: 'tenantName',
-      key: 'tenantName',
       ellipsis: true,
-      render: (v: string) => v || <Text type="secondary">ว่าง</Text>,
+      render: (v: string) => v || <Text type="secondary">—</Text>,
     },
     {
       title: 'ประจำเดือน',
-      key: 'period',
-      width: 150,
-      render: (_: unknown, record: Bill) =>
-        `${THAI_MONTHS[record.month]} ${record.year + 543}`,
+      width: 140,
+      render: (_: unknown, r: Bill) => `${THAI_MONTHS[r.month]} ${r.year + 543}`,
     },
     {
       title: 'ยอดรวม',
       dataIndex: 'grandTotal',
-      key: 'grandTotal',
       width: 130,
       align: 'right',
-      render: (v: number) => (
-        <Text strong>{thb.format(v)} ฿</Text>
-      ),
+      render: (v: number) => <Text strong>{thb.format(v)} ฿</Text>,
     },
     {
       title: 'สถานะ',
       dataIndex: 'status',
-      key: 'status',
       width: 130,
-      render: (status: BillStatus) => {
-        const cfg = STATUS_CONFIG[status]
-        return (
-          <Tag icon={cfg.icon} color={cfg.color}>
-            {cfg.label}
-          </Tag>
-        )
+      render: (s: BillStatus) => {
+        const cfg = BILL_STATUS[s]
+        return <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
       },
-    },
-    {
-      title: 'วันที่สร้าง',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 120,
-      render: (v: string) =>
-        v ? dayjs(v).format('DD/MM/YYYY') : '-',
     },
     {
       title: 'จัดการ',
       key: 'actions',
-      width: 200,
+      width: 220,
       render: (_: unknown, record: Bill) => (
         <Space size="small" wrap>
-          <Button
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => setPreviewBill(billToGeneratedBill(record))}
-          >
-            ดู
-          </Button>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewBill(billToGeneratedBill(record))}>ดู</Button>
           {record.status === 'pending' && (
             <Button
               size="small"
               type="primary"
               icon={<DollarOutlined />}
-              onClick={() => handleStatusChange(record, 'paid')}
+              onClick={() => handleBillStatusChange(record, 'paid')}
               className="!bg-green-600 !border-green-600 hover:!bg-green-500"
-            >
-              ชำระ
-            </Button>
+            >ชำระ</Button>
           )}
           {record.status !== 'void' && (
-            <Button
-              size="small"
-              danger
-              icon={<CloseCircleOutlined />}
-              onClick={() => handleStatusChange(record, 'void')}
-            >
-              ยกเลิก
-            </Button>
+            <Button size="small" danger icon={<CloseCircleOutlined />} onClick={() => handleBillStatusChange(record, 'void')}>ยกเลิก</Button>
           )}
           {record.status === 'paid' && (
+            <Button size="small" icon={<SyncOutlined />} onClick={() => handleBillStatusChange(record, 'pending')}>ค้างชำระ</Button>
+          )}
+        </Space>
+      ),
+    },
+  ]
+
+  const reservationColumns: ColumnsType<Reservation> = [
+    {
+      title: 'เลขใบจอง',
+      dataIndex: 'reservationNumber',
+      render: (v: string) => <Text strong className="text-[#1e5a8a]">{v}</Text>,
+    },
+    { title: 'ห้อง', dataIndex: 'roomNumber', width: 90, render: (v: string) => <Tag color="blue">{v}</Tag> },
+    { title: 'ผู้จอง', dataIndex: 'prospectName', ellipsis: true },
+    {
+      title: 'วันที่ออก',
+      dataIndex: 'reservationDate',
+      width: 130,
+      render: formatThaiDate,
+    },
+    {
+      title: 'วันที่ย้ายเข้า',
+      dataIndex: 'moveInTargetDate',
+      width: 130,
+      render: formatThaiDate,
+    },
+    {
+      title: 'ยอด',
+      dataIndex: 'total',
+      width: 110,
+      align: 'right',
+      render: (v: number) => <Text strong>{thb.format(v)} ฿</Text>,
+    },
+    {
+      title: 'สถานะ',
+      dataIndex: 'status',
+      width: 130,
+      render: (s: ReservationStatus) => {
+        const cfg = RESERVATION_STATUS[s]
+        return <Tag color={cfg.color}>{cfg.label}</Tag>
+      },
+    },
+    {
+      title: 'จัดการ',
+      key: 'actions',
+      width: 220,
+      render: (_: unknown, record: Reservation) => (
+        <Space size="small" wrap>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewReservation(record)}>ดู</Button>
+          {record.status === 'pending' && (
+            <>
+              <Button size="small" danger onClick={() => handleReservationStatus(record, 'forfeited')}>ยึดเงิน</Button>
+              <Button size="small" onClick={() => handleReservationStatus(record, 'cancelled')}>คืนเงิน</Button>
+            </>
+          )}
+        </Space>
+      ),
+    },
+  ]
+
+  const moveInColumns: ColumnsType<MoveInBill> = [
+    {
+      title: 'เลขบิล',
+      dataIndex: 'billNumber',
+      render: (v: string) => <Text strong className="text-[#1e5a8a]">{v}</Text>,
+    },
+    { title: 'ห้อง', dataIndex: 'roomNumber', width: 90, render: (v: string) => <Tag color="blue">{v}</Tag> },
+    { title: 'ผู้เช่า', dataIndex: 'tenantName', ellipsis: true },
+    {
+      title: 'วันที่ย้ายเข้า',
+      dataIndex: 'moveInDate',
+      width: 140,
+      render: formatThaiDate,
+    },
+    {
+      title: 'ก่อนหัก',
+      dataIndex: 'subtotal',
+      width: 110,
+      align: 'right',
+      render: (v: number) => thb.format(v),
+    },
+    {
+      title: 'หัก',
+      dataIndex: 'deductionTotal',
+      width: 100,
+      align: 'right',
+      render: (v: number) => (v > 0 ? <Text className="text-amber-700">−{thb.format(v)}</Text> : '—'),
+    },
+    {
+      title: 'ยอดสุทธิ',
+      dataIndex: 'grandTotal',
+      width: 120,
+      align: 'right',
+      render: (v: number) => <Text strong>{thb.format(v)} ฿</Text>,
+    },
+    {
+      title: 'สถานะ',
+      dataIndex: 'status',
+      width: 130,
+      render: (s: BillStatus) => {
+        const cfg = BILL_STATUS[s]
+        return <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+      },
+    },
+    {
+      title: 'จัดการ',
+      key: 'actions',
+      width: 200,
+      render: (_: unknown, record: MoveInBill) => (
+        <Space size="small" wrap>
+          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewMoveIn(record)}>ดู</Button>
+          {record.status === 'pending' && (
             <Button
               size="small"
-              icon={<SyncOutlined />}
-              onClick={() => handleStatusChange(record, 'pending')}
-            >
-              ค้างชำระ
-            </Button>
+              type="primary"
+              icon={<DollarOutlined />}
+              onClick={() => handleMoveInStatusChange(record, 'paid')}
+              className="!bg-green-600 !border-green-600 hover:!bg-green-500"
+            >ชำระ</Button>
+          )}
+          {record.status !== 'void' && (
+            <Button size="small" danger icon={<CloseCircleOutlined />} onClick={() => handleMoveInStatusChange(record, 'void')}>ยกเลิก</Button>
           )}
         </Space>
       ),
@@ -284,134 +424,132 @@ export function BillHistoryPage() {
   return (
     <>
       <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Space>
             <Button
               icon={<ArrowLeftOutlined />}
-              onClick={() => navigate(`/apartments/${apartmentId}/bill-template`)}
+              onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
             />
             <FileTextOutlined className="text-2xl text-[#1e5a8a]" />
-            <Title level={3} className="!mb-0">
-              ประวัติบิล
-            </Title>
+            <Title level={3} className="!mb-0">ประวัติเอกสาร</Title>
           </Space>
-          <Space>
-            <Select
-              value={year}
-              onChange={setYear}
-              options={yearOptions}
-              style={{ width: 140 }}
-            />
-            <Select
-              value={monthFilter}
-              onChange={setMonthFilter}
-              options={monthOptions}
-              style={{ width: 140 }}
-              placeholder="ทุกเดือน"
-              allowClear
-            />
-          </Space>
+          {tab === 'monthly' && (
+            <Space>
+              <Select value={year} onChange={setYear} options={yearOptions} style={{ width: 140 }} />
+              <Select
+                value={monthFilter}
+                onChange={setMonthFilter}
+                options={monthOptions}
+                style={{ width: 140 }}
+                placeholder="ทุกเดือน"
+                allowClear
+              />
+            </Space>
+          )}
         </div>
 
-        {/* Stats Cards */}
-        <Row gutter={[16, 16]}>
-          <Col xs={12} sm={6}>
-            <Card size="small" className="!rounded-xl !border-slate-200">
-              <Statistic
-                title="บิลทั้งหมด"
-                value={stats.total}
-                prefix={<FileTextOutlined />}
-                valueStyle={{ color: '#1e5a8a' }}
-              />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" className="!rounded-xl !border-orange-200">
-              <Statistic
-                title="ค้างชำระ"
-                value={stats.pending}
-                prefix={<SyncOutlined />}
-                valueStyle={{ color: '#d97706' }}
-              />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" className="!rounded-xl !border-green-200">
-              <Statistic
-                title="ชำระแล้ว"
-                value={stats.paid}
-                prefix={<CheckCircleOutlined />}
-                valueStyle={{ color: '#059669' }}
-              />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small" className="!rounded-xl !border-slate-200">
-              <Statistic
-                title="ยอดรวม"
-                value={stats.totalAmount}
-                precision={2}
-                suffix="฿"
-                prefix={<DollarOutlined />}
-                valueStyle={{ color: '#1e5a8a' }}
-              />
-            </Card>
-          </Col>
-        </Row>
-
-        {/* Bills Table */}
         <Card className="!rounded-xl !border-slate-200">
-          {loading ? (
-            <div className="flex justify-center py-12">
-              <Spin size="large" />
-            </div>
-          ) : (
-            <Table
-              dataSource={bills}
-              columns={columns}
-              rowKey="id"
-              pagination={{
-                pageSize: 20,
-                showSizeChanger: false,
-                showTotal: (total) => `ทั้งหมด ${total} รายการ`,
-              }}
-              scroll={{ x: 900 }}
-              locale={{ emptyText: 'ยังไม่มีบิล' }}
-              rowClassName={(record) =>
-                record.status === 'void' ? 'opacity-50' : ''
-              }
-            />
-          )}
+          <Tabs
+            activeKey={tab}
+            onChange={(k) => setTab(k as typeof tab)}
+            items={[
+              {
+                key: 'reservations',
+                label: <span><FormOutlined /> สัญญาจอง ({reservations.length})</span>,
+                children: reservationsLoading ? (
+                  <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : (
+                  <Table
+                    dataSource={reservations}
+                    columns={reservationColumns}
+                    rowKey="id"
+                    pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
+                    scroll={{ x: 1100 }}
+                    locale={{ emptyText: 'ยังไม่มีใบจอง' }}
+                  />
+                ),
+              },
+              {
+                key: 'moveIn',
+                label: <span><LoginOutlined /> บิลแรกเข้า ({moveInBills.length})</span>,
+                children: moveInLoading ? (
+                  <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : (
+                  <Table
+                    dataSource={moveInBills}
+                    columns={moveInColumns}
+                    rowKey="id"
+                    pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
+                    scroll={{ x: 1100 }}
+                    locale={{ emptyText: 'ยังไม่มีบิลแรกเข้า' }}
+                    rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
+                  />
+                ),
+              },
+              {
+                key: 'monthly',
+                label: <span><PrinterOutlined /> บิลรายเดือน ({bills.length})</span>,
+                children: billsLoading ? (
+                  <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : (
+                  <Table
+                    dataSource={bills}
+                    columns={billColumns}
+                    rowKey="id"
+                    pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
+                    scroll={{ x: 1100 }}
+                    locale={{ emptyText: 'ยังไม่มีบิล' }}
+                    rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
+                  />
+                ),
+              },
+            ]}
+          />
         </Card>
       </div>
 
-      {/* Print Preview Modal */}
+      {/* Preview modals */}
       <Modal
-        open={!!previewBill}
+        open={previewBill !== null}
+        footer={null}
         onCancel={() => setPreviewBill(null)}
-        width={800}
-        footer={[
-          <Button key="close" onClick={() => setPreviewBill(null)}>
-            ปิด
-          </Button>,
-          <Button
-            key="print"
-            type="primary"
-            icon={<PrinterOutlined />}
-            onClick={() => window.print()}
-          >
-            พิมพ์
-          </Button>,
-        ]}
-        title={
-          <Space>
-            <PrinterOutlined />
-            <span>ตัวอย่างบิล</span>
-          </Space>
-        }
+        width="100%"
+        className="!m-0 !max-w-full !p-0"
+        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+        destroyOnClose
+        closeIcon={null}
       >
         {previewBill && <BillPrintView bills={[previewBill]} onBack={() => setPreviewBill(null)} />}
+      </Modal>
+
+      <Modal
+        open={previewReservation !== null}
+        footer={null}
+        onCancel={() => setPreviewReservation(null)}
+        width="100%"
+        className="!m-0 !max-w-full !p-0"
+        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+        destroyOnClose
+        closeIcon={null}
+      >
+        {previewReservation && (
+          <ReservationPrintView reservations={[previewReservation]} onBack={() => setPreviewReservation(null)} />
+        )}
+      </Modal>
+
+      <Modal
+        open={previewMoveIn !== null}
+        footer={null}
+        onCancel={() => setPreviewMoveIn(null)}
+        width="100%"
+        className="!m-0 !max-w-full !p-0"
+        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+        destroyOnClose
+        closeIcon={null}
+      >
+        {previewMoveIn && (
+          <MoveInBillPrintView bills={[previewMoveIn]} onBack={() => setPreviewMoveIn(null)} />
+        )}
       </Modal>
     </>
   )

@@ -28,6 +28,16 @@ const BillHistoryPage = lazy(() =>
     default: m.BillHistoryPage,
   })),
 )
+const ReservationTemplatePage = lazy(() =>
+  import('./pages/ReservationTemplatePage').then((m) => ({
+    default: m.ReservationTemplatePage,
+  })),
+)
+const MoveInBillTemplatePage = lazy(() =>
+  import('./pages/MoveInBillTemplatePage').then((m) => ({
+    default: m.MoveInBillTemplatePage,
+  })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
 )
@@ -81,6 +91,22 @@ function App() {
               element={
                 <ProtectedRoute>
                   <BillTemplatePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/reservation-template"
+              element={
+                <ProtectedRoute>
+                  <ReservationTemplatePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/move-in-template"
+              element={
+                <ProtectedRoute>
+                  <MoveInBillTemplatePage />
                 </ProtectedRoute>
               }
             />

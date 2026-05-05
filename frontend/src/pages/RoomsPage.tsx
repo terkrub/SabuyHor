@@ -1,9 +1,15 @@
 import {
   ArrowLeftOutlined,
   DeleteOutlined,
+  DownOutlined,
   EditOutlined,
+  FileTextOutlined,
+  FormOutlined,
+  HistoryOutlined,
   HomeOutlined,
+  LoginOutlined,
   PlusOutlined,
+  PrinterOutlined,
   ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons'
@@ -15,7 +21,9 @@ import {
   Button,
   Card,
   Col,
+  Dropdown,
   Empty,
+  Modal,
   Popconfirm,
   Row,
   Skeleton,
@@ -27,12 +35,16 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { MoveInBillModal } from '../components/MoveInBillModal'
+import { ReservationModal } from '../components/ReservationModal'
+import { ReservationPrintView } from '../components/ReservationPrintView'
 import { RoomBulkModal } from '../components/RoomBulkModal'
 import { RoomEditModal } from '../components/RoomEditModal'
 import { apartments, type Apartment } from '../lib/apartments'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
+import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
 
 const { Title, Paragraph } = Typography
 
@@ -61,6 +73,24 @@ export function RoomsPage() {
   const [editing, setEditing] = useState<Room | null>(null)
   const [creating, setCreating] = useState(false)
 
+  // Active reservations for this apartment, keyed by roomId.
+  const [reservationsByRoom, setReservationsByRoom] = useState<Record<string, Reservation>>({})
+  const [reservingRoom, setReservingRoom] = useState<Room | null>(null)
+  const [movingInRoom, setMovingInRoom] = useState<Room | null>(null)
+  const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
+
+  const refreshReservations = useCallback(async () => {
+    if (!apartmentId) return
+    try {
+      const active = await reservationsApi.listActive(apartmentId)
+      const map: Record<string, Reservation> = {}
+      for (const r of active) map[r.roomId] = r
+      setReservationsByRoom(map)
+    } catch {
+      // non-fatal — reservations layer is optional
+    }
+  }, [apartmentId])
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -69,6 +99,7 @@ export function RoomsPage() {
         if (!alive) return
         setApartment(ap)
         setItems(list)
+        void refreshReservations()
       })
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
@@ -83,14 +114,67 @@ export function RoomsPage() {
     return () => {
       alive = false
     }
-  }, [apartmentId, message, navigate])
+  }, [apartmentId, message, navigate, refreshReservations])
+
+  // Derive a room's lifecycle state. An occupied room can also have an
+  // advance reservation queued for when the current tenant moves out.
+  type RoomStatus = 'occupied' | 'occupiedQueued' | 'reserved' | 'vacant'
+  function statusOf(r: Room): RoomStatus {
+    const hasReservation = !!reservationsByRoom[r.id]
+    if (r.tenantName.trim() !== '') return hasReservation ? 'occupiedQueued' : 'occupied'
+    if (hasReservation) return 'reserved'
+    return 'vacant'
+  }
+
+  async function handleCancelReservation(room: Room) {
+    const res = reservationsByRoom[room.id]
+    if (!res) return
+    const choice = await new Promise<'refund' | 'forfeit' | null>((resolve) => {
+      modal.confirm({
+        title: `ยกเลิกใบจอง ${res.reservationNumber}?`,
+        content: (
+          <div>
+            <Paragraph>
+              เลือกวิธีจัดการเงินมัดจำ {res.total.toLocaleString()} บาทของผู้จอง
+              <strong> {res.prospectName}</strong>:
+            </Paragraph>
+            <ul className="ml-5 list-disc text-xs">
+              <li><strong>คืนเงิน</strong> — ลบรายการรายรับออก</li>
+              <li><strong>ยึดเงินประกัน</strong> — เก็บเป็นรายรับ "ค่ามัดจำริบ"</li>
+            </ul>
+          </div>
+        ),
+        okText: 'ยึดเงินประกัน',
+        cancelText: 'คืนเงิน',
+        onOk: () => resolve('forfeit'),
+        onCancel: () => resolve('refund'),
+        closable: true,
+        afterClose: () => resolve(null),
+      })
+    })
+    if (!choice) return
+    try {
+      await reservationsApi.updateStatus(
+        res.id,
+        choice === 'forfeit' ? 'forfeited' : 'cancelled',
+      )
+      void message.success(choice === 'forfeit' ? 'ยึดเงินประกันแล้ว' : 'ยกเลิกและคืนเงินแล้ว')
+      void refreshReservations()
+    } catch (err: any) {
+      void message.error(err?.message ?? 'อัปเดตใบจองไม่สำเร็จ')
+    }
+  }
 
   const stats = useMemo(() => {
     const list = items ?? []
     const total = list.length
     const occupied = list.filter((r) => r.tenantName.trim() !== '').length
-    return { total, occupied, vacant: total - occupied }
-  }, [items])
+    const reserved = list.filter(
+      (r) => r.tenantName.trim() === '' && reservationsByRoom[r.id],
+    ).length
+    const vacant = total - occupied - reserved
+    return { total, occupied, reserved, vacant }
+  }, [items, reservationsByRoom])
 
   async function handleDelete(r: Room) {
     try {
@@ -132,23 +216,51 @@ export function RoomsPage() {
       key: 'number',
       fixed: 'left',
       sorter: (a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }),
-      render: (v: string, record) => (
-        <Space>
-          <span className="font-semibold text-slate-800">{v}</span>
-          {record.tenantName.trim() === '' ? (
-            <Tag color="default">ว่าง</Tag>
-          ) : (
-            <Tag color="geekblue">มีผู้เช่า</Tag>
-          )}
-        </Space>
-      ),
+      render: (v: string, record) => {
+        const s = statusOf(record)
+        return (
+          <Space>
+            <span className="font-semibold text-slate-800">{v}</span>
+            {s === 'occupied' && <Tag color="geekblue">มีผู้เช่า</Tag>}
+            {s === 'occupiedQueued' && (
+              <>
+                <Tag color="geekblue">มีผู้เช่า</Tag>
+                <Tag color="purple">📅 จองล่วงหน้า</Tag>
+              </>
+            )}
+            {s === 'reserved' && <Tag color="orange">จองแล้ว</Tag>}
+            {s === 'vacant' && <Tag color="default">ว่าง</Tag>}
+          </Space>
+        )
+      },
     },
     {
       title: 'ชื่อผู้เช่า',
       dataIndex: 'tenantName',
       key: 'tenantName',
-      render: (v: string) =>
-        v ? <span>{v}</span> : <span className="text-slate-400">—</span>,
+      render: (v: string, record) => {
+        const queued = reservationsByRoom[record.id]
+        const queueOverdue = queued
+          ? !!record.tenantName.trim() &&
+            !!queued.moveInTargetDate &&
+            dayjs(queued.moveInTargetDate).isBefore(dayjs(), 'day')
+          : false
+        return (
+          <div className="leading-tight">
+            {v ? (
+              <div>{v}</div>
+            ) : (
+              <span className="text-slate-400">—</span>
+            )}
+            {queued && record.tenantName.trim() !== '' && (
+              <div className={queueOverdue ? 'text-xs text-red-600' : 'text-xs text-purple-700'}>
+                📅 {queued.prospectName} · เข้า {formatDate(queued.moveInTargetDate)}
+                {queueOverdue && <span className="ml-1 font-semibold">(เลยกำหนด)</span>}
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       title: 'เบอร์ติดต่อ',
@@ -210,32 +322,112 @@ export function RoomsPage() {
         ),
     },
     {
-      title: '',
+      title: 'จัดการ',
       key: 'actions',
       fixed: 'right',
-      width: 140,
-      render: (_v, record) => (
-        <Space>
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => setEditing(record)}
-          >
-            แก้ไข
-          </Button>
-          <Popconfirm
-            title={`ลบห้อง ${record.number}?`}
-            description="ข้อมูลผู้เช่าจะถูกลบไปพร้อมกัน"
-            okText="ลบ"
-            cancelText="ยกเลิก"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => handleDelete(record)}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        </Space>
-      ),
+      width: 360,
+      render: (_v, record) => {
+        const s = statusOf(record)
+        return (
+          <Space size="small" wrap>
+            {s === 'vacant' && (
+              <>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<FormOutlined />}
+                  onClick={() => setReservingRoom(record)}
+                >
+                  จองห้อง
+                </Button>
+                <Button
+                  size="small"
+                  icon={<LoginOutlined />}
+                  onClick={() => setMovingInRoom(record)}
+                >
+                  ให้เช่าทันที
+                </Button>
+              </>
+            )}
+            {s === 'reserved' && (
+              <>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<LoginOutlined />}
+                  onClick={() => setMovingInRoom(record)}
+                >
+                  ออกบิลแรกเข้า
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  onClick={() => handleCancelReservation(record)}
+                >
+                  ยกเลิกจอง
+                </Button>
+              </>
+            )}
+            {(s === 'occupied' || s === 'occupiedQueued') && (
+              <>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<PrinterOutlined />}
+                  onClick={() => navigate(`/apartments/${apartmentId}/bill-template`)}
+                >
+                  ออกบิลรายเดือน
+                </Button>
+                {s === 'occupied' ? (
+                  <Button
+                    size="small"
+                    icon={<FormOutlined />}
+                    onClick={() => setReservingRoom(record)}
+                  >
+                    จองล่วงหน้า
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      size="small"
+                      icon={<FormOutlined />}
+                      onClick={() => {
+                        const r = reservationsByRoom[record.id]
+                        if (r) setPreviewReservation(r)
+                      }}
+                    >
+                      ดูคิวจอง
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      onClick={() => handleCancelReservation(record)}
+                    >
+                      ยกเลิกจอง
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            <Button
+              type="text"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => setEditing(record)}
+            />
+            <Popconfirm
+              title={`ลบห้อง ${record.number}?`}
+              description="ข้อมูลผู้เช่าจะถูกลบไปพร้อมกัน"
+              okText="ลบ"
+              cancelText="ยกเลิก"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(record)}
+            >
+              <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+            </Popconfirm>
+          </Space>
+        )
+      },
     },
   ]
 
@@ -266,6 +458,41 @@ export function RoomsPage() {
           </div>
         </div>
         <Space wrap>
+          <Dropdown
+            menu={{
+              items: [
+                {
+                  key: 'reservation',
+                  icon: <FormOutlined />,
+                  label: 'เทมเพลตใบจอง',
+                  onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
+                },
+                {
+                  key: 'move-in',
+                  icon: <LoginOutlined />,
+                  label: 'เทมเพลตบิลแรกเข้า',
+                  onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
+                },
+                {
+                  key: 'monthly',
+                  icon: <PrinterOutlined />,
+                  label: 'เทมเพลตบิลรายเดือน',
+                  onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
+                },
+              ],
+            }}
+          >
+            <Button icon={<FileTextOutlined />} size="large">
+              เทมเพลต <DownOutlined />
+            </Button>
+          </Dropdown>
+          <Button
+            icon={<HistoryOutlined />}
+            size="large"
+            onClick={() => navigate(`/apartments/${apartmentId}/bills`)}
+          >
+            ประวัติเอกสาร
+          </Button>
           <Button
             icon={<PlusOutlined />}
             onClick={() => setCreating(true)}
@@ -285,7 +512,7 @@ export function RoomsPage() {
       </div>
 
       <Row gutter={[16, 16]}>
-        <Col xs={24} sm={8}>
+        <Col xs={12} sm={6}>
           <Card className="border-sky-900/10">
             <Statistic
               title="ห้องทั้งหมด"
@@ -294,17 +521,27 @@ export function RoomsPage() {
             />
           </Card>
         </Col>
-        <Col xs={24} sm={8}>
+        <Col xs={12} sm={6}>
           <Card className="border-sky-900/10">
             <Statistic
-              title="ห้องที่มีผู้เช่า"
+              title="มีผู้เช่า"
               value={stats.occupied}
               valueStyle={{ color: '#0f766e' }}
               prefix={<UserOutlined />}
             />
           </Card>
         </Col>
-        <Col xs={24} sm={8}>
+        <Col xs={12} sm={6}>
+          <Card className="border-sky-900/10">
+            <Statistic
+              title="จองแล้ว"
+              value={stats.reserved}
+              valueStyle={{ color: '#d97706' }}
+              prefix={<FormOutlined />}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
           <Card className="border-sky-900/10">
             <Statistic
               title="ห้องว่าง"
@@ -356,7 +593,7 @@ export function RoomsPage() {
               pageSizeOptions: [10, 20, 50, 100],
               showTotal: (total) => `ทั้งหมด ${total} ห้อง`,
             }}
-            scroll={{ x: 1100 }}
+            scroll={{ x: 1240 }}
           />
         </Card>
       )}
@@ -385,6 +622,50 @@ export function RoomsPage() {
           })
         }}
       />
+
+      <ReservationModal
+        open={reservingRoom !== null}
+        apartmentId={apartmentId}
+        room={reservingRoom}
+        onClose={() => setReservingRoom(null)}
+        onIssued={() => {
+          void refreshReservations()
+        }}
+      />
+
+      <MoveInBillModal
+        open={movingInRoom !== null}
+        apartmentId={apartmentId}
+        room={movingInRoom}
+        reservation={movingInRoom ? reservationsByRoom[movingInRoom.id] ?? null : null}
+        onClose={() => setMovingInRoom(null)}
+        onIssued={() => {
+          // Move-in bill flips reservation → converted and stamps the room as
+          // occupied; refetch both to reflect that.
+          void refreshReservations()
+          if (apartmentId) {
+            void roomsApi.list(apartmentId).then(setItems).catch(() => undefined)
+          }
+        }}
+      />
+
+      <Modal
+        open={previewReservation !== null}
+        footer={null}
+        onCancel={() => setPreviewReservation(null)}
+        width="100%"
+        className="!m-0 !max-w-full !p-0"
+        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+        destroyOnClose
+        closeIcon={null}
+      >
+        {previewReservation && (
+          <ReservationPrintView
+            reservations={[previewReservation]}
+            onBack={() => setPreviewReservation(null)}
+          />
+        )}
+      </Modal>
     </div>
   )
 }

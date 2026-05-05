@@ -1,0 +1,214 @@
+package repositories
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"sabuyhor/backend/models"
+)
+
+type ReservationRepository struct {
+	coll *mongo.Collection
+}
+
+func NewReservationRepository(db *mongo.Database) *ReservationRepository {
+	return &ReservationRepository{coll: db.Collection("reservations")}
+}
+
+func (r *ReservationRepository) EnsureIndexes(ctx context.Context) error {
+	_, err := r.coll.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				{Key: "owner_id", Value: 1},
+				{Key: "apartment_id", Value: 1},
+				{Key: "status", Value: 1},
+				{Key: "created_at", Value: -1},
+			},
+			Options: options.Index().SetName("owner_apt_status"),
+		},
+		{
+			Keys: bson.D{
+				{Key: "owner_id", Value: 1},
+				{Key: "room_id", Value: 1},
+				{Key: "status", Value: 1},
+			},
+			Options: options.Index().SetName("owner_room_status"),
+		},
+	})
+	return err
+}
+
+func (r *ReservationRepository) Create(ctx context.Context, res *models.Reservation) error {
+	now := time.Now().UTC()
+	res.CreatedAt = now
+	res.UpdatedAt = now
+	out, err := r.coll.InsertOne(ctx, res)
+	if err != nil {
+		return err
+	}
+	if oid, ok := out.InsertedID.(bson.ObjectID); ok {
+		res.ID = oid
+	}
+	return nil
+}
+
+func (r *ReservationRepository) GetByID(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) (*models.Reservation, error) {
+	var res models.Reservation
+	err := r.coll.FindOne(ctx, bson.M{"_id": id, "owner_id": ownerID}).Decode(&res)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// GetActiveByRoom returns the most recent pending reservation for a room, if any.
+// Returns (nil, nil) when no active reservation exists.
+func (r *ReservationRepository) GetActiveByRoom(
+	ctx context.Context,
+	ownerID, roomID bson.ObjectID,
+) (*models.Reservation, error) {
+	opts := options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})
+	var res models.Reservation
+	err := r.coll.FindOne(ctx, bson.M{
+		"owner_id": ownerID,
+		"room_id":  roomID,
+		"status":   models.ReservationStatusPending,
+	}, opts).Decode(&res)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ListActiveByApartment returns all pending reservations for an apartment —
+// used by the rooms list to mark "reserved" rooms.
+func (r *ReservationRepository) ListActiveByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) ([]models.Reservation, error) {
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"status":       models.ReservationStatusPending,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.Reservation, 0)
+	for cur.Next(ctx) {
+		var res models.Reservation
+		if err := cur.Decode(&res); err != nil {
+			return nil, err
+		}
+		out = append(out, res)
+	}
+	return out, cur.Err()
+}
+
+func (r *ReservationRepository) ListByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) ([]models.Reservation, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}})
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.Reservation, 0)
+	for cur.Next(ctx) {
+		var res models.Reservation
+		if err := cur.Decode(&res); err != nil {
+			return nil, err
+		}
+		out = append(out, res)
+	}
+	return out, cur.Err()
+}
+
+func (r *ReservationRepository) UpdateStatus(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	status models.ReservationStatus,
+) (*models.Reservation, error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.Reservation
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": bson.M{
+			"status":     status,
+			"updated_at": time.Now().UTC(),
+		}},
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+func (r *ReservationRepository) SetFinanceEntryID(
+	ctx context.Context,
+	id, financeEntryID bson.ObjectID,
+) error {
+	_, err := r.coll.UpdateByID(ctx, id, bson.M{
+		"$set": bson.M{
+			"finance_entry_id": financeEntryID,
+			"updated_at":       time.Now().UTC(),
+		},
+	})
+	return err
+}
+
+// SetMoveInBillID links the reservation to the move-in bill that consumed it
+// and flips its status to "converted" in a single update.
+func (r *ReservationRepository) SetMoveInBillID(
+	ctx context.Context,
+	id, moveInBillID bson.ObjectID,
+) error {
+	_, err := r.coll.UpdateByID(ctx, id, bson.M{
+		"$set": bson.M{
+			"move_in_bill_id": moveInBillID,
+			"status":          models.ReservationStatusConverted,
+			"updated_at":      time.Now().UTC(),
+		},
+	})
+	return err
+}
+
+func (r *ReservationRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}

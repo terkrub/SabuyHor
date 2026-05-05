@@ -45,6 +45,10 @@ func main() {
 	billTemplateRepo := repositories.NewBillTemplateRepository(mongo.Database)
 	meterReadingRepo := repositories.NewMeterReadingRepository(mongo.Database)
 	billRepo := repositories.NewBillRepository(mongo.Database)
+	reservationTemplateRepo := repositories.NewReservationTemplateRepository(mongo.Database)
+	reservationRepo := repositories.NewReservationRepository(mongo.Database)
+	moveInTemplateRepo := repositories.NewMoveInTemplateRepository(mongo.Database)
+	moveInBillRepo := repositories.NewMoveInBillRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -70,6 +74,18 @@ func main() {
 	if err := billRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bills indexes: %v", err)
 	}
+	if err := reservationTemplateRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create reservation_template indexes: %v", err)
+	}
+	if err := reservationRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create reservation indexes: %v", err)
+	}
+	if err := moveInTemplateRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create move_in_template indexes: %v", err)
+	}
+	if err := moveInBillRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create move_in_bill indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
@@ -79,6 +95,8 @@ func main() {
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
 	billTemplateCtrl := controllers.NewBillTemplateController(billTemplateRepo, apartmentRepo)
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
+	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
+	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
 
 	handler := routes.Register(routes.Dependencies{
 		Health:       healthCtrl,
@@ -89,6 +107,8 @@ func main() {
 		Finance:      financeCtrl,
 		BillTemplate: billTemplateCtrl,
 		Bill:         billCtrl,
+		Reservation:  reservationCtrl,
+		MoveInBill:   moveInBillCtrl,
 		JWTSecret:    cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)

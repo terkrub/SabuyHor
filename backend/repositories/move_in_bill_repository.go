@@ -1,0 +1,147 @@
+package repositories
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"sabuyhor/backend/models"
+)
+
+type MoveInBillRepository struct {
+	coll *mongo.Collection
+}
+
+func NewMoveInBillRepository(db *mongo.Database) *MoveInBillRepository {
+	return &MoveInBillRepository{coll: db.Collection("move_in_bills")}
+}
+
+func (r *MoveInBillRepository) EnsureIndexes(ctx context.Context) error {
+	_, err := r.coll.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				{Key: "owner_id", Value: 1},
+				{Key: "apartment_id", Value: 1},
+				{Key: "created_at", Value: -1},
+			},
+			Options: options.Index().SetName("owner_apt_created"),
+		},
+		{
+			Keys: bson.D{
+				{Key: "owner_id", Value: 1},
+				{Key: "room_id", Value: 1},
+			},
+			Options: options.Index().SetName("owner_room"),
+		},
+	})
+	return err
+}
+
+func (r *MoveInBillRepository) Create(ctx context.Context, b *models.MoveInBill) error {
+	now := time.Now().UTC()
+	b.CreatedAt = now
+	b.UpdatedAt = now
+	res, err := r.coll.InsertOne(ctx, b)
+	if err != nil {
+		return err
+	}
+	if oid, ok := res.InsertedID.(bson.ObjectID); ok {
+		b.ID = oid
+	}
+	return nil
+}
+
+func (r *MoveInBillRepository) GetByID(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) (*models.MoveInBill, error) {
+	var b models.MoveInBill
+	err := r.coll.FindOne(ctx, bson.M{"_id": id, "owner_id": ownerID}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (r *MoveInBillRepository) ListByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) ([]models.MoveInBill, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}})
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.MoveInBill, 0)
+	for cur.Next(ctx) {
+		var b models.MoveInBill
+		if err := cur.Decode(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, cur.Err()
+}
+
+func (r *MoveInBillRepository) UpdateStatus(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	status models.BillStatus,
+) (*models.MoveInBill, error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.MoveInBill
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": bson.M{
+			"status":     status,
+			"updated_at": time.Now().UTC(),
+		}},
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+func (r *MoveInBillRepository) SetFinanceEntryID(
+	ctx context.Context,
+	id, financeEntryID bson.ObjectID,
+) error {
+	_, err := r.coll.UpdateByID(ctx, id, bson.M{
+		"$set": bson.M{
+			"finance_entry_id": financeEntryID,
+			"updated_at":       time.Now().UTC(),
+		},
+	})
+	return err
+}
+
+func (r *MoveInBillRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}

@@ -1,0 +1,449 @@
+package controllers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"sabuyhor/backend/helpers"
+	"sabuyhor/backend/models"
+	"sabuyhor/backend/repositories"
+)
+
+const maxReservationItems = 20
+
+// ReservationController owns both the per-apartment reservation template and
+// the actual reservation records (issued deposit receipts).
+type ReservationController struct {
+	Templates    *repositories.ReservationTemplateRepository
+	Reservations *repositories.ReservationRepository
+	Finance      *repositories.FinanceRepository
+	Apartments   *repositories.ApartmentRepository
+	Rooms        *repositories.RoomRepository
+}
+
+func NewReservationController(
+	templates *repositories.ReservationTemplateRepository,
+	reservations *repositories.ReservationRepository,
+	finance *repositories.FinanceRepository,
+	apartments *repositories.ApartmentRepository,
+	rooms *repositories.RoomRepository,
+) *ReservationController {
+	return &ReservationController{
+		Templates:    templates,
+		Reservations: reservations,
+		Finance:      finance,
+		Apartments:   apartments,
+		Rooms:        rooms,
+	}
+}
+
+// ─── GET /apartments/{apartmentId}/reservation-template ─────────────────────
+
+func (c *ReservationController) GetTemplate(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID)
+	if errors.Is(err, repositories.ErrNotFound) {
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{"template": nil})
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError,
+			"โหลดเทมเพลตใบจองไม่สำเร็จ", "load_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"template": tpl})
+}
+
+// ─── PUT /apartments/{apartmentId}/reservation-template ─────────────────────
+
+func (c *ReservationController) UpsertTemplate(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+
+	var req models.UpsertReservationTemplateRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+
+	tpl, errMsg, errCode := buildReservationTemplateFromUpsert(req)
+	if errMsg != "" {
+		helpers.WriteError(w, http.StatusBadRequest, errMsg, errCode)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	stored, err := c.Templates.Upsert(ctx, ownerID, apartmentID, tpl)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError,
+			"บันทึกเทมเพลตใบจองไม่สำเร็จ", "save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"template": stored})
+}
+
+func buildReservationTemplateFromUpsert(req models.UpsertReservationTemplateRequest) (*models.ReservationTemplate, string, string) {
+	if len(req.LogoDataURL) > maxDataURLBytes {
+		return nil, "ไฟล์โลโก้มีขนาดใหญ่เกินไป", "logo_too_large"
+	}
+	if len(req.QrDataURL) > maxDataURLBytes {
+		return nil, "ไฟล์ QR Code มีขนาดใหญ่เกินไป", "qr_too_large"
+	}
+	if len(req.Items) > maxReservationItems {
+		return nil, "รายการมากเกินไป", "too_many_items"
+	}
+
+	items := make([]models.ReservationItem, 0, len(req.Items))
+	for _, raw := range req.Items {
+		label := strings.TrimSpace(raw.Label)
+		if label == "" {
+			return nil, "กรุณากรอกชื่อรายการ", "invalid_item_label"
+		}
+		if raw.UnitPrice < 0 {
+			return nil, "ราคาต่อหน่วยต้องไม่ติดลบ", "invalid_unit_price"
+		}
+		if raw.DefaultQty < 0 {
+			return nil, "จำนวนต้องไม่ติดลบ", "invalid_default_qty"
+		}
+		id := strings.TrimSpace(raw.ID)
+		if id == "" {
+			id = "item_" + bson.NewObjectID().Hex()[:8]
+		}
+		items = append(items, models.ReservationItem{
+			ID:         id,
+			Label:      label,
+			UnitPrice:  raw.UnitPrice,
+			DefaultQty: raw.DefaultQty,
+		})
+	}
+
+	return &models.ReservationTemplate{
+		Title:             strings.TrimSpace(req.Title),
+		BusinessName:      strings.TrimSpace(req.BusinessName),
+		Address:           strings.TrimSpace(req.Address),
+		ContactLine:       strings.TrimSpace(req.ContactLine),
+		LogoDataURL:       req.LogoDataURL,
+		BankAccountName:   strings.TrimSpace(req.BankAccountName),
+		BankAccountNumber: strings.TrimSpace(req.BankAccountNumber),
+		BankName:          strings.TrimSpace(req.BankName),
+		QrDataURL:         req.QrDataURL,
+		QrCaption:         strings.TrimSpace(req.QrCaption),
+		Notice:            strings.TrimSpace(req.Notice),
+		Items:             items,
+	}, "", ""
+}
+
+// ─── POST /apartments/{apartmentId}/reservations ────────────────────────────
+
+func (c *ReservationController) Create(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+
+	var req models.CreateReservationRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	if strings.TrimSpace(req.RoomID) == "" {
+		helpers.WriteError(w, http.StatusBadRequest, "กรุณาระบุห้อง", "missing_room")
+		return
+	}
+	roomOID, err := bson.ObjectIDFromHex(req.RoomID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "roomId ไม่ถูกต้อง", "invalid_room_id")
+		return
+	}
+	if strings.TrimSpace(req.ProspectName) == "" {
+		helpers.WriteError(w, http.StatusBadRequest, "กรุณาระบุชื่อผู้จอง", "missing_prospect_name")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	// 1. Room must exist + belong to this apartment.
+	room, err := c.Rooms.GetOwned(ctx, ownerID, roomOID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
+		return
+	}
+	if room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusBadRequest, "ห้องไม่ได้อยู่ในหอพักนี้", "room_apartment_mismatch")
+		return
+	}
+
+	// 2. Reject if room already has an active reservation.
+	if active, _ := c.Reservations.GetActiveByRoom(ctx, ownerID, roomOID); active != nil {
+		helpers.WriteError(w, http.StatusConflict,
+			fmt.Sprintf("ห้อง %s มีการจองค้างอยู่แล้ว", room.Number),
+			"room_already_reserved")
+		return
+	}
+
+	// 3. Load template.
+	tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID)
+	if errors.Is(err, repositories.ErrNotFound) {
+		helpers.WriteError(w, http.StatusNotFound,
+			"ยังไม่มีเทมเพลตใบจอง กรุณาสร้างเทมเพลตก่อน", "no_template")
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError,
+			"โหลดเทมเพลตใบจองไม่สำเร็จ", "load_template_failed")
+		return
+	}
+
+	// 4. Build lines — caller can override per-reservation, otherwise use template defaults.
+	var lines []models.ReservationLine
+	if len(req.Items) > 0 {
+		lines = make([]models.ReservationLine, 0, len(req.Items))
+		for _, it := range req.Items {
+			label := strings.TrimSpace(it.Label)
+			if label == "" {
+				continue
+			}
+			line := models.ReservationLine{
+				ItemID:    strings.TrimSpace(it.ItemID),
+				Label:     label,
+				Qty:       it.Qty,
+				UnitPrice: it.UnitPrice,
+			}
+			if line.ItemID == "" {
+				line.ItemID = "item_" + bson.NewObjectID().Hex()[:8]
+			}
+			line.Amount = line.Qty * line.UnitPrice
+			lines = append(lines, line)
+		}
+	} else {
+		lines = make([]models.ReservationLine, 0, len(tpl.Items))
+		for _, it := range tpl.Items {
+			amount := it.UnitPrice * it.DefaultQty
+			lines = append(lines, models.ReservationLine{
+				ItemID:    it.ID,
+				Label:     it.Label,
+				Qty:       it.DefaultQty,
+				UnitPrice: it.UnitPrice,
+				Amount:    amount,
+			})
+		}
+	}
+
+	var total float64
+	for _, ln := range lines {
+		total += ln.Amount
+	}
+
+	resDate := strings.TrimSpace(req.ReservationDate)
+	if resDate == "" {
+		resDate = time.Now().Format("2006-01-02")
+	}
+	moveInDate := strings.TrimSpace(req.MoveInTargetDate)
+	reservationNumber := "R-" + room.Number + "-" + resDate
+
+	reservation := &models.Reservation{
+		OwnerID:           ownerID,
+		ApartmentID:       apartmentID,
+		RoomID:            roomOID,
+		RoomNumber:        room.Number,
+		ProspectName:      strings.TrimSpace(req.ProspectName),
+		ProspectPhone:     strings.TrimSpace(req.ProspectPhone),
+		ReservationNumber: reservationNumber,
+		ReservationDate:   resDate,
+		MoveInTargetDate:  moveInDate,
+		Lines:             lines,
+		Total:             total,
+		Status:            models.ReservationStatusPending,
+		TemplateSnapshot: models.ReservationTemplateSnapshot{
+			Title:             tpl.Title,
+			BusinessName:      tpl.BusinessName,
+			Address:           tpl.Address,
+			ContactLine:       tpl.ContactLine,
+			LogoDataURL:       tpl.LogoDataURL,
+			BankAccountName:   tpl.BankAccountName,
+			BankAccountNumber: tpl.BankAccountNumber,
+			BankName:          tpl.BankName,
+			QrDataURL:         tpl.QrDataURL,
+			QrCaption:         tpl.QrCaption,
+			Notice:            tpl.Notice,
+		},
+	}
+
+	if err := c.Reservations.Create(ctx, reservation); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError,
+			"บันทึกใบจองไม่สำเร็จ", "create_failed")
+		return
+	}
+
+	// 5. Create finance entry (income, pending — owner marks paid later).
+	now := time.Now().UTC()
+	year := now.Year()
+	month := int(now.Month())
+	finEntry := &models.FinanceEntry{
+		OwnerID:     ownerID,
+		ApartmentID: apartmentID,
+		Type:        models.FinanceTypeIncome,
+		Status:      models.FinanceStatusPending,
+		Category:    "ค่ามัดจำ",
+		Description: fmt.Sprintf("มัดจำจองห้อง %s (%s)", room.Number, reservation.ProspectName),
+		RoomID:      &roomOID,
+		Amount:      int64(math.Round(total)),
+		Year:        year,
+		Month:       month,
+		OccurredAt:  now,
+	}
+	if err := c.Finance.Create(ctx, finEntry); err == nil && !finEntry.ID.IsZero() {
+		_ = c.Reservations.SetFinanceEntryID(ctx, reservation.ID, finEntry.ID)
+		reservation.FinanceEntryID = &finEntry.ID
+	}
+
+	helpers.WriteJSON(w, http.StatusCreated, map[string]any{
+		"reservation": reservation,
+	})
+}
+
+// ─── GET /apartments/{apartmentId}/reservations ─────────────────────────────
+
+func (c *ReservationController) List(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	list, err := c.Reservations.ListByApartment(ctx, ownerID, apartmentID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดใบจองไม่สำเร็จ", "list_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"reservations": list})
+}
+
+// ─── GET /apartments/{apartmentId}/reservations/active ──────────────────────
+// Returns the currently active (pending) reservation for each room, keyed by roomId.
+// Used by the rooms list to badge "reserved" rooms and by the move-in modal
+// to auto-fill the deduction line.
+func (c *ReservationController) ListActive(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	list, err := c.Reservations.ListActiveByApartment(ctx, ownerID, apartmentID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดใบจองที่ใช้งานไม่สำเร็จ", "list_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"reservations": list})
+}
+
+// ─── PATCH /reservations/{id}/status ────────────────────────────────────────
+// "cancelled" — owner refunds, deposit finance entry is deleted.
+// "forfeited" — tenant didn't show, deposit kept (entry recategorized + paid).
+// "converted" is set automatically by the move-in flow; allowed here for completeness.
+func (c *ReservationController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
+	ownerID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return
+	}
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสใบจองไม่ถูกต้อง", "invalid_id")
+		return
+	}
+
+	var req models.UpdateReservationStatusRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	switch req.Status {
+	case models.ReservationStatusPending,
+		models.ReservationStatusConverted,
+		models.ReservationStatusForfeited,
+		models.ReservationStatusCancelled:
+		// ok
+	default:
+		helpers.WriteError(w, http.StatusBadRequest,
+			"สถานะไม่ถูกต้อง (pending|converted|forfeited|cancelled)",
+			"invalid_status")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	updated, err := c.Reservations.UpdateStatus(ctx, ownerID, id, req.Status)
+	if errors.Is(err, repositories.ErrNotFound) {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบใบจอง หรือคุณไม่ใช่เจ้าของ", "not_found")
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตสถานะไม่สำเร็จ", "update_failed")
+		return
+	}
+
+	// Finance entry side effects.
+	if updated.FinanceEntryID != nil {
+		switch req.Status {
+		case models.ReservationStatusCancelled:
+			_ = c.Finance.DeleteOwned(ctx, ownerID, *updated.FinanceEntryID)
+		case models.ReservationStatusForfeited:
+			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
+				"status":      models.FinanceStatusPaid,
+				"category":    "ค่ามัดจำริบ",
+				"description": fmt.Sprintf("มัดจำริบ ห้อง %s (%s)", updated.RoomNumber, updated.ProspectName),
+			})
+		case models.ReservationStatusPending:
+			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
+				"status": models.FinanceStatusPending,
+			})
+		}
+	}
+
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"reservation": updated})
+}
+
+func (c *ReservationController) resolveApartment(
+	w http.ResponseWriter, r *http.Request,
+) (bson.ObjectID, bson.ObjectID, bool) {
+	ownerID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	apartmentID, ok := parseObjectIDPath(r, "apartmentId")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสหอพักไม่ถูกต้อง", "invalid_id")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+		return bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	return ownerID, apartmentID, true
+}

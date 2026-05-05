@@ -16,6 +16,8 @@ type Dependencies struct {
 	Finance      *controllers.FinanceController
 	BillTemplate *controllers.BillTemplateController
 	Bill         *controllers.BillController
+	Reservation  *controllers.ReservationController
+	MoveInBill   *controllers.MoveInBillController
 	JWTSecret    string
 }
 
@@ -76,6 +78,21 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
 	protected("GET /api/bills/{id}", deps.Bill.Get)
 	protected("PATCH /api/bills/{id}/status", deps.Bill.UpdateStatus)
+
+	// Reservation template + reservation records (deposit receipts).
+	protected("GET /api/apartments/{apartmentId}/reservation-template", deps.Reservation.GetTemplate)
+	protected("PUT /api/apartments/{apartmentId}/reservation-template", deps.Reservation.UpsertTemplate)
+	protected("POST /api/apartments/{apartmentId}/reservations", deps.Reservation.Create)
+	protected("GET /api/apartments/{apartmentId}/reservations", deps.Reservation.List)
+	protected("GET /api/apartments/{apartmentId}/reservations/active", deps.Reservation.ListActive)
+	protected("PATCH /api/reservations/{id}/status", deps.Reservation.UpdateStatus)
+
+	// Move-in bill template + records ("บิลแรกเข้า").
+	protected("GET /api/apartments/{apartmentId}/move-in-template", deps.MoveInBill.GetTemplate)
+	protected("PUT /api/apartments/{apartmentId}/move-in-template", deps.MoveInBill.UpsertTemplate)
+	protected("POST /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.Create)
+	protected("GET /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.List)
+	protected("PATCH /api/move-in-bills/{id}/status", deps.MoveInBill.UpdateStatus)
 
 	return mux
 }
