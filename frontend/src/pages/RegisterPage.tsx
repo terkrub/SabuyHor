@@ -13,6 +13,7 @@ type RegisterValues = {
   acceptTerms: boolean
 }
 
+
 export function RegisterPage() {
   const navigate = useNavigate()
   const { message } = AntApp.useApp()
@@ -117,8 +118,8 @@ export function RegisterPage() {
                 value
                   ? Promise.resolve()
                   : Promise.reject(
-                      new Error('กรุณายอมรับเงื่อนไขการใช้งาน'),
-                    ),
+                    new Error('กรุณายอมรับเงื่อนไขการใช้งาน'),
+                  ),
             },
           ]}
         >
