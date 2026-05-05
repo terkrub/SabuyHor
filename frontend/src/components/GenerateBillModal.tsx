@@ -3,6 +3,7 @@ import {
   PrinterOutlined,
   ThunderboltOutlined,
   ExperimentOutlined,
+  CheckCircleOutlined,
 } from '@ant-design/icons'
 import {
   App as AntApp,
@@ -14,6 +15,8 @@ import {
   Row,
   Select,
   Space,
+  Spin,
+  Tag,
   Typography,
 } from 'antd'
 import dayjs from 'dayjs'
@@ -21,11 +24,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
   billTemplateApi,
+  billsApi,
   computeLineTotal,
   type BillTemplate,
   type GeneratedBill,
-  type GenerateBillRequest,
   type MeterReading,
+  type CreateBillRequest,
 } from '../lib/billTemplate'
 
 const { Text, Title } = Typography
@@ -69,6 +73,8 @@ export function GenerateBillModal({
   const [meters, setMeters] = useState<MeterState>({})
   const [quantities, setQuantities] = useState<QtyState>({})
   const [generating, setGenerating] = useState(false)
+  const [loadingMeters, setLoadingMeters] = useState(false)
+  const [autoFilled, setAutoFilled] = useState(false)
 
   // Load rooms
   useEffect(() => {
@@ -95,6 +101,7 @@ export function GenerateBillModal({
       setYear(dayjs().year())
       setMeters({})
       setQuantities({})
+      setAutoFilled(false)
     }
   }, [open])
 
@@ -108,6 +115,53 @@ export function GenerateBillModal({
     setQuantities(defaultQty)
   }, [tpl, open])
 
+  // ─── Auto-fill meter readings from previous month ─────────────────────
+  useEffect(() => {
+    if (!open || !apartmentId || !selectedRoom || !tpl) return
+    // Only fetch if there are metered items
+    const hasMeteredItems = tpl.items.some((item) => item.hasMeter)
+    if (!hasMeteredItems) return
+
+    let alive = true
+    setLoadingMeters(true)
+    setAutoFilled(false)
+
+    billsApi
+      .getMeterReadings(apartmentId, selectedRoom, year, month)
+      .then((readings) => {
+        if (!alive) return
+        if (readings.length > 0) {
+          const newMeters: MeterState = {}
+          readings.forEach((rd) => {
+            newMeters[rd.itemId] = { before: rd.before, after: rd.after ?? 0 }
+          })
+          setMeters((prev) => ({ ...prev, ...newMeters }))
+          setAutoFilled(true)
+        } else {
+          // No previous readings — reset to 0
+          const emptyMeters: MeterState = {}
+          tpl.items.forEach((item) => {
+            if (item.hasMeter) {
+              emptyMeters[item.id] = { before: 0, after: 0 }
+            }
+          })
+          setMeters(emptyMeters)
+          setAutoFilled(false)
+        }
+      })
+      .catch(() => {
+        // Silently fail — user can still enter manually
+        if (alive) setAutoFilled(false)
+      })
+      .finally(() => {
+        if (alive) setLoadingMeters(false)
+      })
+
+    return () => {
+      alive = false
+    }
+  }, [open, apartmentId, selectedRoom, year, month, tpl])
+
   const selectedRoomObj = useMemo(
     () => roomList.find((r) => r.id === selectedRoom),
     [roomList, selectedRoom],
@@ -115,11 +169,6 @@ export function GenerateBillModal({
 
   const updateMeter = useCallback(
     (itemId: string, field: 'before' | 'after', value: number) => {
-      setMeters((prev) => ({
-        ...prev,
-        [itemId]: { ...prev[itemId], [field]: value, before: prev[itemId]?.before ?? 0, after: prev[itemId]?.after ?? 0 },
-      }))
-      // Recalculate: after updating meter, also need to set again to ensure both fields preserved
       setMeters((prev) => ({
         ...prev,
         [itemId]: { ...(prev[itemId] ?? { before: 0, after: 0 }), [field]: value },
@@ -183,9 +232,9 @@ export function GenerateBillModal({
           qty: quantities[item.id],
         }))
 
-      const req: GenerateBillRequest = {
-        roomNumber: selectedRoomObj.number,
-        tenantName: selectedRoomObj.tenantName || '',
+      // Use the new bills API to create a persisted bill
+      const req: CreateBillRequest = {
+        roomId: selectedRoomObj.id,
         month,
         year,
         billDate: dayjs().format('YYYY-MM-DD'),
@@ -193,8 +242,34 @@ export function GenerateBillModal({
         itemOverrides,
       }
 
-      const bill = await billTemplateApi.generate(apartmentId, req)
-      onGenerated(bill)
+      const bill = await billsApi.create(apartmentId, req)
+
+      // Convert persisted bill to GeneratedBill format for print view
+      const generatedBill: GeneratedBill = {
+        title: bill.templateSnapshot.title,
+        businessName: bill.templateSnapshot.businessName,
+        address: bill.templateSnapshot.address,
+        contactLine: bill.templateSnapshot.contactLine,
+        logoDataUrl: bill.templateSnapshot.logoDataUrl,
+        bankAccountName: bill.templateSnapshot.bankAccountName,
+        bankAccountNumber: bill.templateSnapshot.bankAccountNumber,
+        bankName: bill.templateSnapshot.bankName,
+        dueNotice: bill.templateSnapshot.dueNotice,
+        lateFeeNotice: bill.templateSnapshot.lateFeeNotice,
+        qrDataUrl: bill.templateSnapshot.qrDataUrl,
+        qrCaption: bill.templateSnapshot.qrCaption,
+        roomNumber: bill.roomNumber,
+        tenantName: bill.tenantName,
+        month: bill.month,
+        year: bill.year,
+        billDate: bill.billDate,
+        billNumber: bill.billNumber,
+        lines: bill.lines,
+        grandTotal: bill.grandTotal,
+      }
+
+      void message.success('สร้างบิลสำเร็จ — บันทึกเข้าระบบแล้ว ✅')
+      onGenerated(generatedBill)
       onClose()
     } catch (err: any) {
       void message.error(err.message ?? 'สร้างบิลไม่สำเร็จ')
@@ -300,9 +375,17 @@ export function GenerateBillModal({
 
         {/* Meter Readings & Quantities */}
         <div className="rounded-xl border border-slate-200 p-4">
-          <Text strong className="mb-3 block text-sm">
-            ⚡ ข้อมูลรายการ
-          </Text>
+          <div className="mb-3 flex items-center gap-2">
+            <Text strong className="text-sm">
+              ⚡ ข้อมูลรายการ
+            </Text>
+            {loadingMeters && <Spin size="small" />}
+            {autoFilled && !loadingMeters && (
+              <Tag icon={<CheckCircleOutlined />} color="success" className="!text-xs">
+                ดึงค่ามิเตอร์เดือนก่อนอัตโนมัติ
+              </Tag>
+            )}
+          </div>
           <div className="space-y-3">
             {tpl.items.map((item) => (
               <div
@@ -332,6 +415,9 @@ export function GenerateBillModal({
                       <Col xs={12} sm={8}>
                         <Text type="secondary" className="text-xs">
                           เลขก่อน
+                          {autoFilled && meters[item.id]?.before > 0 && (
+                            <span className="ml-1 text-green-600">(อัตโนมัติ)</span>
+                          )}
                         </Text>
                         <InputNumber
                           min={0}

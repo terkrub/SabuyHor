@@ -35,6 +35,12 @@ type FinanceEntry struct {
 	Status      FinanceEntryStatus `bson:"status" json:"status"`
 	Category    string             `bson:"category,omitempty" json:"category"`
 	Description string             `bson:"description,omitempty" json:"description"`
+	// BillID links this entry to the Bill that generated it (if any).
+	// Enables two-way tracing: Bill.FinanceEntryID ↔ FinanceEntry.BillID.
+	BillID *bson.ObjectID `bson:"bill_id,omitempty" json:"billId,omitempty"`
+	// RoomID associates the entry with a specific room (set when auto-created
+	// from a bill).
+	RoomID *bson.ObjectID `bson:"room_id,omitempty" json:"roomId,omitempty"`
 	// Amount is stored in whole THB (no decimals) for simplicity.
 	Amount int64 `bson:"amount" json:"amount"`
 	// Year/Month are the reporting period this entry belongs to — separate

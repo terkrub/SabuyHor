@@ -15,6 +15,7 @@ type Dependencies struct {
 	Room         *controllers.RoomController
 	Finance      *controllers.FinanceController
 	BillTemplate *controllers.BillTemplateController
+	Bill         *controllers.BillController
 	JWTSecret    string
 }
 
@@ -69,5 +70,13 @@ func Register(deps Dependencies) http.Handler {
 	protected("PUT /api/apartments/{apartmentId}/bill-template", deps.BillTemplate.Upsert)
 	protected("POST /api/apartments/{apartmentId}/bill-template/generate", deps.BillTemplate.GenerateBill)
 
+	// Bills — persisted invoices with meter reading history.
+	protected("GET /api/apartments/{apartmentId}/meter-readings", deps.Bill.GetMeterReadings)
+	protected("POST /api/apartments/{apartmentId}/bills", deps.Bill.Create)
+	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
+	protected("GET /api/bills/{id}", deps.Bill.Get)
+	protected("PATCH /api/bills/{id}/status", deps.Bill.UpdateStatus)
+
 	return mux
 }
+

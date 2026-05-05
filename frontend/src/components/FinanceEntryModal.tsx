@@ -1,4 +1,8 @@
 import {
+  SaveOutlined,
+  WalletOutlined,
+} from '@ant-design/icons'
+import {
   App as AntApp,
   AutoComplete,
   DatePicker,
@@ -7,8 +11,16 @@ import {
   InputNumber,
   Modal,
   Radio,
+  Button,
+  Space,
+  Row,
+  Col,
+  Typography,
+  Tag,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
+
+const { Text } = Typography
 import { useEffect } from 'react'
 import {
   finance,
@@ -56,6 +68,7 @@ export function FinanceEntryModal({
   const { message } = AntApp.useApp()
   const [form] = Form.useForm<FormValues>()
   const watchType = Form.useWatch('type', form) ?? 'income'
+  const isBill = mode === 'edit' && entry?.category === 'bill'
 
   useEffect(() => {
     if (!open) return
@@ -122,81 +135,154 @@ export function FinanceEntryModal({
     <Modal
       open={open}
       onCancel={onClose}
-      onOk={handleSubmit}
-      title={mode === 'edit' ? 'แก้ไขรายการ' : 'เพิ่มรายการ'}
-      okText={mode === 'edit' ? 'บันทึก' : 'เพิ่ม'}
-      cancelText="ยกเลิก"
-      width={520}
+      title={
+        <Space>
+          <WalletOutlined className="text-[#1e5a8a]" />
+          <span>{mode === 'edit' ? 'แก้ไขรายการ' : 'เพิ่มรายการ'}</span>
+        </Space>
+      }
+      width={560}
       destroyOnClose
+      footer={[
+        <Button key="cancel" onClick={onClose}>
+          ยกเลิก
+        </Button>,
+        <Button
+          key="submit"
+          type="primary"
+          icon={<SaveOutlined />}
+          onClick={handleSubmit}
+          size="large"
+        >
+          {mode === 'edit' ? 'บันทึก' : 'เพิ่ม'}
+        </Button>,
+      ]}
     >
       <Form<FormValues>
         form={form}
         layout="vertical"
-        initialValues={{ type: 'income', status: 'paid', amount: 0 }}
+        initialValues={
+          mode === 'edit' && entry
+            ? {
+                type: entry.type,
+                status: entry.status,
+                category: entry.category,
+                description: entry.description,
+                amount: entry.amount,
+                occurredAt: dayjs(entry.occurredAt),
+              }
+            : {
+                type: 'income',
+                status: 'paid',
+                amount: 0,
+                occurredAt: defaultDate ?? dayjs(),
+              }
+        }
         preserve={false}
       >
-        <Form.Item name="type" label="ประเภท" rules={[{ required: true }]}>
-          <Radio.Group buttonStyle="solid">
-            <Radio.Button value="income">รายรับ</Radio.Button>
-            <Radio.Button value="expense">รายจ่าย</Radio.Button>
-          </Radio.Group>
-        </Form.Item>
+        <div className="space-y-5 pt-3">
+          {/* Type & Status */}
+          <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-sky-50 to-white p-4">
+            <Text strong className="mb-3 block text-sm">
+              📋 ประเภท & สถานะ
+            </Text>
+            <Row gutter={[12, 12]}>
+              <Col xs={24} sm={12}>
+                <Form.Item name="type" label={<Text type="secondary" className="text-xs">ประเภท</Text>} rules={[{ required: true }]} className="!mb-0">
+                  <Radio.Group buttonStyle="solid" className="flex w-full" disabled={isBill}>
+                    <Radio.Button value="income" className="flex-1 text-center">รายรับ</Radio.Button>
+                    <Radio.Button value="expense" className="flex-1 text-center">รายจ่าย</Radio.Button>
+                  </Radio.Group>
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={12}>
+                <Form.Item name="status" label={<Text type="secondary" className="text-xs">สถานะ</Text>} rules={[{ required: true }]} className="!mb-0">
+                  <Radio.Group buttonStyle="outline" className="flex w-full">
+                    <Radio.Button value="paid" className="flex-1 text-center">
+                      {watchType === 'income' ? 'ชำระแล้ว' : 'จ่ายแล้ว'}
+                    </Radio.Button>
+                    <Radio.Button value="pending" className="flex-1 text-center">
+                      {watchType === 'income' ? 'ค้างชำระ' : 'ยังไม่จ่าย'}
+                    </Radio.Button>
+                  </Radio.Group>
+                </Form.Item>
+              </Col>
+            </Row>
+          </div>
 
-        <Form.Item name="status" label="สถานะ" rules={[{ required: true }]}>
-          <Radio.Group>
-            <Radio value="paid">
-              {watchType === 'income' ? 'ชำระแล้ว' : 'จ่ายแล้ว'}
-            </Radio>
-            <Radio value="pending">
-              {watchType === 'income' ? 'ค้างชำระ' : 'ยังไม่จ่าย'}
-            </Radio>
-          </Radio.Group>
-        </Form.Item>
-
-        <Form.Item name="category" label="หมวด">
-          <AutoComplete
-            options={options}
-            placeholder="เลือกหรือพิมพ์หมวดหมู่"
-            filterOption={(input, option) =>
-              (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
-            }
-            allowClear
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="amount"
-          label="จำนวนเงิน (บาท)"
-          rules={[
-            { required: true, message: 'กรุณากรอกจำนวนเงิน' },
-            { type: 'number', min: 0, message: 'ต้องไม่ติดลบ' },
-          ]}
-        >
-          <InputNumber
-            min={0}
-            step={100}
-            className="!w-full"
-            addonAfter="บาท"
-            placeholder="เช่น 4500"
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="occurredAt"
-          label="วันที่"
-          rules={[{ required: true, message: 'กรุณาเลือกวันที่' }]}
-          extra="ใช้เดือน/ปีของวันที่นี้เป็นรอบบัญชี (ปี พ.ศ. ในปฏิทิน)"
-        >
-          <DatePicker
-            className="!w-full"
-            format={THAI_DATE_PICKER_FORMAT}
-            locale={thaiBuddhistPickerLocale}
-          />
-        </Form.Item>
-
-        <Form.Item name="description" label="รายละเอียด">
-          <Input.TextArea rows={2} placeholder="บันทึกเพิ่มเติม (ไม่บังคับ)" />
-        </Form.Item>
+          {/* Details */}
+          <div className="rounded-xl border border-slate-200 p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <Text strong className="text-sm">
+                ⚡ รายละเอียดรายการ
+              </Text>
+              {isBill && (
+                <Tag color="geekblue" className="!m-0 border-0">
+                  📄 เชื่อมโยงกับบิล
+                </Tag>
+              )}
+            </div>
+            <Row gutter={[12, 12]}>
+              <Col xs={24} sm={12}>
+                <Form.Item name="category" label={<Text type="secondary" className="text-xs">หมวด</Text>} className="!mb-0">
+                  <AutoComplete
+                    options={options}
+                    placeholder="เลือกหรือพิมพ์หมวดหมู่"
+                    filterOption={(input, option) =>
+                      (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                    }
+                    allowClear
+                    size="large"
+                    disabled={isBill}
+                  />
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={12}>
+                <Form.Item
+                  name="amount"
+                  label={<Text type="secondary" className="text-xs">จำนวนเงิน (บาท)</Text>}
+                  rules={[
+                    { required: true, message: 'กรุณากรอกจำนวนเงิน' },
+                    { type: 'number', min: 0, message: 'ต้องไม่ติดลบ' },
+                  ]}
+                  className="!mb-0"
+                >
+                  <InputNumber
+                    min={0}
+                    step={100}
+                    className="!w-full"
+                    addonAfter="บาท"
+                    placeholder="เช่น 4500"
+                    size="large"
+                    disabled={isBill}
+                  />
+                </Form.Item>
+              </Col>
+              <Col xs={24}>
+                <Form.Item
+                  name="occurredAt"
+                  label={<Text type="secondary" className="text-xs">วันที่</Text>}
+                  rules={[{ required: true, message: 'กรุณาเลือกวันที่' }]}
+                  extra={<Text type="secondary" className="text-[10px]">ใช้เดือน/ปีของวันที่นี้เป็นรอบบัญชี (ปี พ.ศ. ในปฏิทิน)</Text>}
+                  className="!mb-0 mt-2"
+                >
+                  <DatePicker
+                    className="!w-full"
+                    format={THAI_DATE_PICKER_FORMAT}
+                    locale={thaiBuddhistPickerLocale}
+                    size="large"
+                    disabled={isBill}
+                  />
+                </Form.Item>
+              </Col>
+              <Col xs={24}>
+                <Form.Item name="description" label={<Text type="secondary" className="text-xs">รายละเอียด</Text>} className="!mb-0 mt-2">
+                  <Input.TextArea rows={2} placeholder="บันทึกเพิ่มเติม (ไม่บังคับ)" size="large" />
+                </Form.Item>
+              </Col>
+            </Row>
+          </div>
+        </div>
       </Form>
     </Modal>
   )

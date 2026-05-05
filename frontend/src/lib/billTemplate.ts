@@ -398,3 +398,117 @@ export type GeneratedBill = {
   grandTotal: number
 }
 
+// ─── Persisted Bills & Meter Readings ───────────────────────────────────────
+
+export type BillStatus = 'pending' | 'paid' | 'void'
+
+export type BillTemplateSnapshot = {
+  title: string
+  businessName: string
+  address: string
+  contactLine: string
+  logoDataUrl: string
+  bankAccountName: string
+  bankAccountNumber: string
+  bankName: string
+  dueNotice: string
+  lateFeeNotice: string
+  qrDataUrl: string
+  qrCaption: string
+}
+
+export type Bill = {
+  id: string
+  ownerId: string
+  apartmentId: string
+  roomId: string
+  roomNumber: string
+  tenantName: string
+  year: number
+  month: number
+  billDate: string
+  billNumber: string
+  lines: GeneratedBillLine[]
+  grandTotal: number
+  status: BillStatus
+  financeEntryId?: string
+  templateSnapshot: BillTemplateSnapshot
+  createdAt: string
+  updatedAt: string
+}
+
+export type CreateBillRequest = {
+  roomId: string
+  month: number
+  year: number
+  billDate: string
+  meterReadings: MeterReading[]
+  itemOverrides: ItemOverride[]
+}
+
+export type MeterAutoFill = {
+  itemId: string
+  before: number
+  after?: number
+}
+
+export const billsApi = {
+  /** Fetch auto-fill meter readings (previous month's "after" → this month's "before"). */
+  async getMeterReadings(
+    apartmentId: string,
+    roomId: string,
+    year: number,
+    month: number,
+  ): Promise<MeterAutoFill[]> {
+    const params = new URLSearchParams({
+      roomId,
+      year: String(year),
+      month: String(month),
+    })
+    const res = await api<{ readings: MeterAutoFill[] }>(
+      `/apartments/${apartmentId}/meter-readings?${params}`,
+    )
+    return res.readings ?? []
+  },
+
+  /** Create a new bill (saves bill + meters + finance entry in one call). */
+  async create(apartmentId: string, req: CreateBillRequest): Promise<Bill> {
+    const res = await api<{ bill: Bill }>(`/apartments/${apartmentId}/bills`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+    return res.bill
+  },
+
+  /** List bills for an apartment, optionally filtered by year/month. */
+  async list(
+    apartmentId: string,
+    year?: number,
+    month?: number,
+  ): Promise<Bill[]> {
+    const params = new URLSearchParams()
+    if (year) params.set('year', String(year))
+    if (month) params.set('month', String(month))
+    const qs = params.toString()
+    const res = await api<{ bills: Bill[] }>(
+      `/apartments/${apartmentId}/bills${qs ? `?${qs}` : ''}`,
+    )
+    return res.bills ?? []
+  },
+
+  /** Fetch a single bill by ID (for reprint). */
+  async get(id: string): Promise<Bill> {
+    const res = await api<{ bill: Bill }>(`/bills/${id}`)
+    return res.bill
+  },
+
+  /** Update bill status (pending → paid, or void). Syncs finance entry. */
+  async updateStatus(id: string, status: BillStatus): Promise<Bill> {
+    const res = await api<{ bill: Bill }>(`/bills/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    return res.bill
+  },
+}
+

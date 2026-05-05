@@ -23,6 +23,11 @@ const BillTemplatePage = lazy(() =>
     default: m.BillTemplatePage,
   })),
 )
+const BillHistoryPage = lazy(() =>
+  import('./pages/BillHistoryPage').then((m) => ({
+    default: m.BillHistoryPage,
+  })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
 )
@@ -76,6 +81,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <BillTemplatePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/bills"
+              element={
+                <ProtectedRoute>
+                  <BillHistoryPage />
                 </ProtectedRoute>
               }
             />

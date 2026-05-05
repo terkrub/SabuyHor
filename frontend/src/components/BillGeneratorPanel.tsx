@@ -33,11 +33,11 @@ import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
-  billTemplateApi,
+  billsApi,
   computeLineTotal,
   type BillTemplate,
   type GeneratedBill,
-  type GenerateBillRequest,
+  type CreateBillRequest,
   type MeterReading,
   type ItemOverride,
 } from '../lib/billTemplate'
@@ -72,6 +72,7 @@ type RoomMeterDraft = {
 type DraftState = {
   month: number
   year: number
+  timestamp: number
   rooms: Record<string, RoomMeterDraft>
 }
 
@@ -79,10 +80,19 @@ function draftKey(apartmentId: string) {
   return `${DRAFT_PREFIX}${apartmentId}`
 }
 
+const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
+
 function loadDraft(apartmentId: string): DraftState | null {
   try {
     const raw = localStorage.getItem(draftKey(apartmentId))
-    return raw ? (JSON.parse(raw) as DraftState) : null
+    if (!raw) return null
+    const draft = JSON.parse(raw) as DraftState
+    // Expire old drafts (e.g., from last month) so they start fresh
+    if (!draft.timestamp || Date.now() - draft.timestamp > DRAFT_EXPIRY_MS) {
+      clearDraft(apartmentId)
+      return null
+    }
+    return draft
   } catch {
     return null
   }
@@ -127,7 +137,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     let alive = true
     roomsApi
       .list(apartmentId)
-      .then((list) => {
+      .then(async (list) => {
         if (!alive) return
         const sorted = list.sort((a, b) => a.number.localeCompare(b.number, 'th', { numeric: true }))
         setRoomList(sorted)
@@ -142,6 +152,48 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
         // Select ALL rooms by default
         setSelected(new Set(sorted.map((r) => r.id)))
+
+        // Auto-fill meter readings from previous month for all rooms
+        const currentMonth = draft?.month ?? dayjs().month() + 1
+        const currentYear = draft?.year ?? dayjs().year()
+        for (const room of sorted) {
+          if (!alive) break
+          try {
+            const readings = await billsApi.getMeterReadings(apartmentId, room.id, currentYear, currentMonth)
+            if (!alive) break
+            if (readings.length > 0) {
+              const patch: Partial<RoomMeterDraft> = {}
+              for (const rd of readings) {
+                if (rd.itemId === 'water' || rd.itemId.includes('water')) {
+                  patch.waterBefore = rd.before
+                  if (rd.after !== undefined) patch.waterAfter = rd.after
+                } else if (rd.itemId === 'electric' || rd.itemId.includes('electric')) {
+                  patch.electricBefore = rd.before
+                  if (rd.after !== undefined) patch.electricAfter = rd.after
+                }
+              }
+              // Only set if we don't already have draft data for this room
+              if (!draft?.rooms?.[room.id]) {
+                setMeterData((prev) => ({
+                  ...prev,
+                  [room.id]: {
+                    waterBefore: patch.waterBefore ?? 0,
+                    waterAfter: patch.waterAfter ?? 0,
+                    electricBefore: patch.electricBefore ?? 0,
+                    electricAfter: patch.electricAfter ?? 0,
+                    ...prev[room.id],
+                    ...(patch.waterBefore !== undefined ? { waterBefore: patch.waterBefore } : {}),
+                    ...(patch.electricBefore !== undefined ? { electricBefore: patch.electricBefore } : {}),
+                    ...(patch.waterAfter !== undefined ? { waterAfter: patch.waterAfter } : {}),
+                    ...(patch.electricAfter !== undefined ? { electricAfter: patch.electricAfter } : {}),
+                  },
+                }))
+              }
+            }
+          } catch {
+            // Silently skip — user can enter manually
+          }
+        }
       })
       .catch(() => {
         if (alive) void message.error('โหลดรายชื่อห้องไม่สำเร็จ')
@@ -152,7 +204,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   // Persist draft whenever data changes
   useEffect(() => {
     if (!apartmentId || !roomList) return
-    saveDraft(apartmentId, { month, year, rooms: meterData })
+    saveDraft(apartmentId, { month, year, timestamp: Date.now(), rooms: meterData })
   }, [apartmentId, month, year, meterData, roomList])
 
   const updateMeter = useCallback(
@@ -217,6 +269,53 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     [],
   )
 
+  async function handlePeriodChange(newMonth: number, newYear: number) {
+    setMonth(newMonth)
+    setYear(newYear)
+    if (!roomList) return
+
+    // Show loading or just fetch asynchronously and update. 
+    // We wipe current data because the billing period changed.
+    const freshData: Record<string, RoomMeterDraft> = {}
+    
+    // Fetch all rooms in parallel for speed
+    await Promise.all(
+      roomList.map(async (room) => {
+        try {
+          const readings = await billsApi.getMeterReadings(apartmentId, room.id, newYear, newMonth)
+          const patch: Partial<RoomMeterDraft> = {}
+          if (readings.length > 0) {
+            for (const rd of readings) {
+              if (rd.itemId === 'water' || rd.itemId.includes('water')) {
+                patch.waterBefore = rd.before
+                if (rd.after !== undefined) patch.waterAfter = rd.after
+              } else if (rd.itemId === 'electric' || rd.itemId.includes('electric')) {
+                patch.electricBefore = rd.before
+                if (rd.after !== undefined) patch.electricAfter = rd.after
+              }
+            }
+          }
+          freshData[room.id] = {
+            waterBefore: patch.waterBefore ?? 0,
+            waterAfter: patch.waterAfter ?? 0,
+            electricBefore: patch.electricBefore ?? 0,
+            electricAfter: patch.electricAfter ?? 0,
+          }
+        } catch {
+          // Fallback on error
+          freshData[room.id] = {
+            waterBefore: 0,
+            waterAfter: 0,
+            electricBefore: 0,
+            electricAfter: 0,
+          }
+        }
+      })
+    )
+    
+    setMeterData(freshData)
+  }
+
   const waterItem = useMemo(() => tpl?.items.find((i) => i.hasMeter && i.label.includes('น้ำ')), [tpl])
   const electricItem = useMemo(() => tpl?.items.find((i) => i.hasMeter && i.label.includes('ไฟ')), [tpl])
   const rentItem = useMemo(() => tpl?.items.find((i) => i.id === 'rent' || i.label.includes('เช่า')), [tpl])
@@ -274,9 +373,9 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         }
       }
 
-      const req: GenerateBillRequest = {
-        roomNumber: room.number,
-        tenantName: room.tenantName || '',
+      // Use the new persisted bill API
+      const req: CreateBillRequest = {
+        roomId: room.id,
         month,
         year,
         billDate: dayjs().format('YYYY-MM-DD'),
@@ -284,12 +383,36 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         itemOverrides,
       }
 
-      const bill = await billTemplateApi.generate(apartmentId, req)
-      if (previewOnly) {
-        return bill
+      const bill = await billsApi.create(apartmentId, req)
+
+      // Convert persisted Bill → GeneratedBill for print view
+      const generatedBill: GeneratedBill = {
+        title: bill.templateSnapshot.title,
+        businessName: bill.templateSnapshot.businessName,
+        address: bill.templateSnapshot.address,
+        contactLine: bill.templateSnapshot.contactLine,
+        logoDataUrl: bill.templateSnapshot.logoDataUrl,
+        bankAccountName: bill.templateSnapshot.bankAccountName,
+        bankAccountNumber: bill.templateSnapshot.bankAccountNumber,
+        bankName: bill.templateSnapshot.bankName,
+        dueNotice: bill.templateSnapshot.dueNotice,
+        lateFeeNotice: bill.templateSnapshot.lateFeeNotice,
+        qrDataUrl: bill.templateSnapshot.qrDataUrl,
+        qrCaption: bill.templateSnapshot.qrCaption,
+        roomNumber: bill.roomNumber,
+        tenantName: bill.tenantName,
+        month: bill.month,
+        year: bill.year,
+        billDate: bill.billDate,
+        billNumber: bill.billNumber,
+        lines: bill.lines,
+        grandTotal: bill.grandTotal,
       }
-      setGeneratedRooms((prev) => new Set(prev).add(room.id))
-      return bill
+
+      if (!previewOnly) {
+        setGeneratedRooms((prev) => new Set(prev).add(room.id))
+      }
+      return generatedBill
     } catch (err: any) {
       void message.error(err.message ?? 'สร้างบิลไม่สำเร็จ')
       return null
@@ -314,8 +437,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
   function handleClearDraft() {
     clearDraft(apartmentId)
-    setMeterData({})
     setGeneratedRooms(new Set())
+    void handlePeriodChange(month, year)
     void message.info('ล้างข้อมูลเรียบร้อย')
   }
 
@@ -334,15 +457,15 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
             <Text strong>📅 ประจำเดือน:</Text>
             <Select
               value={month}
-              onChange={setMonth}
+              onChange={(m) => handlePeriodChange(m, year)}
               options={monthOptions}
-              className="!min-w-[130px]"
+              className="!w-[120px]"
             />
             <Select
               value={year}
-              onChange={setYear}
+              onChange={(y) => handlePeriodChange(month, y)}
               options={yearOptions}
-              className="!min-w-[140px]"
+              className="!w-[120px]"
             />
           </div>
           <Space wrap>

@@ -8,6 +8,7 @@ import {
   FormOutlined,
   ReloadOutlined,
   PrinterOutlined,
+  HistoryOutlined,
 } from '@ant-design/icons'
 import {
   App as AntApp,
@@ -463,8 +464,9 @@ export function BillTemplatePage() {
             </Paragraph>
           </div>
         </div>
-        {activeTab !== 'generate' && (
+        {activeTab !== 'generate' ? (
           <Space wrap>
+            <Button icon={<HistoryOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/bills`)}>ประวัติบิล</Button>
             <Tooltip title="รีเซ็ตเป็นค่าเริ่มต้น">
               <Button icon={<ReloadOutlined />} onClick={handleReset}>รีเซ็ต</Button>
             </Tooltip>
@@ -472,6 +474,8 @@ export function BillTemplatePage() {
               บันทึก
             </Button>
           </Space>
+        ) : (
+          <Button icon={<HistoryOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/bills`)}>ประวัติบิล</Button>
         )}
       </div>
 

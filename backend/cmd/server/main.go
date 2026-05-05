@@ -43,6 +43,8 @@ func main() {
 	roomRepo := repositories.NewRoomRepository(mongo.Database)
 	financeRepo := repositories.NewFinanceRepository(mongo.Database)
 	billTemplateRepo := repositories.NewBillTemplateRepository(mongo.Database)
+	meterReadingRepo := repositories.NewMeterReadingRepository(mongo.Database)
+	billRepo := repositories.NewBillRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -62,6 +64,12 @@ func main() {
 	if err := billTemplateRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_template indexes: %v", err)
 	}
+	if err := meterReadingRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create meter_readings indexes: %v", err)
+	}
+	if err := billRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create bills indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
@@ -70,6 +78,7 @@ func main() {
 	roomCtrl := controllers.NewRoomController(roomRepo, apartmentRepo)
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
 	billTemplateCtrl := controllers.NewBillTemplateController(billTemplateRepo, apartmentRepo)
+	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
 
 	handler := routes.Register(routes.Dependencies{
 		Health:       healthCtrl,
@@ -79,6 +88,7 @@ func main() {
 		Room:         roomCtrl,
 		Finance:      financeCtrl,
 		BillTemplate: billTemplateCtrl,
+		Bill:         billCtrl,
 		JWTSecret:    cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
