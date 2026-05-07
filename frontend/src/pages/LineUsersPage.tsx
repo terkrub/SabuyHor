@@ -12,6 +12,9 @@ import {
   Breadcrumb,
   Button,
   Card,
+  Divider,
+  Empty,
+  Grid,
   Input,
   Modal,
   Space,
@@ -34,6 +37,8 @@ export function LineUsersPage() {
   const { id: apartmentId = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { message, modal } = AntApp.useApp()
+  const screens = Grid.useBreakpoint()
+  const isMobile = screens.md === false
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [users, setUsers] = useState<LineUser[]>([])
@@ -238,20 +243,109 @@ export function LineUsersPage() {
         />
       )}
 
-      <Card className="border-sky-900/10">
-        {loading ? (
-          <div className="flex justify-center py-12"><Spin size="large" /></div>
+      {isMobile ? (
+        loading ? (
+          <Card className="border-sky-900/10">
+            <div className="flex justify-center py-12"><Spin size="large" /></div>
+          </Card>
+        ) : users.length === 0 ? (
+          <Card className="border-sky-900/10">
+            <Empty description="ยังไม่มีผู้ใช้ LINE" />
+          </Card>
         ) : (
-          <Table
-            dataSource={users}
-            columns={columns}
-            rowKey="id"
-            pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} ผู้ใช้` }}
-            scroll={{ x: 800 }}
-            locale={{ emptyText: 'ยังไม่มีผู้ใช้ LINE' }}
-          />
-        )}
-      </Card>
+          <div className="space-y-3">
+            {users.map((u) => {
+              const room = u.roomId ? roomsByID[u.roomId] : null
+              return (
+                <Card
+                  key={u.id}
+                  size="small"
+                  className="border-sky-900/10"
+                  styles={{ body: { padding: 14 } }}
+                >
+                  <div className="flex items-start gap-3">
+                    <Avatar
+                      src={u.pictureUrl || undefined}
+                      icon={<UserOutlined />}
+                      size={44}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate font-medium text-slate-800">
+                          {u.displayName || '—'}
+                        </span>
+                        {u.unfollowedAt ? (
+                          <Tag color="red">บล็อกบอท</Tag>
+                        ) : u.roomId ? (
+                          <Tag color="green">เชื่อมแล้ว</Tag>
+                        ) : (
+                          <Tag color="orange">รอเชื่อม</Tag>
+                        )}
+                      </div>
+                      <div className="truncate font-mono text-xs text-slate-400">
+                        {u.lineUserId}
+                      </div>
+                    </div>
+                  </div>
+                  <Divider className="!my-3" />
+                  <dl className="grid grid-cols-[88px_1fr] gap-y-1.5 text-sm">
+                    <dt className="text-slate-500">ห้อง</dt>
+                    <dd>
+                      {u.roomId ? (
+                        <Space size={4} wrap>
+                          <Tag color="blue" icon={<HomeOutlined />} className="!m-0">
+                            {room?.number ?? '—'}
+                          </Tag>
+                          {room?.tenantName ? (
+                            <Text type="secondary">{room.tenantName}</Text>
+                          ) : (
+                            <Text type="warning">(ไม่มีผู้เช่า)</Text>
+                          )}
+                        </Space>
+                      ) : (
+                        <Tag color="default">ยังไม่เชื่อม</Tag>
+                      )}
+                    </dd>
+                    <dt className="text-slate-500">เห็นล่าสุด</dt>
+                    <dd>
+                      {u.lastInteractionAt
+                        ? dayjs(u.lastInteractionAt).format('DD/MM/YYYY HH:mm')
+                        : '—'}
+                    </dd>
+                  </dl>
+                  {u.roomId && (
+                    <div className="mt-3">
+                      <Button
+                        block
+                        danger
+                        icon={<DisconnectOutlined />}
+                        onClick={() => handleUnlink(u)}
+                      >
+                        ยกเลิกการเชื่อม
+                      </Button>
+                    </div>
+                  )}
+                </Card>
+              )
+            })}
+          </div>
+        )
+      ) : (
+        <Card className="border-sky-900/10">
+          {loading ? (
+            <div className="flex justify-center py-12"><Spin size="large" /></div>
+          ) : (
+            <Table
+              dataSource={users}
+              columns={columns}
+              rowKey="id"
+              pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} ผู้ใช้` }}
+              scroll={{ x: 800 }}
+              locale={{ emptyText: 'ยังไม่มีผู้ใช้ LINE' }}
+            />
+          )}
+        </Card>
+      )}
 
       <Modal
         open={broadcastOpen}

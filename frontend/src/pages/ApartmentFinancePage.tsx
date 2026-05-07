@@ -6,6 +6,7 @@ import {
   DeleteOutlined,
   DollarCircleOutlined,
   EditOutlined,
+  MoreOutlined,
   PlusOutlined,
   WalletOutlined,
 } from '@ant-design/icons'
@@ -15,7 +16,10 @@ import {
   Button,
   Card,
   Col,
+  Divider,
+  Dropdown,
   Empty,
+  Grid,
   Popconfirm,
   Row,
   Select,
@@ -91,7 +95,9 @@ function buddhistYearLabel(year: number) {
 export function ApartmentFinancePage() {
   const { id: apartmentId = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const { message } = AntApp.useApp()
+  const { message, modal } = AntApp.useApp()
+  const screens = Grid.useBreakpoint()
+  const isMobile = screens.md === false
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [year, setYear] = useState<number>(dayjs().year())
@@ -191,6 +197,16 @@ export function ApartmentFinancePage() {
       const e = err as { message?: string }
       void message.error(e.message ?? 'ลบรายการไม่สำเร็จ')
     }
+  }
+
+  function confirmDelete(entry: FinanceEntry) {
+    modal.confirm({
+      title: 'ลบรายการนี้?',
+      okText: 'ลบ',
+      cancelText: 'ยกเลิก',
+      okButtonProps: { danger: true },
+      onOk: () => handleDelete(entry),
+    })
   }
 
   async function refreshSummary() {
@@ -463,18 +479,18 @@ export function ApartmentFinancePage() {
             onChange={setYear}
             options={yearOptions}
             className="!min-w-[140px]"
-            size="large"
+            size={isMobile ? 'middle' : 'large'}
           />
           <Select
             value={month}
             onChange={(v) => setMonth(v)}
             options={monthOptions}
             className="!min-w-[140px]"
-            size="large"
+            size={isMobile ? 'middle' : 'large'}
           />
           <Button
             type="primary"
-            size="large"
+            size={isMobile ? 'middle' : 'large'}
             icon={<PlusOutlined />}
             onClick={() => {
               setEditing(null)
@@ -555,18 +571,65 @@ export function ApartmentFinancePage() {
             </Button>
           ) : null
         }
+        styles={isMobile ? { body: { padding: 8 } } : undefined}
       >
-        <Table<MonthlyBucket & { monthLabel: string }>
-          dataSource={monthlyRows}
-          columns={monthlyColumns}
-          rowKey="month"
-          size="small"
-          pagination={false}
-          loading={!summary}
-          rowClassName={(r) =>
-            month === r.month ? 'bg-emerald-50' : ''
-          }
-        />
+        {isMobile ? (
+          <div className="divide-y divide-slate-100">
+            {monthlyRows.map((m) => {
+              const active = month === m.month
+              return (
+                <button
+                  key={m.month}
+                  type="button"
+                  onClick={() => setMonth(m.month)}
+                  className={`flex w-full items-center justify-between gap-2 px-2 py-2.5 text-left transition ${
+                    active ? 'bg-emerald-50' : ''
+                  }`}
+                >
+                  <span
+                    className={`min-w-[64px] font-medium ${
+                      active ? 'text-emerald-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {m.monthLabel}
+                  </span>
+                  <span className="flex flex-1 items-center justify-end gap-3 text-xs">
+                    {m.income > 0 && (
+                      <span className="text-emerald-700">+{thb.format(m.income)}</span>
+                    )}
+                    {m.expense > 0 && (
+                      <span className="text-rose-600">−{thb.format(m.expense)}</span>
+                    )}
+                    <span
+                      className={`min-w-[80px] text-right font-semibold ${
+                        m.net > 0
+                          ? 'text-emerald-700'
+                          : m.net < 0
+                            ? 'text-rose-600'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {thb.format(m.net)}
+                    </span>
+                  </span>
+                </button>
+              )
+            })}
+            {monthlyRows.length === 0 && (
+              <div className="py-6 text-center text-sm text-slate-400">ยังไม่มีข้อมูล</div>
+            )}
+          </div>
+        ) : (
+          <Table<MonthlyBucket & { monthLabel: string }>
+            dataSource={monthlyRows}
+            columns={monthlyColumns}
+            rowKey="month"
+            size="small"
+            pagination={false}
+            loading={!summary}
+            rowClassName={(r) => (month === r.month ? 'bg-emerald-50' : '')}
+          />
+        )}
       </Card>
 
       {/* Entries table */}
@@ -598,6 +661,79 @@ export function ApartmentFinancePage() {
               เพิ่มรายการแรก
             </Button>
           </Empty>
+        ) : isMobile ? (
+          <div className="space-y-3">
+            {items.map((e) => {
+              const paid = e.status === 'paid'
+              const isIncome = e.type === 'income'
+              return (
+                <Card
+                  key={e.id}
+                  size="small"
+                  className="border-slate-200"
+                  styles={{ body: { padding: 14 } }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isIncome ? (
+                          <Tag color="green" icon={<ArrowUpOutlined />}>รายรับ</Tag>
+                        ) : (
+                          <Tag color="volcano" icon={<ArrowDownOutlined />}>รายจ่าย</Tag>
+                        )}
+                        <Tag color={paid ? (isIncome ? 'green' : 'geekblue') : 'gold'}>
+                          {paid ? (isIncome ? 'ชำระแล้ว' : 'จ่ายแล้ว') : (isIncome ? 'ค้างชำระ' : 'ยังไม่จ่าย')}
+                        </Tag>
+                        <Tag color="blue" className="!m-0">{SHORT_MONTHS[e.month - 1]}</Tag>
+                      </div>
+                      <div className="mt-1.5 text-base font-medium text-slate-800">
+                        {e.category || <span className="text-slate-400">—</span>}
+                      </div>
+                      {e.description && (
+                        <div className="text-sm text-slate-500">{e.description}</div>
+                      )}
+                    </div>
+                    <Dropdown
+                      menu={{
+                        items: [
+                          {
+                            key: 'edit',
+                            label: 'แก้ไข',
+                            onClick: () => {
+                              setEditing(e)
+                              setModalOpen(true)
+                            },
+                          },
+                          { type: 'divider' },
+                          {
+                            key: 'delete',
+                            label: 'ลบรายการ',
+                            danger: true,
+                            onClick: () => confirmDelete(e),
+                          },
+                        ],
+                      }}
+                      trigger={['click']}
+                      placement="bottomRight"
+                    >
+                      <Button type="text" icon={<MoreOutlined />} />
+                    </Dropdown>
+                  </div>
+                  <Divider className="!my-3" />
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <span className="text-slate-500">{formatThaiDate(e.occurredAt)}</span>
+                    <span
+                      className={`text-base font-semibold ${
+                        isIncome ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {isIncome ? '+' : '−'}{thb.format(e.amount)}
+                    </span>
+                  </div>
+                </Card>
+              )
+            })}
+          </div>
         ) : (
           <Table<FinanceEntry>
             dataSource={items}

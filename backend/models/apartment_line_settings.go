@@ -33,6 +33,11 @@ type ApartmentLineSettings struct {
 	Enabled       bool       `bson:"enabled"                  json:"enabled"`
 	WebhookSetUpAt *time.Time `bson:"webhook_set_up_at,omitempty" json:"webhookSetUpAt,omitempty"`
 
+	// AIEnabled gates the free-text AI assistant. Off by default — owners
+	// must opt in per apartment. When false, free-text messages get the
+	// generic "please type a 6-digit code" reply.
+	AIEnabled bool `bson:"ai_enabled" json:"aiEnabled"`
+
 	// Message templates — owner-customisable text sent alongside each bill.
 	// Both support placeholder substitution (Thai keys, owner-friendly):
 	//   {ชื่อผู้เช่า}, {หมายเลขห้อง}, {เลขที่บิล}, {งวด},
@@ -74,6 +79,7 @@ type UpsertApartmentLineSettingsRequest struct {
 	LineOfficialID     *string `json:"lineOfficialId"`
 	BasicID            *string `json:"basicId"`
 	Enabled            *bool   `json:"enabled"`
+	AIEnabled          *bool   `json:"aiEnabled"`
 	MessageMonthlyBill *string `json:"messageMonthlyBill"`
 	MessageMoveInBill  *string `json:"messageMoveInBill"`
 }

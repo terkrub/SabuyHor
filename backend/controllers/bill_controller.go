@@ -267,6 +267,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			Address:           tpl.Address,
 			ContactLine:       tpl.ContactLine,
 			LogoDataURL:       tpl.LogoDataURL,
+			LogoSize:          tpl.LogoSize,
 			BankAccountName:   tpl.BankAccountName,
 			BankAccountNumber: tpl.BankAccountNumber,
 			BankName:          tpl.BankName,

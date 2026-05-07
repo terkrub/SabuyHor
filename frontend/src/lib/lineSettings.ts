@@ -18,6 +18,8 @@ export type LineSettings = {
   friendUrl: string
   webhookUrl: string
   enabled: boolean
+  /** Opt-in for the Gemini-powered LINE AI assistant. Off by default. */
+  aiEnabled: boolean
   webhookSetUpAt?: string
   updatedAt?: string
   /** Owner-customisable bill messages. Empty string means "use default". */
@@ -36,6 +38,7 @@ export type UpsertLineSettingsInput = {
   lineOfficialId?: string
   basicId?: string
   enabled?: boolean
+  aiEnabled?: boolean
   messageMonthlyBill?: string
   messageMoveInBill?: string
 }

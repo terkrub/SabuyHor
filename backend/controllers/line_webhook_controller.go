@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"sabuyhor/backend/helpers"
+	"sabuyhor/backend/models"
 	"sabuyhor/backend/repositories"
 )
 
@@ -31,17 +33,23 @@ type LineWebhookController struct {
 	Settings *repositories.ApartmentLineSettingsRepository
 	Users    *repositories.ApartmentLineUserRepository
 	Codes    *repositories.RoomLineLinkCodeRepository
+	// AI is optional. When nil OR when the apartment has ai_enabled=false,
+	// the webhook keeps its original "please type a 6-digit code" reply for
+	// free-text messages.
+	AI *LineAIHandler
 }
 
 func NewLineWebhookController(
 	settings *repositories.ApartmentLineSettingsRepository,
 	users *repositories.ApartmentLineUserRepository,
 	codes *repositories.RoomLineLinkCodeRepository,
+	ai *LineAIHandler,
 ) *LineWebhookController {
 	return &LineWebhookController{
 		Settings: settings,
 		Users:    users,
 		Codes:    codes,
+		AI:       ai,
 	}
 }
 
@@ -121,7 +129,7 @@ func (c *LineWebhookController) Handle(w http.ResponseWriter, r *http.Request) {
 		case "unfollow":
 			_ = c.Users.MarkUnfollowed(ctx, apartmentID, ev.Source.UserID)
 		case "message":
-			c.handleMessage(ctx, client, settings.OwnerID, apartmentID, ev)
+			c.handleMessage(ctx, client, settings, ev)
 		}
 	}
 
@@ -154,7 +162,7 @@ func (c *LineWebhookController) handleFollow(
 func (c *LineWebhookController) handleMessage(
 	ctx context.Context,
 	client *helpers.LineClient,
-	ownerID, apartmentID bson.ObjectID,
+	settings *models.ApartmentLineSettings,
 	ev lineWebhookEvent,
 ) {
 	if ev.Message == nil || ev.Message.Type != "text" {
@@ -166,16 +174,53 @@ func (c *LineWebhookController) handleMessage(
 		displayName = profile.DisplayName
 		pictureURL = profile.PictureURL
 	}
-	_, _ = c.Users.FindOrCreate(ctx, ownerID, apartmentID, ev.Source.UserID, displayName, pictureURL)
+	_, _ = c.Users.FindOrCreate(ctx, settings.OwnerID, settings.ApartmentID, ev.Source.UserID, displayName, pictureURL)
 
+	// 6-digit codes always take priority — they're the link path, not a
+	// chat message. AI never sees them.
 	if m := sixDigitCode.FindStringSubmatch(ev.Message.Text); m != nil {
-		c.tryLink(ctx, client, apartmentID, ev, m[1])
+		c.tryLink(ctx, client, settings.ApartmentID, ev, m[1])
+		return
+	}
+
+	// Free-text path → AI if the apartment has opted in AND we have an AI
+	// handler configured (i.e. GEMINI_API_KEY is set on the server).
+	if settings.AIEnabled && c.AI != nil {
+		// AI replies can take multiple seconds (Gemini round-trips + tool
+		// calls). LINE's reply token expires in ~1 minute but push API
+		// works without a token, so we use Push to avoid racing the token.
+		go c.runAIReply(settings.OwnerID, settings.ApartmentID, ev.Source.UserID, ev.Message.Text, settings.ChannelAccessToken)
 		return
 	}
 
 	if ev.ReplyToken != "" {
 		ack := "ขอบคุณสำหรับข้อความค่ะ 😊 หากต้องการเชื่อม LINE ของคุณกับห้องพัก กรุณาพิมพ์รหัส 6 หลักที่ได้รับจากเจ้าของหอ"
 		_ = client.Reply(ctx, ev.ReplyToken, []helpers.LineMessage{helpers.LineTextMessage(ack)})
+	}
+}
+
+// runAIReply runs the agent in the background so we don't block the
+// webhook acknowledgement (LINE retries non-2xx and we want every event
+// to ack fast). Uses Push instead of Reply because tool-using agent loops
+// can take longer than the reply token's lifetime.
+func (c *LineWebhookController) runAIReply(
+	ownerID, apartmentID bson.ObjectID,
+	lineUserID, message, accessToken string,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	reply, err := c.AI.Handle(ctx, ownerID, apartmentID, lineUserID, message)
+	if err != nil {
+		log.Printf("ai handler error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
+		return
+	}
+	if reply == "" {
+		return
+	}
+	client := helpers.NewLineClient(accessToken)
+	if err := client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)}); err != nil {
+		log.Printf("ai push error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
 	}
 }
 

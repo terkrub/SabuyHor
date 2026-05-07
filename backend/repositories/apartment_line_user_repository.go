@@ -85,6 +85,27 @@ func (r *ApartmentLineUserRepository) FindOrCreate(
 	return &u, nil
 }
 
+// Get returns the user record for (apartmentID, lineUserID). Returns
+// ErrNotFound if the user has never followed the bot.
+func (r *ApartmentLineUserRepository) Get(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+) (*models.ApartmentLineUser, error) {
+	var u models.ApartmentLineUser
+	err := r.coll.FindOne(ctx, bson.M{
+		"apartment_id": apartmentID,
+		"line_user_id": lineUserID,
+	}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
 func (r *ApartmentLineUserRepository) MarkUnfollowed(
 	ctx context.Context,
 	apartmentID bson.ObjectID,

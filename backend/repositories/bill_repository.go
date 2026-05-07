@@ -131,6 +131,51 @@ func (r *BillRepository) ListByApartment(
 	return out, cur.Err()
 }
 
+// ListByRoom returns the most recent bills for a single room, optionally
+// filtered by status. Used by the LINE AI assistant when a tenant asks
+// "ดูบิลของฉัน". `limit` capped at 24 to keep the AI prompt small.
+func (r *BillRepository) ListByRoom(
+	ctx context.Context,
+	ownerID, roomID bson.ObjectID,
+	statusFilter string,
+	limit int,
+) ([]models.Bill, error) {
+	if limit <= 0 || limit > 24 {
+		limit = 6
+	}
+	filter := bson.M{
+		"owner_id": ownerID,
+		"room_id":  roomID,
+	}
+	switch statusFilter {
+	case "pending":
+		filter["status"] = models.BillStatusPending
+	case "paid":
+		filter["status"] = models.BillStatusPaid
+	default:
+		// "all" or unknown — exclude void since they're not actionable.
+		filter["status"] = bson.M{"$ne": models.BillStatusVoid}
+	}
+	opts := options.Find().
+		SetSort(bson.D{{Key: "year", Value: -1}, {Key: "month", Value: -1}}).
+		SetLimit(int64(limit))
+	cur, err := r.coll.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.Bill, 0)
+	for cur.Next(ctx) {
+		var b models.Bill
+		if err := cur.Decode(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, cur.Err()
+}
+
 // GetByRoomAndMonth finds an existing non-void bill for the same room in the
 // same period. Returns nil (not ErrNotFound) when nothing matches so the caller
 // can distinguish "no bill yet" from a real error.

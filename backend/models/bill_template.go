@@ -34,6 +34,9 @@ type BillTemplate struct {
 	// LogoDataURL is a data:image/...;base64 string. Kept tiny — the frontend
 	// downscales the image before saving.
 	LogoDataURL string `bson:"logo_data_url" json:"logoDataUrl"`
+	// LogoSize is the rendered max-height (pixels) on the printed bill. The
+	// frontend renderer treats 0 as "use default" so older docs keep working.
+	LogoSize int `bson:"logo_size" json:"logoSize"`
 
 	BankAccountName   string `bson:"bank_account_name" json:"bankAccountName"`
 	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`
@@ -60,6 +63,7 @@ type UpsertBillTemplateRequest struct {
 	Address           string     `json:"address"`
 	ContactLine       string     `json:"contactLine"`
 	LogoDataURL       string     `json:"logoDataUrl"`
+	LogoSize          int        `json:"logoSize"`
 	BankAccountName   string     `json:"bankAccountName"`
 	BankAccountNumber string     `json:"bankAccountNumber"`
 	BankName          string     `json:"bankName"`
@@ -120,6 +124,7 @@ type GeneratedBill struct {
 	Address      string `json:"address"`
 	ContactLine  string `json:"contactLine"`
 	LogoDataURL  string `json:"logoDataUrl"`
+	LogoSize     int    `json:"logoSize"`
 
 	BankAccountName   string `json:"bankAccountName"`
 	BankAccountNumber string `json:"bankAccountNumber"`

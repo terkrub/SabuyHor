@@ -18,6 +18,8 @@ export type ReservationTemplate = {
   address: string
   contactLine: string
   logoDataUrl: string
+  /** Logo max-height (px) on the printed receipt. 0 = use default 64. */
+  logoSize: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -35,6 +37,7 @@ export const DEFAULT_RESERVATION_TEMPLATE: ReservationTemplate = {
   address: '',
   contactLine: '',
   logoDataUrl: '',
+  logoSize: 64,
   bankAccountName: '',
   bankAccountNumber: '',
   bankName: '',
@@ -103,6 +106,7 @@ type ServerReservationTemplate = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -122,6 +126,7 @@ function fromServer(t: ServerReservationTemplate | null): ReservationTemplate | 
     address: t.address ?? '',
     contactLine: t.contactLine ?? '',
     logoDataUrl: t.logoDataUrl ?? '',
+    logoSize: t.logoSize && t.logoSize > 0 ? t.logoSize : 64,
     bankAccountName: t.bankAccountName ?? '',
     bankAccountNumber: t.bankAccountNumber ?? '',
     bankName: t.bankName ?? '',
@@ -144,6 +149,7 @@ function toServer(t: ReservationTemplate) {
     address: t.address,
     contactLine: t.contactLine,
     logoDataUrl: t.logoDataUrl,
+    logoSize: t.logoSize,
     bankAccountName: t.bankAccountName,
     bankAccountNumber: t.bankAccountNumber,
     bankName: t.bankName,
@@ -188,6 +194,7 @@ export type ReservationTemplateSnapshot = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string

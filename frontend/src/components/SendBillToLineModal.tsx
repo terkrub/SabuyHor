@@ -185,6 +185,7 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
       address: b.templateSnapshot.address,
       contactLine: b.templateSnapshot.contactLine,
       logoDataUrl: b.templateSnapshot.logoDataUrl,
+      logoSize: b.templateSnapshot.logoSize,
       bankAccountName: b.templateSnapshot.bankAccountName,
       bankAccountNumber: b.templateSnapshot.bankAccountNumber,
       bankName: b.templateSnapshot.bankName,

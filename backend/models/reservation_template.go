@@ -29,6 +29,7 @@ type ReservationTemplate struct {
 	Address      string `bson:"address"       json:"address"`
 	ContactLine  string `bson:"contact_line"  json:"contactLine"`
 	LogoDataURL  string `bson:"logo_data_url" json:"logoDataUrl"`
+	LogoSize     int    `bson:"logo_size"     json:"logoSize"`
 
 	BankAccountName   string `bson:"bank_account_name"   json:"bankAccountName"`
 	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`
@@ -52,6 +53,7 @@ type UpsertReservationTemplateRequest struct {
 	Address           string            `json:"address"`
 	ContactLine       string            `json:"contactLine"`
 	LogoDataURL       string            `json:"logoDataUrl"`
+	LogoSize          int               `json:"logoSize"`
 	BankAccountName   string            `json:"bankAccountName"`
 	BankAccountNumber string            `json:"bankAccountNumber"`
 	BankName          string            `json:"bankName"`
@@ -94,6 +96,7 @@ type ReservationTemplateSnapshot struct {
 	Address           string `bson:"address"             json:"address"`
 	ContactLine       string `bson:"contact_line"        json:"contactLine"`
 	LogoDataURL       string `bson:"logo_data_url"       json:"logoDataUrl"`
+	LogoSize          int    `bson:"logo_size"           json:"logoSize"`
 	BankAccountName   string `bson:"bank_account_name"   json:"bankAccountName"`
 	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`
 	BankName          string `bson:"bank_name"           json:"bankName"`

@@ -22,6 +22,12 @@ type Config struct {
 	// used to build links in outgoing LINE messages and the public bill view.
 	// Example: https://app.example.com — no trailing slash.
 	PublicBaseURL string
+	// GeminiAPIKey enables the LINE AI assistant. Empty disables it (the
+	// webhook then keeps its original behaviour). Get a free key at
+	// https://aistudio.google.com/apikey
+	GeminiAPIKey string
+	// GeminiModel — defaults to "gemini-2.5-flash" for the free tier.
+	GeminiModel string
 }
 
 func Load() (*Config, error) {
@@ -42,6 +48,8 @@ func Load() (*Config, error) {
 		Environment:    getEnv("ENV", "development"),
 		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "100")),
 		PublicBaseURL:  getEnv("PUBLIC_BASE_URL", ""),
+		GeminiAPIKey:   getEnv("GEMINI_API_KEY", ""),
+		GeminiModel:    getEnv("GEMINI_MODEL", "gemini-2.5-flash"),
 	}
 
 	if cfg.JWTSecret == "" {

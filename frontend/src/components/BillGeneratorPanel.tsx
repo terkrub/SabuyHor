@@ -402,6 +402,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         address: bill.templateSnapshot.address,
         contactLine: bill.templateSnapshot.contactLine,
         logoDataUrl: bill.templateSnapshot.logoDataUrl,
+        logoSize: bill.templateSnapshot.logoSize,
         bankAccountName: bill.templateSnapshot.bankAccountName,
         bankAccountNumber: bill.templateSnapshot.bankAccountNumber,
         bankName: bill.templateSnapshot.bankName,

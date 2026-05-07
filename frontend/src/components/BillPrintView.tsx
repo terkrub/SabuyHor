@@ -213,7 +213,8 @@ export function BillPrintView({ bills, onBack }: Props) {
             <img
               src={bill.logoDataUrl}
               alt="logo"
-              className="mx-auto mb-2 h-16 w-16 rounded-lg border border-slate-200 object-contain p-1"
+              style={{ height: bill.logoSize || 64, maxWidth: '60%' }}
+              className="mx-auto mb-2 rounded-lg border border-slate-200 object-contain p-1"
             />
           )}
           <h1 className="mb-1 text-xl font-bold text-slate-900 sm:text-2xl">

@@ -35,6 +35,9 @@ export type BillTemplate = {
   contactLine: string
   /** Optional logo image. Stored as a data URL so it survives reloads. */
   logoDataUrl: string
+  /** Rendered logo max-height in pixels on the printed bill. 0 = use the
+   *  built-in default (64). Range we expose in the UI: 32–160. */
+  logoSize: number
 
   /** Bank account holder. */
   bankAccountName: string
@@ -65,6 +68,7 @@ export const DEFAULT_BILL_TEMPLATE: BillTemplate = {
   address: '',
   contactLine: '',
   logoDataUrl: '',
+  logoSize: 64,
   bankAccountName: '',
   bankAccountNumber: '',
   bankName: '',
@@ -238,6 +242,7 @@ type ServerBillTemplate = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -258,6 +263,7 @@ function fromServer(t: ServerBillTemplate | null): BillTemplate | null {
     address: t.address ?? '',
     contactLine: t.contactLine ?? '',
     logoDataUrl: t.logoDataUrl ?? '',
+    logoSize: t.logoSize && t.logoSize > 0 ? t.logoSize : 64,
     bankAccountName: t.bankAccountName ?? '',
     bankAccountNumber: t.bankAccountNumber ?? '',
     bankName: t.bankName ?? '',
@@ -285,6 +291,7 @@ function toServer(t: BillTemplate): Omit<ServerBillTemplate, 'id' | 'ownerId' | 
     address: t.address,
     contactLine: t.contactLine,
     logoDataUrl: t.logoDataUrl,
+    logoSize: t.logoSize,
     bankAccountName: t.bankAccountName,
     bankAccountNumber: t.bankAccountNumber,
     bankName: t.bankName,
@@ -388,6 +395,7 @@ export type GeneratedBill = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -415,6 +423,7 @@ export type BillTemplateSnapshot = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string

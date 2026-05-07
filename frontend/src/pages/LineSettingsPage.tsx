@@ -61,6 +61,7 @@ export function LineSettingsPage() {
   const [lineOfficialId, setLineOfficialId] = useState('')
   const [basicId, setBasicId] = useState('')
   const [enabled, setEnabled] = useState(false)
+  const [aiEnabled, setAiEnabled] = useState(false)
   const [messageMonthlyBill, setMessageMonthlyBill] = useState('')
   const [messageMoveInBill, setMessageMoveInBill] = useState('')
   const [activeTab, setActiveTab] = useState<'monthly' | 'moveIn'>('monthly')
@@ -74,6 +75,7 @@ export function LineSettingsPage() {
     setLineOfficialId(s.lineOfficialId)
     setBasicId(s.basicId)
     setEnabled(s.enabled)
+    setAiEnabled(s.aiEnabled)
     setMessageMonthlyBill(s.messageMonthlyBill || s.defaultMessageMonthlyBill)
     setMessageMoveInBill(s.messageMoveInBill || s.defaultMessageMoveInBill)
   }, [])
@@ -111,6 +113,7 @@ export function LineSettingsPage() {
         lineOfficialId: lineOfficialId.trim(),
         basicId: basicId.trim(),
         enabled,
+        aiEnabled,
         messageMonthlyBill,
         messageMoveInBill,
       })
@@ -345,6 +348,22 @@ export function LineSettingsPage() {
           </Col>
           <Col>
             <Switch checked={enabled} onChange={setEnabled} />
+          </Col>
+        </Row>
+      </Card>
+
+      <Card className="border-sky-900/10">
+        <Row align="middle" gutter={12}>
+          <Col flex="auto">
+            <Text strong>🤖 ผู้ช่วย AI ตอบข้อความผู้เช่า (เบต้า)</Text>
+            <div className="text-xs text-slate-500">
+              เมื่อเปิด ผู้เช่าที่เชื่อม LINE แล้วสามารถพิมพ์ถามเรื่อง <strong>บิลค่าเช่า/ค่าน้ำค่าไฟ</strong> และระบบจะตอบอัตโนมัติด้วย AI (ใช้ Google Gemini ฟรี)
+              <br />
+              <span className="text-amber-600">ปัจจุบันรองรับเฉพาะการ "ดูบิล" — เรื่องอื่นๆ AI จะแนะนำให้ติดต่อเจ้าของหอ</span>
+            </div>
+          </Col>
+          <Col>
+            <Switch checked={aiEnabled} onChange={setAiEnabled} />
           </Col>
         </Row>
       </Card>

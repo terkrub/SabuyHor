@@ -71,6 +71,7 @@ func (r *MoveInTemplateRepository) Upsert(
 		"address":             tpl.Address,
 		"contact_line":        tpl.ContactLine,
 		"logo_data_url":       tpl.LogoDataURL,
+		"logo_size":           tpl.LogoSize,
 		"bank_account_name":   tpl.BankAccountName,
 		"bank_account_number": tpl.BankAccountNumber,
 		"bank_name":           tpl.BankName,

@@ -13,6 +13,7 @@ import (
 	"sabuyhor/backend/config"
 	"sabuyhor/backend/controllers"
 	"sabuyhor/backend/database"
+	"sabuyhor/backend/helpers"
 	"sabuyhor/backend/middleware"
 	"sabuyhor/backend/repositories"
 	"sabuyhor/backend/routes"
@@ -115,7 +116,24 @@ func main() {
 	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
-	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo)
+
+	// Optional: wire up the Gemini-powered LINE AI assistant. When
+	// GEMINI_API_KEY is unset the handler is nil and the webhook falls
+	// back to its original "please type a 6-digit code" reply for
+	// free-text messages (or just ignores them per apartment opt-in).
+	var lineAIHandler *controllers.LineAIHandler
+	if cfg.GeminiAPIKey != "" {
+		lineAIHandler = &controllers.LineAIHandler{
+			Gemini:     helpers.NewGeminiClient(cfg.GeminiAPIKey, cfg.GeminiModel),
+			Users:      lineUserRepo,
+			Rooms:      roomRepo,
+			Bills:      billRepo,
+			Apartments: apartmentRepo,
+		}
+		log.Printf("line ai assistant enabled (model=%s)", cfg.GeminiModel)
+	}
+
+	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineAIHandler)
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 

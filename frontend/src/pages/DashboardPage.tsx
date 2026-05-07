@@ -19,6 +19,7 @@ import {
   Card,
   Col,
   Empty,
+  Grid,
   Row,
   Select,
   Skeleton,
@@ -87,6 +88,8 @@ const thb = new Intl.NumberFormat('th-TH', {
 
 export function DashboardPage() {
   const { message } = AntApp.useApp()
+  const screens = Grid.useBreakpoint()
+  const isMobile = screens.md === false
   const [user, setUser] = useState<StoredUser | null>(currentUser())
   const [items, setItems] = useState<Apartment[] | null>(null)
   const [year, setYear] = useState<number>(dayjs().year())
@@ -240,7 +243,7 @@ export function DashboardPage() {
           value={year}
           onChange={setYear}
           options={yearOptions}
-          size="large"
+          size={isMobile ? 'middle' : 'large'}
           className="!min-w-[160px]"
         />
       </section>
@@ -411,15 +414,58 @@ export function DashboardPage() {
           </Text>
         </div>
 
-        <Card className="border-sky-900/10 shadow-sm">
-          <Table<MonthlyBucket & { label: string }>
-            dataSource={monthlyRows}
-            columns={monthlyColumns}
-            rowKey="month"
-            loading={summaryLoading}
-            pagination={false}
-            size="small"
-          />
+        <Card
+          className="border-sky-900/10 shadow-sm"
+          styles={isMobile ? { body: { padding: 8 } } : undefined}
+        >
+          {isMobile ? (
+            summaryLoading ? (
+              <Skeleton active paragraph={{ rows: 6 }} />
+            ) : monthlyRows.length === 0 ? (
+              <div className="py-6 text-center text-sm text-slate-400">ยังไม่มีข้อมูล</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {monthlyRows.map((m) => (
+                  <div
+                    key={m.month}
+                    className="flex items-center justify-between gap-2 px-2 py-2.5"
+                  >
+                    <span className="min-w-[64px] font-medium text-slate-700">
+                      {m.label}
+                    </span>
+                    <span className="flex flex-1 items-center justify-end gap-3 text-xs">
+                      {m.income > 0 && (
+                        <span className="text-emerald-700">+{thb.format(m.income)}</span>
+                      )}
+                      {m.expense > 0 && (
+                        <span className="text-rose-600">−{thb.format(m.expense)}</span>
+                      )}
+                      <span
+                        className={`min-w-[80px] text-right font-semibold ${
+                          m.net > 0
+                            ? 'text-emerald-700'
+                            : m.net < 0
+                              ? 'text-rose-600'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {thb.format(m.net)}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <Table<MonthlyBucket & { label: string }>
+              dataSource={monthlyRows}
+              columns={monthlyColumns}
+              rowKey="month"
+              loading={summaryLoading}
+              pagination={false}
+              size="small"
+            />
+          )}
         </Card>
       </section>
 

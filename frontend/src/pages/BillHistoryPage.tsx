@@ -7,6 +7,7 @@ import {
   FileTextOutlined,
   FormOutlined,
   LoginOutlined,
+  MoreOutlined,
   PrinterOutlined,
   SendOutlined,
   SyncOutlined,
@@ -15,6 +16,10 @@ import {
   App as AntApp,
   Button,
   Card,
+  Divider,
+  Dropdown,
+  Empty,
+  Grid,
   Modal,
   Select,
   Space,
@@ -83,6 +88,8 @@ export function BillHistoryPage() {
   const { id: apartmentId } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { message, modal } = AntApp.useApp()
+  const screens = Grid.useBreakpoint()
+  const isMobile = screens.md === false
 
   const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn'>('monthly')
   const [year, setYear] = useState(dayjs().year())
@@ -180,6 +187,7 @@ export function BillHistoryPage() {
       address: bill.templateSnapshot.address,
       contactLine: bill.templateSnapshot.contactLine,
       logoDataUrl: bill.templateSnapshot.logoDataUrl,
+      logoSize: bill.templateSnapshot.logoSize,
       bankAccountName: bill.templateSnapshot.bankAccountName,
       bankAccountNumber: bill.templateSnapshot.bankAccountNumber,
       bankName: bill.templateSnapshot.bankName,
@@ -260,6 +268,281 @@ export function BillHistoryPage() {
     } catch {
       void message.error('อัปเดตใบจองไม่สำเร็จ')
     }
+  }
+
+  // ─── Mobile card renderers ────────────────────────────────────────────────
+
+  function renderBillCards(list: Bill[]) {
+    if (list.length === 0) {
+      return <Empty description="ยังไม่มีบิล" className="!my-8" />
+    }
+    return (
+      <div className="space-y-3">
+        {list.map((b) => {
+          const cfg = BILL_STATUS[b.status]
+          const kebab: Array<
+            { key: string; label: string; danger?: boolean; onClick: () => void } | { type: 'divider' }
+          > = []
+          if (b.status !== 'void') {
+            kebab.push({
+              key: 'send-line',
+              label: 'ส่ง LINE',
+              onClick: () => handleSendMonthlyBillToLine(b),
+            })
+          }
+          if (b.status === 'pending') {
+            kebab.push({
+              key: 'mark-paid',
+              label: 'ทำเครื่องหมายชำระ',
+              onClick: () => handleBillStatusChange(b, 'paid'),
+            })
+          }
+          if (b.status === 'paid') {
+            kebab.push({
+              key: 'mark-pending',
+              label: 'เปลี่ยนเป็นค้างชำระ',
+              onClick: () => handleBillStatusChange(b, 'pending'),
+            })
+          }
+          if (b.status !== 'void') {
+            kebab.push({ type: 'divider' })
+            kebab.push({
+              key: 'void',
+              label: 'ยกเลิกบิล',
+              danger: true,
+              onClick: () => handleBillStatusChange(b, 'void'),
+            })
+          }
+          return (
+            <Card
+              key={b.id}
+              size="small"
+              className={`border-slate-200 ${b.status === 'void' ? 'opacity-50' : ''}`}
+              styles={{ body: { padding: 14 } }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Text strong className="text-[#1e5a8a]">{b.billNumber}</Text>
+                    <Tag color="blue">{b.roomNumber}</Tag>
+                    <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+                  </div>
+                  <div className="mt-1.5 truncate text-base text-slate-700">
+                    {b.tenantName || <span className="text-slate-400">—</span>}
+                  </div>
+                </div>
+                {kebab.length > 0 && (
+                  <Dropdown menu={{ items: kebab }} trigger={['click']} placement="bottomRight">
+                    <Button type="text" icon={<MoreOutlined />} />
+                  </Dropdown>
+                )}
+              </div>
+              <Divider className="!my-3" />
+              <dl className="grid grid-cols-[100px_1fr] gap-y-1.5 text-sm">
+                <dt className="text-slate-500">ประจำเดือน</dt>
+                <dd>{THAI_MONTHS[b.month]} {b.year + 543}</dd>
+                <dt className="text-slate-500">ยอดรวม</dt>
+                <dd><Text strong>{thb.format(b.grandTotal)} ฿</Text></dd>
+              </dl>
+              <div className="mt-3 flex flex-col gap-2">
+                <Button
+                  block
+                  type="primary"
+                  icon={<EyeOutlined />}
+                  onClick={() => setPreviewBill(billToGeneratedBill(b))}
+                >
+                  ดูบิล
+                </Button>
+                {b.status === 'pending' && (
+                  <Button
+                    block
+                    icon={<DollarOutlined />}
+                    onClick={() => handleBillStatusChange(b, 'paid')}
+                    className="!bg-green-600 !border-green-600 !text-white hover:!bg-green-500"
+                  >
+                    ทำเครื่องหมายชำระ
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+    )
+  }
+
+  function renderReservationCards(list: Reservation[]) {
+    if (list.length === 0) {
+      return <Empty description="ยังไม่มีใบจอง" className="!my-8" />
+    }
+    return (
+      <div className="space-y-3">
+        {list.map((r) => {
+          const cfg = RESERVATION_STATUS[r.status]
+          const kebab: Array<
+            { key: string; label: string; danger?: boolean; onClick: () => void }
+          > = []
+          if (r.status === 'pending') {
+            kebab.push({
+              key: 'forfeit',
+              label: 'ยึดเงินประกัน',
+              danger: true,
+              onClick: () => handleReservationStatus(r, 'forfeited'),
+            })
+            kebab.push({
+              key: 'cancel-refund',
+              label: 'ยกเลิก / คืนเงิน',
+              onClick: () => handleReservationStatus(r, 'cancelled'),
+            })
+          }
+          return (
+            <Card
+              key={r.id}
+              size="small"
+              className="border-slate-200"
+              styles={{ body: { padding: 14 } }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Text strong className="text-[#1e5a8a]">{r.reservationNumber}</Text>
+                    <Tag color="blue">{r.roomNumber}</Tag>
+                    <Tag color={cfg.color}>{cfg.label}</Tag>
+                  </div>
+                  <div className="mt-1.5 truncate text-base text-slate-700">
+                    {r.prospectName}
+                  </div>
+                </div>
+                {kebab.length > 0 && (
+                  <Dropdown menu={{ items: kebab }} trigger={['click']} placement="bottomRight">
+                    <Button type="text" icon={<MoreOutlined />} />
+                  </Dropdown>
+                )}
+              </div>
+              <Divider className="!my-3" />
+              <dl className="grid grid-cols-[100px_1fr] gap-y-1.5 text-sm">
+                <dt className="text-slate-500">วันที่ออก</dt>
+                <dd>{formatThaiDate(r.reservationDate)}</dd>
+                <dt className="text-slate-500">วันย้ายเข้า</dt>
+                <dd>{formatThaiDate(r.moveInTargetDate)}</dd>
+                <dt className="text-slate-500">ยอดมัดจำ</dt>
+                <dd><Text strong>{thb.format(r.total)} ฿</Text></dd>
+              </dl>
+              <div className="mt-3">
+                <Button
+                  block
+                  type="primary"
+                  icon={<EyeOutlined />}
+                  onClick={() => setPreviewReservation(r)}
+                >
+                  ดูใบจอง
+                </Button>
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+    )
+  }
+
+  function renderMoveInCards(list: MoveInBill[]) {
+    if (list.length === 0) {
+      return <Empty description="ยังไม่มีบิลแรกเข้า" className="!my-8" />
+    }
+    return (
+      <div className="space-y-3">
+        {list.map((b) => {
+          const cfg = BILL_STATUS[b.status]
+          const kebab: Array<
+            { key: string; label: string; danger?: boolean; onClick: () => void } | { type: 'divider' }
+          > = []
+          if (b.status !== 'void') {
+            kebab.push({
+              key: 'send-line',
+              label: 'ส่ง LINE',
+              onClick: () => handleSendMoveInBillToLine(b),
+            })
+          }
+          if (b.status === 'pending') {
+            kebab.push({
+              key: 'mark-paid',
+              label: 'ทำเครื่องหมายชำระ',
+              onClick: () => handleMoveInStatusChange(b, 'paid'),
+            })
+          }
+          if (b.status !== 'void') {
+            kebab.push({ type: 'divider' })
+            kebab.push({
+              key: 'void',
+              label: 'ยกเลิกบิล',
+              danger: true,
+              onClick: () => handleMoveInStatusChange(b, 'void'),
+            })
+          }
+          return (
+            <Card
+              key={b.id}
+              size="small"
+              className={`border-slate-200 ${b.status === 'void' ? 'opacity-50' : ''}`}
+              styles={{ body: { padding: 14 } }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Text strong className="text-[#1e5a8a]">{b.billNumber}</Text>
+                    <Tag color="blue">{b.roomNumber}</Tag>
+                    <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+                  </div>
+                  <div className="mt-1.5 truncate text-base text-slate-700">
+                    {b.tenantName || <span className="text-slate-400">—</span>}
+                  </div>
+                </div>
+                {kebab.length > 0 && (
+                  <Dropdown menu={{ items: kebab }} trigger={['click']} placement="bottomRight">
+                    <Button type="text" icon={<MoreOutlined />} />
+                  </Dropdown>
+                )}
+              </div>
+              <Divider className="!my-3" />
+              <dl className="grid grid-cols-[100px_1fr] gap-y-1.5 text-sm">
+                <dt className="text-slate-500">ย้ายเข้า</dt>
+                <dd>{formatThaiDate(b.moveInDate)}</dd>
+                <dt className="text-slate-500">ก่อนหัก</dt>
+                <dd>{thb.format(b.subtotal)} ฿</dd>
+                {b.deductionTotal > 0 && (
+                  <>
+                    <dt className="text-slate-500">หัก</dt>
+                    <dd className="text-amber-700">−{thb.format(b.deductionTotal)} ฿</dd>
+                  </>
+                )}
+                <dt className="text-slate-500">ยอดสุทธิ</dt>
+                <dd><Text strong>{thb.format(b.grandTotal)} ฿</Text></dd>
+              </dl>
+              <div className="mt-3 flex flex-col gap-2">
+                <Button
+                  block
+                  type="primary"
+                  icon={<EyeOutlined />}
+                  onClick={() => setPreviewMoveIn(b)}
+                >
+                  ดูบิล
+                </Button>
+                {b.status === 'pending' && (
+                  <Button
+                    block
+                    icon={<DollarOutlined />}
+                    onClick={() => handleMoveInStatusChange(b, 'paid')}
+                    className="!bg-green-600 !border-green-600 !text-white hover:!bg-green-500"
+                  >
+                    ทำเครื่องหมายชำระ
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+    )
   }
 
   // ─── Columns ──────────────────────────────────────────────────────────────
@@ -505,6 +788,8 @@ export function BillHistoryPage() {
                 label: <span><FormOutlined /> สัญญาจอง ({reservations.length})</span>,
                 children: reservationsLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : isMobile ? (
+                  renderReservationCards(reservations)
                 ) : (
                   <Table
                     dataSource={reservations}
@@ -521,6 +806,8 @@ export function BillHistoryPage() {
                 label: <span><LoginOutlined /> บิลแรกเข้า ({moveInBills.length})</span>,
                 children: moveInLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : isMobile ? (
+                  renderMoveInCards(moveInBills)
                 ) : (
                   <Table
                     dataSource={moveInBills}
@@ -538,6 +825,8 @@ export function BillHistoryPage() {
                 label: <span><PrinterOutlined /> บิลรายเดือน ({bills.length})</span>,
                 children: billsLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : isMobile ? (
+                  renderBillCards(bills)
                 ) : (
                   <Table
                     dataSource={bills}

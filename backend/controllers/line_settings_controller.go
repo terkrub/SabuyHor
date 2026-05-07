@@ -51,6 +51,7 @@ type MaskedLineSettings struct {
 	FriendURL                string `json:"friendUrl"`
 	WebhookURL               string `json:"webhookUrl"`
 	Enabled                  bool   `json:"enabled"`
+	AIEnabled                bool   `json:"aiEnabled"`
 	WebhookSetUpAt           string `json:"webhookSetUpAt,omitempty"`
 	UpdatedAt                string `json:"updatedAt,omitempty"`
 	// Message templates — empty values are returned as the canonical defaults
@@ -71,6 +72,7 @@ func (c *LineSettingsController) toMasked(s *models.ApartmentLineSettings) Maske
 		LineOfficialID:            s.LineOfficialID,
 		BasicID:                   s.BasicID,
 		Enabled:                   s.Enabled,
+		AIEnabled:                 s.AIEnabled,
 		WebhookURL:                c.webhookURL(s.ApartmentID),
 		MessageMonthlyBill:        s.MessageMonthlyBill,
 		MessageMoveInBill:         s.MessageMoveInBill,
@@ -155,6 +157,9 @@ func (c *LineSettingsController) Upsert(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Enabled != nil {
 		set["enabled"] = *req.Enabled
+	}
+	if req.AIEnabled != nil {
+		set["ai_enabled"] = *req.AIEnabled
 	}
 	// Message templates — nil = no change; empty string = clear (will fall
 	// back to the default at send time).

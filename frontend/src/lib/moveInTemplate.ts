@@ -20,6 +20,8 @@ export type MoveInTemplate = {
   address: string
   contactLine: string
   logoDataUrl: string
+  /** Logo max-height (px) on the printed bill. 0 = use default 64. */
+  logoSize: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -38,6 +40,7 @@ export const DEFAULT_MOVE_IN_TEMPLATE: MoveInTemplate = {
   address: '',
   contactLine: '',
   logoDataUrl: '',
+  logoSize: 64,
   bankAccountName: '',
   bankAccountNumber: '',
   bankName: '',
@@ -115,6 +118,7 @@ type ServerMoveInTemplate = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string
@@ -144,6 +148,7 @@ function fromServer(t: ServerMoveInTemplate | null): MoveInTemplate | null {
     address: t.address ?? '',
     contactLine: t.contactLine ?? '',
     logoDataUrl: t.logoDataUrl ?? '',
+    logoSize: t.logoSize && t.logoSize > 0 ? t.logoSize : 64,
     bankAccountName: t.bankAccountName ?? '',
     bankAccountNumber: t.bankAccountNumber ?? '',
     bankName: t.bankName ?? '',
@@ -171,6 +176,7 @@ function toServer(t: MoveInTemplate) {
     address: t.address,
     contactLine: t.contactLine,
     logoDataUrl: t.logoDataUrl,
+    logoSize: t.logoSize,
     bankAccountName: t.bankAccountName,
     bankAccountNumber: t.bankAccountNumber,
     bankName: t.bankName,
@@ -212,6 +218,7 @@ export type MoveInBillTemplateSnapshot = {
   address: string
   contactLine: string
   logoDataUrl: string
+  logoSize?: number
   bankAccountName: string
   bankAccountNumber: string
   bankName: string

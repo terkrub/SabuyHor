@@ -21,6 +21,7 @@ import {
   InputNumber,
   Row,
   Skeleton,
+  Slider,
   Space,
   Tooltip,
   Typography,
@@ -260,7 +261,12 @@ export function MoveInBillTemplatePage() {
             <Text type="secondary" className="text-xs">โลโก้</Text>
             <div className="flex flex-wrap items-center gap-3">
               {tpl.logoDataUrl && (
-                <img src={tpl.logoDataUrl} alt="logo" className="h-12 w-12 rounded border object-contain" />
+                <img
+                  src={tpl.logoDataUrl}
+                  alt="logo"
+                  style={{ height: tpl.logoSize || 64, maxWidth: 240 }}
+                  className="rounded border object-contain"
+                />
               )}
               <Upload
                 accept="image/*"
@@ -273,6 +279,21 @@ export function MoveInBillTemplatePage() {
                 <Button size="small" danger onClick={() => update({ logoDataUrl: '' })}>ลบ</Button>
               )}
             </div>
+            {tpl.logoDataUrl && (
+              <div className="mt-2 flex items-center gap-3">
+                <Text type="secondary" className="text-xs">ขนาดโลโก้</Text>
+                <Slider
+                  className="flex-1"
+                  min={32}
+                  max={160}
+                  step={4}
+                  value={tpl.logoSize || 64}
+                  onChange={(v) => update({ logoSize: typeof v === 'number' ? v : 64 })}
+                  marks={{ 32: '32', 64: '64', 96: '96', 128: '128', 160: '160' }}
+                  tooltip={{ formatter: (v?: number) => `${v} px` }}
+                />
+              </div>
+            )}
           </div>
         </div>
       </Card>
@@ -529,7 +550,12 @@ function MoveInPreview({
     >
       <div className="mb-3 border-b-2 border-[#1e5a8a] pb-3 text-center">
         {tpl.logoDataUrl && (
-          <img src={tpl.logoDataUrl} alt="logo" className="mx-auto mb-2 h-20 w-20 rounded object-contain" />
+          <img
+            src={tpl.logoDataUrl}
+            alt="logo"
+            style={{ height: tpl.logoSize || 64, maxWidth: '50%' }}
+            className="mx-auto mb-2 rounded object-contain"
+          />
         )}
         <div className="text-base font-bold text-slate-900">{tpl.title || 'บิลแรกเข้า'}</div>
         {tpl.businessName && <div className="text-sm font-semibold text-[#1e5a8a]">{tpl.businessName}</div>}
