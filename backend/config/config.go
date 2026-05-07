@@ -22,12 +22,18 @@ type Config struct {
 	// used to build links in outgoing LINE messages and the public bill view.
 	// Example: https://app.example.com — no trailing slash.
 	PublicBaseURL string
-	// GeminiAPIKey enables the LINE AI assistant. Empty disables it (the
-	// webhook then keeps its original behaviour). Get a free key at
-	// https://aistudio.google.com/apikey
-	GeminiAPIKey string
-	// GeminiModel — defaults to "gemini-2.5-flash" for the free tier.
-	GeminiModel string
+	// LLMAPIKey enables the LINE AI assistant. Empty disables it (the
+	// webhook then keeps its original behaviour). The client speaks the
+	// OpenAI Chat Completions wire format, so any provider that implements
+	// it works (Typhoon, Groq, OpenAI, Anthropic, Ollama, etc.).
+	LLMAPIKey string
+	// LLMBaseURL — provider endpoint (no trailing slash, no /chat/completions
+	// suffix). Default points at Typhoon's free tier — Thai-tuned and
+	// works from Thailand without geo-restrictions.
+	LLMBaseURL string
+	// LLMModel — defaults to typhoon-v2.5-30b-a3b-instruct (free tier,
+	// best Thai NLP + tool-use combo).
+	LLMModel string
 }
 
 func Load() (*Config, error) {
@@ -48,8 +54,9 @@ func Load() (*Config, error) {
 		Environment:    getEnv("ENV", "development"),
 		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "100")),
 		PublicBaseURL:  getEnv("PUBLIC_BASE_URL", ""),
-		GeminiAPIKey:   getEnv("GEMINI_API_KEY", ""),
-		GeminiModel:    getEnv("GEMINI_MODEL", "gemini-2.5-flash"),
+		LLMAPIKey:      getEnv("LLM_API_KEY", ""),
+		LLMBaseURL:     getEnv("LLM_BASE_URL", "https://api.opentyphoon.ai/v1"),
+		LLMModel:       getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
 	}
 
 	if cfg.JWTSecret == "" {

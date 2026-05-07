@@ -53,6 +53,7 @@ func main() {
 	lineSettingsRepo := repositories.NewApartmentLineSettingsRepository(mongo.Database)
 	lineUserRepo := repositories.NewApartmentLineUserRepository(mongo.Database)
 	lineLinkCodeRepo := repositories.NewRoomLineLinkCodeRepository(mongo.Database)
+	lineWebhookEventRepo := repositories.NewLineWebhookEventRepository(mongo.Database)
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
@@ -100,6 +101,9 @@ func main() {
 	if err := lineLinkCodeRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create line_link_code indexes: %v", err)
 	}
+	if err := lineWebhookEventRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create line_webhook_event indexes: %v", err)
+	}
 	if err := billAttachmentRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_attachment indexes: %v", err)
 	}
@@ -117,23 +121,26 @@ func main() {
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
 
-	// Optional: wire up the Gemini-powered LINE AI assistant. When
-	// GEMINI_API_KEY is unset the handler is nil and the webhook falls
-	// back to its original "please type a 6-digit code" reply for
-	// free-text messages (or just ignores them per apartment opt-in).
+	// Optional: wire up the LLM-powered LINE AI assistant. When
+	// LLM_API_KEY is unset the handler is nil and the webhook falls back
+	// to its original "please type a 6-digit code" reply for free-text
+	// messages (or just ignores them per apartment opt-in).
+	//
+	// Default provider is Typhoon (Thai-tuned, free tier). Switch to any
+	// OpenAI-compatible provider via LLM_BASE_URL + LLM_MODEL.
 	var lineAIHandler *controllers.LineAIHandler
-	if cfg.GeminiAPIKey != "" {
+	if cfg.LLMAPIKey != "" {
 		lineAIHandler = &controllers.LineAIHandler{
-			Gemini:     helpers.NewGeminiClient(cfg.GeminiAPIKey, cfg.GeminiModel),
+			LLM:        helpers.NewLLMClient(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel),
 			Users:      lineUserRepo,
 			Rooms:      roomRepo,
 			Bills:      billRepo,
 			Apartments: apartmentRepo,
 		}
-		log.Printf("line ai assistant enabled (model=%s)", cfg.GeminiModel)
+		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
 
-	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineAIHandler)
+	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler)
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 

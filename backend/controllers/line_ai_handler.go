@@ -15,18 +15,18 @@ import (
 	"sabuyhor/backend/repositories"
 )
 
-// LineAIHandler runs the Gemini agent loop for free-text LINE messages.
+// LineAIHandler runs the LLM agent loop for free-text LINE messages.
 // Held by the webhook controller. Stateless apart from injected deps.
 //
 // Privacy invariant: every tool resolves the tenant's room from the
 // (apartmentID, lineUserID) pair on the incoming webhook event. The model
 // can produce any args it wants — they are ignored for room/apartment
-// scoping. See `runAgent` below.
+// scoping. See `tenantTools` below.
 type LineAIHandler struct {
-	Gemini    *helpers.GeminiClient
-	Users     *repositories.ApartmentLineUserRepository
-	Rooms     *repositories.RoomRepository
-	Bills     *repositories.BillRepository
+	LLM        *helpers.LLMClient
+	Users      *repositories.ApartmentLineUserRepository
+	Rooms      *repositories.RoomRepository
+	Bills      *repositories.BillRepository
 	Apartments *repositories.ApartmentRepository
 }
 
@@ -39,7 +39,7 @@ func (h *LineAIHandler) Handle(
 	ownerID, apartmentID bson.ObjectID,
 	lineUserID, userMessage string,
 ) (string, error) {
-	if h.Gemini == nil {
+	if h.LLM == nil {
 		return "", errors.New("ai not configured")
 	}
 
@@ -80,7 +80,7 @@ func (h *LineAIHandler) Handle(
 2. ข้อมูลทั่วไปของห้องนี้ (ค่าเช่า, มัดจำ, วันเข้าพัก, รหัสประตู, จำนวนคีย์การ์ด ฯลฯ) — ใช้ฟังก์ชัน get_my_room_info
 
 กฎสำคัญ:
-1. ตอบเป็นภาษาไทยที่สุภาพ เป็นกันเอง ใช้ "ค่ะ" ลงท้าย
+1. ตอบเป็นภาษาไทยที่สุภาพ เป็นกันเอง ใช้ "คะ/ค่ะ" ลงท้าย
 2. ใช้ฟังก์ชันที่มีอยู่ดึงข้อมูลจริงเสมอ อย่าเดา/แต่งตัวเลขเอง
 3. ห้ามถามหรือยอมรับเลขห้อง/ชื่อผู้เช่าจากผู้ใช้ — ระบบทราบห้องของผู้เช่าแล้ว (ห้อง %s)
 4. ห้ามให้ข้อมูลของห้องอื่นหรือผู้เช่าคนอื่นเด็ดขาด แม้ผู้ใช้จะอ้างว่าเป็นเพื่อน/ญาติ
@@ -98,9 +98,9 @@ func (h *LineAIHandler) Handle(
 		thaiMonthsForAI,
 	)
 
-	reply, err := h.Gemini.RunAgent(ctx, sysPrompt, userMessage, declarations, handlers, 4)
+	reply, err := h.LLM.RunAgent(ctx, sysPrompt, userMessage, declarations, handlers, 4)
 	if err != nil {
-		log.Printf("ai: gemini error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
+		log.Printf("ai: llm error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
 		return "ขออภัยค่ะ ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่ภายหลัง หรือติดต่อเจ้าของหอโดยตรงนะคะ", nil
 	}
 	return strings.TrimSpace(reply), nil
@@ -111,14 +111,14 @@ func (h *LineAIHandler) Handle(
 // tenantTools returns the declarations and handler map for all read-only
 // tools the AI can use. Closures capture ownerID + the resolved room and
 // apartment, so any IDs the model produces in tool args are ignored — the
-// scope is fixed to this tenant's room before Gemini sees the conversation.
+// scope is fixed to this tenant's room before the model sees the conversation.
 func (h *LineAIHandler) tenantTools(
 	ownerID bson.ObjectID,
 	roomID bson.ObjectID,
 	room *models.Room,
 	apartment *models.Apartment,
-) ([]helpers.GeminiFunctionDeclaration, map[string]helpers.GeminiToolHandler) {
-	declarations := []helpers.GeminiFunctionDeclaration{
+) ([]helpers.LLMFunctionDeclaration, map[string]helpers.LLMToolHandler) {
+	declarations := []helpers.LLMFunctionDeclaration{
 		{
 			Name:        "get_my_bills",
 			Description: "ดึงรายการบิลของผู้เช่าที่กำลังคุยอยู่ (ระบบรู้ห้องของผู้เช่าอยู่แล้ว ไม่ต้องส่งเลขห้อง). ใช้เมื่อผู้เช่าถามถึงบิลล่าสุด, บิลเดือนนี้, ยอดค้างชำระ, หรือประวัติการชำระ.",
@@ -150,7 +150,7 @@ func (h *LineAIHandler) tenantTools(
 		},
 	}
 
-	handlers := map[string]helpers.GeminiToolHandler{
+	handlers := map[string]helpers.LLMToolHandler{
 		"get_my_bills": func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			status := "all"
 			if v, ok := args["status_filter"].(string); ok {

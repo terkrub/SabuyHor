@@ -33,6 +33,11 @@ type LineWebhookController struct {
 	Settings *repositories.ApartmentLineSettingsRepository
 	Users    *repositories.ApartmentLineUserRepository
 	Codes    *repositories.RoomLineLinkCodeRepository
+	// Events deduplicates redelivered webhook payloads using LINE's
+	// per-event webhookEventId. Without this, redelivery (which LINE may
+	// trigger after timeouts or retries) would double-process events:
+	// duplicate AI replies, double-consumed link codes, etc.
+	Events *repositories.LineWebhookEventRepository
 	// AI is optional. When nil OR when the apartment has ai_enabled=false,
 	// the webhook keeps its original "please type a 6-digit code" reply for
 	// free-text messages.
@@ -43,12 +48,14 @@ func NewLineWebhookController(
 	settings *repositories.ApartmentLineSettingsRepository,
 	users *repositories.ApartmentLineUserRepository,
 	codes *repositories.RoomLineLinkCodeRepository,
+	events *repositories.LineWebhookEventRepository,
 	ai *LineAIHandler,
 ) *LineWebhookController {
 	return &LineWebhookController{
 		Settings: settings,
 		Users:    users,
 		Codes:    codes,
+		Events:   events,
 		AI:       ai,
 	}
 }
@@ -61,11 +68,14 @@ type lineWebhookBody struct {
 }
 
 type lineWebhookEvent struct {
-	Type       string              `json:"type"` // follow / unfollow / message / etc.
-	ReplyToken string              `json:"replyToken,omitempty"`
-	Source     lineWebhookSource   `json:"source"`
-	Timestamp  int64               `json:"timestamp"`
-	Message    *lineWebhookMessage `json:"message,omitempty"`
+	Type           string              `json:"type"` // follow / unfollow / message / etc.
+	ReplyToken     string              `json:"replyToken,omitempty"`
+	Source         lineWebhookSource   `json:"source"`
+	Timestamp      int64               `json:"timestamp"`
+	Message        *lineWebhookMessage `json:"message,omitempty"`
+	// WebhookEventID is LINE's unique ID for each event. Same ID is reused
+	// when LINE redelivers the event, which we dedup against in `Handle`.
+	WebhookEventID string `json:"webhookEventId,omitempty"`
 }
 
 type lineWebhookSource struct {
@@ -123,6 +133,30 @@ func (c *LineWebhookController) Handle(w http.ResponseWriter, r *http.Request) {
 		if ev.Source.Type != "user" || ev.Source.UserID == "" {
 			continue
 		}
+
+		// Dedup: skip events we've already processed. LINE may redeliver
+		// the same logical event more than once (after timeouts, network
+		// issues, or when "Webhook redelivery" is enabled in the channel
+		// settings). The repository uses a unique-index insert so two
+		// concurrent goroutines can't both win the race.
+		//
+		// Events without a WebhookEventID (legacy / malformed) fall through
+		// and process — we'd rather risk a rare duplicate than drop a
+		// real event entirely.
+		if c.Events != nil && ev.WebhookEventID != "" {
+			fresh, err := c.Events.MarkProcessed(ctx, ev.WebhookEventID, ev.Type, apartmentID)
+			if err != nil {
+				log.Printf("webhook dedup error apartment=%s event=%s: %v",
+					apartmentID.Hex(), ev.WebhookEventID, err)
+				// Fail open — better to occasionally double-process than
+				// to drop events when Mongo is having a moment.
+			} else if !fresh {
+				log.Printf("webhook duplicate skipped apartment=%s event=%s type=%s",
+					apartmentID.Hex(), ev.WebhookEventID, ev.Type)
+				continue
+			}
+		}
+
 		switch ev.Type {
 		case "follow":
 			c.handleFollow(ctx, client, settings.OwnerID, apartmentID, ev)
