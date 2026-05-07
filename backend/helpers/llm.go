@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -151,13 +152,22 @@ func (c *LLMClient) RunAgent(
 		messages = append(messages, assistant)
 
 		// Execute each tool call; each result becomes one role:"tool"
-		// message with the matching tool_call_id.
+		// message with the matching tool_call_id. Log every call (name +
+		// args + first 200 chars of result) so production has visibility
+		// into what the AI is actually doing — invaluable when debugging
+		// "the bot said it saved but nothing's in the DB".
 		for _, tc := range assistant.ToolCalls {
 			result := executeTool(ctx, tc, handlers)
 			payload, err := json.Marshal(result)
 			if err != nil {
 				payload = []byte(`{"error":"marshal_failed"}`)
 			}
+			snippet := string(payload)
+			if len(snippet) > 200 {
+				snippet = snippet[:200] + "..."
+			}
+			log.Printf("llm tool call: name=%s args=%s result=%s",
+				tc.Function.Name, tc.Function.Arguments, snippet)
 			messages = append(messages, llmMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
