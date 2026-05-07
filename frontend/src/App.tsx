@@ -44,6 +44,11 @@ const LineSettingsPage = lazy(() =>
 const LineUsersPage = lazy(() =>
   import('./pages/LineUsersPage').then((m) => ({ default: m.LineUsersPage })),
 )
+const MoveOutRequestsPage = lazy(() =>
+  import('./pages/MoveOutRequestsPage').then((m) => ({
+    default: m.MoveOutRequestsPage,
+  })),
+)
 const PublicBillPage = lazy(() =>
   import('./pages/PublicBillPage').then((m) => ({ default: m.PublicBillPage })),
 )
@@ -140,6 +145,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <LineUsersPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/move-out-requests"
+              element={
+                <ProtectedRoute>
+                  <MoveOutRequestsPage />
                 </ProtectedRoute>
               }
             />

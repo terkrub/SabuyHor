@@ -18,6 +18,7 @@ type Dependencies struct {
 	Bill         *controllers.BillController
 	Reservation  *controllers.ReservationController
 	MoveInBill   *controllers.MoveInBillController
+	MoveOutRequest  *controllers.MoveOutRequestController
 	LineSettings    *controllers.LineSettingsController
 	LineUser        *controllers.LineUserController
 	LineWebhook     *controllers.LineWebhookController
@@ -98,6 +99,11 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.Create)
 	protected("GET /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.List)
 	protected("PATCH /api/move-in-bills/{id}/status", deps.MoveInBill.UpdateStatus)
+
+	// Move-out approval queue — tenant-initiated via the LINE AI assistant,
+	// owner approves/rejects here.
+	protected("GET /api/apartments/{apartmentId}/move-out-requests", deps.MoveOutRequest.List)
+	protected("PATCH /api/move-out-requests/{id}/status", deps.MoveOutRequest.UpdateStatus)
 
 	// LINE channel settings (per apartment).
 	protected("GET /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Get)

@@ -8,6 +8,7 @@ import {
   HistoryOutlined,
   HomeOutlined,
   LoginOutlined,
+  LogoutOutlined,
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
@@ -49,6 +50,7 @@ import { RoomEditModal } from '../components/RoomEditModal'
 import { apartments, type Apartment } from '../lib/apartments'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
+import { moveOutRequestsApi } from '../lib/moveOutRequests'
 
 const { Title, Paragraph } = Typography
 
@@ -87,6 +89,9 @@ export function RoomsPage() {
   const [movingInRoom, setMovingInRoom] = useState<Room | null>(null)
   const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
   const [lineLinkRoom, setLineLinkRoom] = useState<Room | null>(null)
+  // Pending move-out requests count, surfaced as a badge on the menu so
+  // owners notice tenant-submitted requests without polling the page.
+  const [moveOutPendingCount, setMoveOutPendingCount] = useState(0)
 
   const refreshReservations = useCallback(async () => {
     if (!apartmentId) return
@@ -100,6 +105,16 @@ export function RoomsPage() {
     }
   }, [apartmentId])
 
+  const refreshMoveOutPending = useCallback(async () => {
+    if (!apartmentId) return
+    try {
+      const list = await moveOutRequestsApi.list(apartmentId, 'pending')
+      setMoveOutPendingCount(list.length)
+    } catch {
+      // non-fatal — feature is optional, badge just won't render
+    }
+  }, [apartmentId])
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -109,6 +124,7 @@ export function RoomsPage() {
         setApartment(ap)
         setItems(list)
         void refreshReservations()
+        void refreshMoveOutPending()
       })
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
@@ -123,7 +139,7 @@ export function RoomsPage() {
     return () => {
       alive = false
     }
-  }, [apartmentId, message, navigate, refreshReservations])
+  }, [apartmentId, message, navigate, refreshReservations, refreshMoveOutPending])
 
   // Derive a room's lifecycle state. An occupied room can also have an
   // advance reservation queued for when the current tenant moves out.
@@ -501,6 +517,25 @@ export function RoomsPage() {
                   icon: <PrinterOutlined />,
                   label: 'เทมเพลตบิลรายเดือน',
                   onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
+                },
+                { type: 'divider' },
+                {
+                  key: 'move-out-requests',
+                  icon: <LogoutOutlined />,
+                  label: (
+                    <span>
+                      คำขอย้ายออก
+                      {moveOutPendingCount > 0 && (
+                        <Badge
+                          count={moveOutPendingCount}
+                          size="small"
+                          className="ml-2"
+                          style={{ backgroundColor: '#f97316' }}
+                        />
+                      )}
+                    </span>
+                  ),
+                  onClick: () => navigate(`/apartments/${apartmentId}/move-out-requests`),
                 },
                 { type: 'divider' },
                 {

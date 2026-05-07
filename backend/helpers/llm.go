@@ -45,6 +45,14 @@ type LLMFunctionDeclaration struct {
 	Parameters  map[string]interface{}
 }
 
+// LLMHistoryMessage is a single past turn fed to RunAgent as conversation
+// memory. Role must be "user" or "assistant" (the values that survive
+// across agent invocations — tool calls/results are intermediate-only).
+type LLMHistoryMessage struct {
+	Role    string // "user" | "assistant"
+	Content string
+}
+
 // LLMClient — configured once and reused.
 type LLMClient struct {
 	APIKey  string
@@ -66,16 +74,24 @@ func NewLLMClient(apiKey, baseURL, model string) *LLMClient {
 	}
 }
 
-// RunAgent runs a tool-using conversation: system prompt + initial user
-// message + a list of tools the model can call. The function loops on
-// tool calls until the model produces a final text reply (or hits maxIter).
+// RunAgent runs a tool-using conversation: system prompt + optional past
+// turns (conversation memory) + initial user message + a list of tools the
+// model can call. Loops on tool calls until the model produces a final
+// text reply (or hits maxIter).
+//
+// `history` is in chronological order (oldest first). Pass nil for no
+// memory. Tool calls and tool results from past invocations are NOT
+// included — they're intermediate state that should not bleed across
+// turns. Only past user/assistant text exchanges.
 //
 // Privacy: tool handlers in `handlers` should NEVER read room/apartment
 // IDs from the args map. Bind those server-side via the closure, ignoring
 // anything the model passes for them.
 func (c *LLMClient) RunAgent(
 	ctx context.Context,
-	systemPrompt, userMessage string,
+	systemPrompt string,
+	history []LLMHistoryMessage,
+	userMessage string,
 	declarations []LLMFunctionDeclaration,
 	handlers map[string]LLMToolHandler,
 	maxIter int,
@@ -87,6 +103,15 @@ func (c *LLMClient) RunAgent(
 	messages := []llmMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, llmMessage{Role: "system", Content: systemPrompt})
+	}
+	for _, h := range history {
+		if h.Role != "user" && h.Role != "assistant" {
+			continue // defensive — only valid roles cross turn boundaries
+		}
+		if strings.TrimSpace(h.Content) == "" {
+			continue
+		}
+		messages = append(messages, llmMessage{Role: h.Role, Content: h.Content})
 	}
 	messages = append(messages, llmMessage{Role: "user", Content: userMessage})
 

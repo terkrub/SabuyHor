@@ -54,6 +54,8 @@ func main() {
 	lineUserRepo := repositories.NewApartmentLineUserRepository(mongo.Database)
 	lineLinkCodeRepo := repositories.NewRoomLineLinkCodeRepository(mongo.Database)
 	lineWebhookEventRepo := repositories.NewLineWebhookEventRepository(mongo.Database)
+	lineChatMessageRepo := repositories.NewLineChatMessageRepository(mongo.Database)
+	moveOutRequestRepo := repositories.NewMoveOutRequestRepository(mongo.Database)
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
@@ -104,6 +106,12 @@ func main() {
 	if err := lineWebhookEventRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create line_webhook_event indexes: %v", err)
 	}
+	if err := lineChatMessageRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create line_chat_message indexes: %v", err)
+	}
+	if err := moveOutRequestRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create move_out_request indexes: %v", err)
+	}
 	if err := billAttachmentRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_attachment indexes: %v", err)
 	}
@@ -136,9 +144,13 @@ func main() {
 			Rooms:      roomRepo,
 			Bills:      billRepo,
 			Apartments: apartmentRepo,
+			Memory:     lineChatMessageRepo,
+			MoveOuts:   moveOutRequestRepo,
 		}
 		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
+
+	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo)
 
 	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler)
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
@@ -155,6 +167,7 @@ func main() {
 		Bill:           billCtrl,
 		Reservation:    reservationCtrl,
 		MoveInBill:     moveInBillCtrl,
+		MoveOutRequest: moveOutRequestCtrl,
 		LineSettings:   lineSettingsCtrl,
 		LineUser:       lineUserCtrl,
 		LineWebhook:    lineWebhookCtrl,

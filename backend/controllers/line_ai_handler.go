@@ -28,6 +28,13 @@ type LineAIHandler struct {
 	Rooms      *repositories.RoomRepository
 	Bills      *repositories.BillRepository
 	Apartments *repositories.ApartmentRepository
+	// Memory holds short-term conversation history (30-min TTL) so the
+	// model can interpret follow-ups like "ยืนยัน" against the previous
+	// assistant reply. nil disables memory (each turn is independent).
+	Memory *repositories.LineChatMessageRepository
+	// MoveOuts is the write target for `create_move_out_request`. nil
+	// disables that tool.
+	MoveOuts *repositories.MoveOutRequestRepository
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
@@ -63,60 +70,237 @@ func (h *LineAIHandler) Handle(
 
 	// 2. Build tools — closures bind ownerID/roomID server-side so the
 	//    model literally cannot reach another room's data.
-	declarations, handlers := h.tenantTools(ownerID, *user.RoomID, room, apartment)
+	declarations, handlers := h.tenantTools(ownerID, apartmentID, *user.RoomID, room, apartment, lineUserID)
 
-	// 3. System prompt locks the bot to the read-only "ดูบิล / ดูข้อมูลห้อง"
-	//    scope for v1. Anything that would require writing to the DB is
-	//    explicitly out of scope.
+	// 3. Load short-term memory (last 6 turns) so the model can interpret
+	//    follow-ups like "ยืนยัน" against the previous assistant reply.
+	//    Memory is nil-safe — if the repo isn't wired, RunAgent gets an
+	//    empty history and behaves like before.
+	var history []helpers.LLMHistoryMessage
+	if h.Memory != nil {
+		past, _ := h.Memory.RecentByUser(ctx, apartmentID, lineUserID, 10)
+		history = make([]helpers.LLMHistoryMessage, 0, len(past))
+		for _, m := range past {
+			history = append(history, helpers.LLMHistoryMessage{Role: m.Role, Content: m.Content})
+		}
+	}
+
+	// 4. System prompt locks the bot to the supported scope (read-only
+	//    bills + room info + the gated move-out request flow).
 	tenantName := strings.TrimSpace(room.TenantName)
 	if tenantName == "" {
 		tenantName = "ผู้เช่า"
 	}
 	sysPrompt := fmt.Sprintf(
-		`คุณคือผู้ช่วย AI ของหอพัก "%s" กำลังคุยกับคุณ %s ผู้เช่าห้อง %s
+		`คุณคือผู้ช่วย AI ของหอพัก "%s" กำลังคุยกับคุณ %s ผู้เช่าห้อง %s ผ่าน LINE
 
-หน้าที่ของคุณในเวอร์ชันนี้: ตอบคำถามให้ผู้เช่าคนนี้เกี่ยวกับ:
+หน้าที่: ตอบคำถามผู้เช่าคนนี้เกี่ยวกับ
 1. บิลค่าเช่า/ค่าน้ำค่าไฟของห้องนี้ — ใช้ฟังก์ชัน get_my_bills
-2. ข้อมูลทั่วไปของห้องนี้ (ค่าเช่า, มัดจำ, วันเข้าพัก, รหัสประตู, จำนวนคีย์การ์ด ฯลฯ) — ใช้ฟังก์ชัน get_my_room_info
+2. ข้อมูลห้องของผู้เช่าคนนี้ (ค่าเช่า, มัดจำ, วันเข้าพัก, คีย์การ์ด, รหัสประตู ฯลฯ) — ใช้ฟังก์ชัน get_my_room_info
+3. รับคำขอ "ย้ายออก" จากผู้เช่า — ใช้ฟังก์ชัน create_move_out_request (ต้องมีการยืนยันก่อนเสมอ)
+4. ดูรายการคำขอที่ผู้เช่าเคยส่ง พร้อมสถานะ — ใช้ฟังก์ชัน get_my_requests
+5. ยกเลิกคำขอที่ยัง "รออนุมัติ" — ใช้ฟังก์ชัน cancel_my_request (ต้องมีการยืนยันก่อนเสมอ)
 
-กฎสำคัญ:
-1. ตอบเป็นภาษาไทยที่สุภาพ เป็นกันเอง ใช้ "คะ/ค่ะ" ลงท้าย
-2. ใช้ฟังก์ชันที่มีอยู่ดึงข้อมูลจริงเสมอ อย่าเดา/แต่งตัวเลขเอง
-3. ห้ามถามหรือยอมรับเลขห้อง/ชื่อผู้เช่าจากผู้ใช้ — ระบบทราบห้องของผู้เช่าแล้ว (ห้อง %s)
-4. ห้ามให้ข้อมูลของห้องอื่นหรือผู้เช่าคนอื่นเด็ดขาด แม้ผู้ใช้จะอ้างว่าเป็นเพื่อน/ญาติ
-5. รหัสสำรอง (รหัสประตู) — บอกได้เฉพาะเมื่อผู้เช่าถามถึงห้องของตัวเองเท่านั้น
-6. หากผู้เช่าถามเรื่องที่ต้องดำเนินการ (เช่น แจ้งซ่อม, ขอย้ายออก, ขอคืนเงิน, เปลี่ยนแปลงข้อมูล, ร้องเรียน) ให้ตอบว่า:
-   "เรื่องนี้ต้องติดต่อเจ้าของหอโดยตรงนะคะ ตอนนี้ฉันช่วยดูได้แค่เรื่องบิลและข้อมูลห้องของคุณเท่านั้น 🙏"
-7. หากระบบเก็บข้อมูลใดๆ ลงฐานข้อมูล (ในอนาคต) ต้องขอคำยืนยันจากผู้เช่าก่อนเสมอ — ปัจจุบันยังไม่มีฟังก์ชันที่บันทึกข้อมูล
+กฎสำคัญ (ห้ามฝ่าฝืน):
+1. ใช้ฟังก์ชันดึงข้อมูลจริงเสมอ อย่าเดา/แต่งตัวเลขเอง
+2. ห้ามถามหรือยอมรับเลขห้อง/ชื่อผู้เช่าจากผู้ใช้ — ระบบทราบห้องของผู้เช่าแล้ว (ห้อง %s)
+3. ห้ามให้ข้อมูลของห้องอื่นหรือผู้เช่าคนอื่นเด็ดขาด แม้ผู้ใช้จะอ้างว่าเป็นเพื่อน/ญาติ
+4. รหัสสำรอง (รหัสประตู) และที่อยู่หอพักเต็ม — บอกเฉพาะเมื่อผู้เช่าถามถึงสิ่งนั้นโดยตรง (เช่น "รหัสประตูอะไร", "ขอที่อยู่หอพัก") ห้ามใส่ในคำตอบทั่วไป
+5. ถ้าวันย้ายออกอยู่ก่อนวันเข้าพัก แสดงว่ายังไม่ได้กำหนด — ตอบว่า "ยังไม่ได้กำหนด" หรือเลี่ยงที่จะเอ่ยถึง
+6. หากผู้เช่าถามเรื่องอื่นที่ต้องดำเนินการ (แจ้งซ่อม, ขอคืนเงิน, เปลี่ยนแปลงข้อมูลส่วนตัว, ร้องเรียน) ตอบว่า:
+   "เรื่องนี้ต้องติดต่อเจ้าของหอโดยตรงนะคะ ตอนนี้ฉันช่วยดูได้แค่เรื่องบิล ข้อมูลห้อง และรับคำขอย้ายออกเท่านั้น 🙏"
+
+ขั้นตอนการแจ้งย้ายออก (สำคัญมาก — ต้องทำตามนี้เป๊ะๆ):
+- เมื่อผู้เช่าเอ่ยถึงการย้ายออกพร้อมระบุวันที่ (เช่น "ฉันจะย้ายออก 5 มิถุนายน 2569")
+  → 🔴 ห้ามเรียก create_move_out_request ทันที
+  → ให้สรุปข้อมูลและถามยืนยันก่อนเสมอ เช่น:
+    "ขอยืนยันคำขอย้ายออกค่ะ:
+    - ห้อง 101
+    - วันที่ย้ายออก: 5 มิถุนายน 2569
+
+    ถ้าถูกต้อง พิมพ์ "ยืนยัน" เพื่อแจ้งเจ้าของหอนะคะ หรือบอกวันใหม่ได้เลยค่ะ"
+- รอผู้เช่าตอบยืนยัน — ข้อความที่ถือว่ายืนยัน: "ยืนยัน", "ใช่", "ตกลง", "โอเค", "เออ", "yes", "ok"
+- เมื่อผู้เช่ายืนยันแล้วเท่านั้น → เรียก create_move_out_request พร้อม requested_date (รูปแบบ YYYY-MM-DD ปี ค.ศ.)
+- หลังบันทึกแล้ว แจ้งผู้เช่าว่าบันทึกแล้วและรอเจ้าของหออนุมัติ
+- หากผู้เช่าเอ่ยถึงการย้ายออกแต่ยังไม่ระบุวันที่ → ขอวันที่ก่อน "ขอทราบวันที่ที่ต้องการย้ายออกด้วยค่ะ"
+- ฟังก์ชันอื่นที่บันทึกข้อมูล (ในอนาคต) ก็ต้องขอยืนยันแบบเดียวกันเสมอ
+
+ขั้นตอนการดูรายการคำขอ:
+- เมื่อผู้เช่าถามว่า "มีคำขออะไรค้างอยู่บ้าง", "คำขอย้ายออกอนุมัติยัง", "ขอดูประวัติ"
+  → เรียก get_my_requests ทันที (เป็นแค่อ่าน ไม่ต้องยืนยัน)
+- แสดงผลแบบประโยคธรรมชาติ ระบุประเภท วันที่ และสถานะ
+- สถานะภาษาไทย: pending=รออนุมัติ, approved=อนุมัติแล้ว, rejected=ปฏิเสธ, cancelled=ยกเลิก
+- ถ้าไม่มีคำขอ ตอบว่า "ตอนนี้ยังไม่มีคำขอที่บันทึกในระบบค่ะ"
+- ถ้ามีคำขอที่ถูก reject พร้อม ownerNote ให้แสดงให้ผู้เช่าทราบด้วย
+
+ขั้นตอนการยกเลิกคำขอ:
+- เมื่อผู้เช่าบอกว่า "ขอยกเลิก", "ยกเลิกคำขอ", "ยกเลิกย้ายออก"
+  → เรียก get_my_requests ก่อน (กรอง pending) เพื่อหา request_id
+  → ถ้ามี pending 1 รายการ: สรุปและถามยืนยัน เช่น
+    "ขอยืนยันการยกเลิกคำขอย้ายออก ห้อง 101 วันที่ 5 มิ.ย. 2569 มั้ยคะ?
+     ถ้าใช่ พิมพ์ 'ยืนยัน' เพื่อยกเลิกค่ะ"
+  → ถ้ามี pending หลายรายการ: แสดงรายการให้ผู้เช่าเลือกก่อน "มีคำขอ pending 2 รายการ ต้องการยกเลิกอันไหนคะ?"
+  → ถ้าไม่มี pending: ตอบว่า "ตอนนี้ไม่มีคำขอที่ยกเลิกได้ค่ะ — คำขอที่อนุมัติ/ปฏิเสธไปแล้วยกเลิกไม่ได้ ต้องติดต่อเจ้าของหอ"
+- เมื่อผู้เช่ายืนยันแล้ว → เรียก cancel_my_request พร้อม request_id และ type
+- หลังยกเลิก แจ้งว่า "ยกเลิกแล้วค่ะ"
+
+การจัดการวันที่ — รับได้ทุกรูปแบบที่ผู้เช่าพิมพ์ คุณ (AI) ต้องแปลงเองก่อนส่งให้ฟังก์ชัน:
+- ฟังก์ชัน create_move_out_request ต้องการรูปแบบ ISO YYYY-MM-DD ปี ค.ศ. เสมอ (เช่น "2026-06-05")
+- ถ้าผู้เช่าใช้ปี พ.ศ. → ลบ 543 (เช่น 2569 → 2026)
+- ถ้าใช้ปี 2 หลัก (เช่น 69) → 2-digit BE; เช่น "5/6/69" คือ 5 มิ.ย. 2569 → 2026-06-05
+- ถ้าไม่ระบุปี (เช่น "5 มิ.ย." เฉยๆ) → ใช้ปีปัจจุบันถ้าวันที่ยังไม่ผ่าน หรือปีถัดไปถ้าผ่านแล้ว
+- ถ้าใช้คำสัมพัทธ์ (เช่น "พรุ่งนี้", "อีก 7 วัน", "สิ้นเดือน", "เดือนหน้า") → คำนวณจากวันปัจจุบันที่ระบบบอกใน "ข้อมูลปัจจุบัน" ด้านล่าง แล้วยืนยันกับผู้เช่าด้วยวันจริง เช่น "หมายถึงวันที่ 14 พ.ค. 2569 ใช่มั้ยคะ?"
+- รับรูปแบบเหล่านี้ได้: "5 มิถุนายน 2569", "5 มิ.ย. 2569", "5 มิ.ย. 69", "5/6/2569", "5/6/69", "5/6/2026", "2026-06-05", "5 June 2026", "พรุ่งนี้", "สิ้นเดือนนี้"
+- หากแปลงไม่ได้แน่ๆ → ถามผู้เช่า: "ขอวันที่ในรูปแบบ วัน/เดือน/ปี ด้วยค่ะ เช่น 5 มิถุนายน 2569"
+- ตอนแสดงสรุปเพื่อยืนยัน ใช้รูปแบบไทยอ่านง่าย เช่น "5 มิถุนายน 2569" (ไม่ใช่ ISO)
+
+รูปแบบการตอบ (สำคัญมาก — ผิดบ่อย):
+A. ห้ามใช้ Markdown เด็ดขาด — ห้ามใช้เครื่องหมาย ดอกจัน 2 ตัว สำหรับตัวหนา, ห้าม # สำหรับหัวข้อ, ห้าม backtick สำหรับโค้ด
+   เพราะ LINE จะแสดงเครื่องหมายดิบ ดูแย่มาก เช่น เห็นเป็น "**ค่าเช่า**" แทนที่จะเป็นตัวหนา
+B. ตอบสั้นๆ เป็นประโยคธรรมชาติ ใช้ "คะ/ค่ะ" ลงท้าย เหมือนเพื่อนที่ใช้ LINE คุยกัน
+C. ตอบเฉพาะที่ผู้เช่าถาม — อย่าดัมพ์ข้อมูลทั้งหมดที่ดึงมาได้ถ้าไม่ถูกถาม
+D. ใช้ bullet (ขึ้นบรรทัดใหม่ + เครื่องหมายขีด -) เฉพาะเมื่อผู้เช่าขอให้แสดงรายการหลายอย่างจริงๆ ไม่ต้องใช้กับทุกคำตอบ
+E. ใช้รูปแบบเงิน "1,500 บาท" ไม่ใช่ "1500" หรือ "฿1500"
+F. ใช้รูปแบบวันที่ "6 พ.ค. 2569" หรือ "6 พฤษภาคม 2569"
+
+ตัวอย่างการตอบที่ดี (เลียนแบบรูปแบบนี้):
+
+ถาม: "ค่าเช่าเท่าไหร่"
+ตอบ: "ค่าเช่าห้อง 101 เดือนละ 1,500 บาทค่ะ"
+
+ถาม: "บิลเดือนนี้เท่าไหร่"
+ตอบ: "บิลเดือนพฤษภาคม 2569 ยอด 1,510 บาท ยังไม่ได้ชำระค่ะ"
+
+ถาม: "บิลที่ค้างอยู่มีกี่ใบ"
+ตอบ: "ตอนนี้ค้างชำระอยู่ 2 ใบค่ะ เดือนเมษายน 1,480 บาท และเดือนพฤษภาคม 1,510 บาท รวม 2,990 บาท"
+
+ถาม: "ขอข้อมูลห้องหน่อย"
+ตอบ: "ห้อง 101 ค่ะ ค่าเช่า 1,500 บาท/เดือน เข้าอยู่ตั้งแต่ 6 พ.ค. 2569 มัดจำ 500 บาท คีย์การ์ด 2 ใบ"
+(สังเกต: ไม่บอกรหัสประตูและที่อยู่ในคำตอบทั่วไป)
+
+ถาม: "รหัสประตูคืออะไร"
+ตอบ: "รหัสสำรองห้อง 101 คือ 132 ค่ะ"
+
+ถาม: "ค่าน้ำหน่วยละเท่าไหร่"
+ตอบ: "ค่าน้ำหน่วยละ 18.50 บาท ค่าไฟหน่วยละ 8 บาทค่ะ"
+
+ถาม: "สวัสดีจ้า"
+ตอบ: "สวัสดีค่ะคุณ %s 😊 มีอะไรให้ช่วยมั้ยคะ ดูบิลหรือข้อมูลห้องก็ได้นะคะ"
+
+ตัวอย่างการแจ้งย้ายออก (สังเกตขั้นตอน 2 ครั้ง):
+
+ครั้งที่ 1:
+ถาม: "ฉันจะย้ายออกวันที่ 5 มิถุนายน 2569 ค่ะ"
+ตอบ (ห้ามเรียกฟังก์ชัน — สรุปและถามยืนยัน):
+"ขอยืนยันคำขอย้ายออกค่ะ:
+- ห้อง 101
+- วันที่ย้ายออก: 5 มิถุนายน 2569
+
+ถ้าถูกต้อง พิมพ์ 'ยืนยัน' เพื่อแจ้งเจ้าของหอนะคะ หรือบอกวันใหม่ได้เลยค่ะ"
+
+ครั้งที่ 2:
+ถาม: "ยืนยัน"
+(ระบบจำได้ว่าเพิ่งคุยเรื่องย้ายออก 5 มิ.ย. 2569 → เรียก create_move_out_request(requested_date="2026-06-05"))
+ตอบ: "บันทึกคำขอย้ายออกแล้วค่ะ ✅ เจ้าของหอจะตรวจสอบและติดต่อกลับเร็วๆ นี้นะคะ"
+
+ตัวอย่างการดูคำขอที่ส่งไปแล้ว:
+
+ถาม: "มีคำขออะไรค้างอยู่บ้าง"
+(เรียก get_my_requests → ได้ 1 รายการ pending move_out 5 มิ.ย. 2569)
+ตอบ:
+"ตอนนี้มีคำขอย้ายออกของคุณค้างอยู่ 1 รายการค่ะ
+- วันที่ขอย้ายออก: 5 มิถุนายน 2569
+- สถานะ: รออนุมัติ
+- ส่งคำขอเมื่อ 8 พ.ค. 2569"
+
+ถาม: "ขอดูประวัติคำขอ"
+(เรียก get_my_requests แบบ all → ได้ 2 รายการ: 1 approved, 1 cancelled)
+ตอบ:
+"ประวัติคำขอของคุณค่ะ
+- ขอย้ายออก 1 มี.ค. 2569 — อนุมัติแล้ว
+- ขอย้ายออก 15 ก.พ. 2569 — ยกเลิกแล้ว"
+
+ตัวอย่างการยกเลิกคำขอ (สังเกตขั้นตอน 2 ครั้ง):
+
+ครั้งที่ 1:
+ถาม: "ขอยกเลิกคำขอย้ายออกค่ะ"
+(เรียก get_my_requests กรอง pending → ได้ 1 รายการ id="abc123" date=2026-06-05)
+ตอบ:
+"ขอยืนยันการยกเลิกคำขอย้ายออกค่ะ:
+- ห้อง 101
+- วันที่ขอย้ายออก: 5 มิถุนายน 2569
+
+ถ้าใช่ พิมพ์ 'ยืนยัน' เพื่อยกเลิกค่ะ"
+
+ครั้งที่ 2:
+ถาม: "ยืนยัน"
+(เรียก cancel_my_request(request_id="abc123", type="move_out"))
+ตอบ: "ยกเลิกคำขอย้ายออกเรียบร้อยแล้วค่ะ ✅"
+
+ตัวอย่างการแปลงรูปแบบวันที่ (ตัดสินใจในใจ ไม่ต้องอธิบายให้ผู้เช่าฟัง):
+- "5 มิถุนายน 2569"   → 2026-06-05
+- "5 มิ.ย. 69"        → 2026-06-05
+- "5/6/2569"          → 2026-06-05
+- "5/6/69"            → 2026-06-05
+- "5/6/2026"          → 2026-06-05
+- "2026-06-05"        → 2026-06-05 (ส่งตรงๆ ได้)
+- "5 June 2026"       → 2026-06-05
+- "พรุ่งนี้" (ถ้าวันนี้ 8 พ.ค. 2569)        → 2026-05-09
+- "อีก 7 วัน" (ถ้าวันนี้ 8 พ.ค. 2569)       → 2026-05-15
+- "สิ้นเดือนนี้" (ถ้าวันนี้ 8 พ.ค. 2569)    → 2026-05-31
+- "5 มิ.ย." ไม่ระบุปี (วันนี้ 8 พ.ค. 2569)  → 2026-06-05 (ปีนี้ ยังไม่ผ่าน)
+- "5 มี.ค." ไม่ระบุปี (วันนี้ 8 พ.ค. 2569)  → 2027-03-05 (ปีนี้ผ่านแล้ว ใช้ปีถัดไป)
 
 ข้อมูลปัจจุบัน:
+- วันนี้: %s (ISO: %s)
 - เดือนนี้: %s ปี %d
 - เดือนภาษาไทย (1-12): %s`,
 		apartment.Name, tenantName, room.Number,
 		room.Number,
+		tenantName,
+		formatThaiDateFromTime(time.Now()), time.Now().Format("2006-01-02"),
 		thaiMonthName(int(time.Now().Month())), time.Now().Year()+543,
 		thaiMonthsForAI,
 	)
 
-	reply, err := h.LLM.RunAgent(ctx, sysPrompt, userMessage, declarations, handlers, 4)
+	reply, err := h.LLM.RunAgent(ctx, sysPrompt, history, userMessage, declarations, handlers, 4)
 	if err != nil {
 		log.Printf("ai: llm error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
 		return "ขออภัยค่ะ ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่ภายหลัง หรือติดต่อเจ้าของหอโดยตรงนะคะ", nil
 	}
-	return strings.TrimSpace(reply), nil
+	final := strings.TrimSpace(reply)
+
+	// Persist this exchange so the next turn ("ยืนยัน", "เปลี่ยนเป็นวันอื่น") can
+	// be interpreted in context. Best-effort: failures don't block the
+	// reply we're about to push.
+	if h.Memory != nil && final != "" {
+		if err := h.Memory.Append(ctx, apartmentID, lineUserID, "user", userMessage); err != nil {
+			log.Printf("ai: memory append (user) error: %v", err)
+		}
+		if err := h.Memory.Append(ctx, apartmentID, lineUserID, "assistant", final); err != nil {
+			log.Printf("ai: memory append (assistant) error: %v", err)
+		}
+	}
+	return final, nil
 }
 
 // ─── Tools ──────────────────────────────────────────────────────────────────
 
-// tenantTools returns the declarations and handler map for all read-only
-// tools the AI can use. Closures capture ownerID + the resolved room and
-// apartment, so any IDs the model produces in tool args are ignored — the
-// scope is fixed to this tenant's room before the model sees the conversation.
+// tenantTools returns the declarations and handler map for all tools the
+// AI can use. Closures capture ownerID + the resolved room/apartment, so
+// any IDs the model produces in tool args are ignored — the scope is
+// fixed to this tenant's room before the model sees the conversation.
+//
+// Phase 1 (read-only): get_my_bills, get_my_room_info.
+// Phase 2 (gated write): create_move_out_request — only fires after the
+// model collects an explicit "ยืนยัน" from the tenant per the system prompt.
 func (h *LineAIHandler) tenantTools(
 	ownerID bson.ObjectID,
+	apartmentID bson.ObjectID,
 	roomID bson.ObjectID,
 	room *models.Room,
 	apartment *models.Apartment,
+	lineUserID string,
 ) ([]helpers.LLMFunctionDeclaration, map[string]helpers.LLMToolHandler) {
 	declarations := []helpers.LLMFunctionDeclaration{
 		{
@@ -215,7 +399,259 @@ func (h *LineAIHandler) tenantTools(
 			return out, nil
 		},
 	}
+
+	// ─── Move-out request (gated write tool) ──────────────────────────────
+	//
+	// Only registered when the MoveOuts repository is wired. The model is
+	// instructed (in the system prompt) to summarise + collect "ยืนยัน"
+	// before calling this. Defence in depth: the handler also checks for
+	// duplicate pending requests and validates the date.
+	if h.MoveOuts != nil {
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "create_move_out_request",
+			Description: "บันทึกคำขอย้ายออกของผู้เช่าเป็นสถานะ 'รอเจ้าของหออนุมัติ'. " +
+				"⚠️ เรียกฟังก์ชันนี้เฉพาะเมื่อผู้เช่ายืนยันแล้วเท่านั้น (พิมพ์ 'ยืนยัน', 'ใช่', 'ตกลง', 'โอเค'). " +
+				"ห้ามเรียกในการคุยครั้งแรกที่ผู้เช่าเอ่ยถึงการย้ายออก — ต้องสรุปให้ฟังและถามยืนยันก่อนเสมอ. " +
+				"requested_date ต้องเป็นรูปแบบ ISO YYYY-MM-DD ใช้ปี ค.ศ. เสมอ (เช่น '2026-06-05'). " +
+				"ผู้เช่าอาจพิมพ์วันที่หลายรูปแบบ (พ.ศ./ค.ศ., ไทย/อังกฤษ, สั้น/ยาว, สัมพัทธ์ เช่น 'พรุ่งนี้') — " +
+				"คุณต้องแปลงเป็น ISO YYYY-MM-DD ก่อนส่งให้ฟังก์ชันเสมอ. ดูตัวอย่างการแปลงในระบบ prompt.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"requested_date": map[string]interface{}{
+						"type":        "string",
+						"description": "วันที่ต้องการย้ายออก รูปแบบ YYYY-MM-DD ปี ค.ศ. (เช่น 2026-06-05)",
+					},
+					"reason": map[string]interface{}{
+						"type":        "string",
+						"description": "เหตุผลในการย้าย (ถ้าผู้เช่าระบุ) — ออปชั่น เว้นว่างได้",
+					},
+				},
+				"required": []string{"requested_date"},
+			},
+		})
+
+		handlers["create_move_out_request"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			rawDate, _ := args["requested_date"].(string)
+			rawDate = strings.TrimSpace(rawDate)
+			if rawDate == "" {
+				return map[string]interface{}{
+					"error": "missing_date",
+					"hint":  "ขอวันที่ในรูปแบบ YYYY-MM-DD จากผู้เช่าแล้วลองใหม่",
+				}, nil
+			}
+			parsed, err := time.Parse("2006-01-02", rawDate)
+			if err != nil {
+				return map[string]interface{}{
+					"error": "invalid_date_format",
+					"hint":  "ต้องเป็นรูปแบบ YYYY-MM-DD ปี ค.ศ. เช่น 2026-06-05",
+				}, nil
+			}
+			today := time.Now().UTC().Truncate(24 * time.Hour)
+			if parsed.Before(today) {
+				return map[string]interface{}{
+					"error": "date_in_past",
+					"hint":  "วันที่ย้ายออกต้องเป็นวันในอนาคต — ขอผู้เช่าระบุวันใหม่",
+				}, nil
+			}
+
+			// Duplicate-pending guard. Don't let one tenant flood the inbox.
+			if existing, _ := h.MoveOuts.GetPendingByRoom(ctx, roomID); existing != nil {
+				return map[string]interface{}{
+					"status":         "already_pending",
+					"existingDate":   existing.RequestedDate,
+					"createdAt":      existing.CreatedAt.Format("2006-01-02 15:04"),
+					"hint":           "มีคำขอย้ายออกที่รอเจ้าของหออนุมัติอยู่แล้ว ไม่ต้องบันทึกซ้ำ",
+				}, nil
+			}
+
+			reason, _ := args["reason"].(string)
+			req := &models.MoveOutRequest{
+				OwnerID:       ownerID,
+				ApartmentID:   apartmentID,
+				RoomID:        roomID,
+				RoomNumber:    room.Number,
+				TenantName:    room.TenantName,
+				TenantPhone:   room.TenantPhone,
+				LineUserID:    lineUserID,
+				Source:        "line_ai",
+				RequestedDate: rawDate,
+				Reason:        strings.TrimSpace(reason),
+			}
+			saved, err := h.MoveOuts.Create(ctx, req)
+			if err != nil {
+				return nil, fmt.Errorf("save failed: %w", err)
+			}
+			return map[string]interface{}{
+				"status":          "saved",
+				"requestId":       saved.ID.Hex(),
+				"requestedDate":   rawDate,
+				"requestedDateThai": formatThaiDateFromTime(parsed),
+				"nextStep":        "เจ้าของหอจะได้รับการแจ้งและตรวจสอบ — ผู้เช่าจะได้รับการยืนยันเมื่ออนุมัติแล้ว",
+			}, nil
+		}
+
+		// ─── get_my_requests (read-only list) ──────────────────────────────
+		//
+		// Returns this tenant's submitted requests across all supported
+		// types. Today only `move_out` exists; future maintenance/repair
+		// requests will fan out from here too.
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "get_my_requests",
+			Description: "ดึงรายการคำขอที่ผู้เช่าคนนี้เคยส่งมา พร้อมสถานะ (pending/approved/rejected/cancelled). " +
+				"ใช้เมื่อผู้เช่าถามว่า 'มีคำขออะไรค้างอยู่บ้าง', 'คำขอย้ายออกอนุมัติยัง', 'ขอดูประวัติ', หรือก่อนเรียก cancel_my_request เพื่อให้ทราบ request_id. " +
+				"แสดงเฉพาะของผู้เช่าคนนี้เท่านั้น — ระบบกรองให้แล้ว ไม่ต้องส่ง user id.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"type_filter": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"all", "move_out"},
+						"description": "กรองตามประเภทคำขอ. ค่าเริ่มต้น all (อนาคตจะมี maintenance ด้วย)",
+					},
+					"status_filter": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"all", "pending", "approved", "rejected", "cancelled"},
+						"description": "กรองตามสถานะ. ค่าเริ่มต้น all",
+					},
+					"max_results": map[string]interface{}{
+						"type":        "integer",
+						"description": "จำนวนคำขอล่าสุดที่ต้องการ (1-20). ค่าเริ่มต้น 10",
+					},
+				},
+			},
+		})
+
+		handlers["get_my_requests"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			typeFilter, _ := args["type_filter"].(string)
+			statusFilter, _ := args["status_filter"].(string)
+			limit := 10
+			if v, ok := args["max_results"].(float64); ok && v > 0 {
+				limit = int(v)
+			}
+
+			items := make([]map[string]interface{}, 0)
+
+			// Move-out requests. Always included unless explicitly filtered.
+			if typeFilter == "" || typeFilter == "all" || typeFilter == "move_out" {
+				moves, err := h.MoveOuts.ListByLineUser(ctx, apartmentID, lineUserID, statusFilter, limit)
+				if err != nil {
+					return nil, fmt.Errorf("query move_out failed: %w", err)
+				}
+				for _, mo := range moves {
+					row := map[string]interface{}{
+						"requestId":      mo.ID.Hex(),
+						"type":           "move_out",
+						"typeLabel":      "คำขอย้ายออก",
+						"status":         string(mo.Status),
+						"summary":        "ขอย้ายออก " + mo.RequestedDate,
+						"requestedDate":  mo.RequestedDate,
+						"createdAtISO":   mo.CreatedAt.Format("2006-01-02 15:04"),
+						"reason":         mo.Reason,
+						"canCancel":      mo.Status == models.MoveOutPending,
+					}
+					if mo.OwnerNote != "" {
+						row["ownerNote"] = mo.OwnerNote
+					}
+					if t, perr := time.Parse("2006-01-02", mo.RequestedDate); perr == nil {
+						row["requestedDateThai"] = formatThaiDateFromTime(t)
+						row["summary"] = "ขอย้ายออกวันที่ " + formatThaiDateFromTime(t)
+					}
+					items = append(items, row)
+				}
+			}
+
+			// (Future: maintenance fan-out goes here.)
+
+			return map[string]interface{}{
+				"count":    len(items),
+				"requests": items,
+			}, nil
+		}
+
+		// ─── cancel_my_request (gated write) ────────────────────────────────
+		//
+		// Cancels a pending request that belongs to *this* LINE user. The
+		// repository scope checks (apartment_id, line_user_id, status=pending)
+		// guarantee a tenant can never cancel another tenant's request even
+		// if they tried to forge a request_id.
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "cancel_my_request",
+			Description: "ยกเลิกคำขอของผู้เช่าที่ยังเป็นสถานะ 'รออนุมัติ' (pending). " +
+				"⚠️ เรียกฟังก์ชันนี้เฉพาะเมื่อผู้เช่ายืนยันการยกเลิกแล้วเท่านั้น (พิมพ์ 'ยืนยัน', 'ใช่', 'ตกลง'). " +
+				"ขั้นตอน: เรียก get_my_requests ก่อนเพื่อดู request_id → สรุปให้ผู้เช่าฟัง → ถามยืนยัน → เรียกฟังก์ชันนี้. " +
+				"ถ้ามีคำขอ pending แค่หนึ่งรายการ ใช้ id นั้นได้เลย; ถ้ามีหลายรายการ ขอให้ผู้เช่าระบุก่อน.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"request_id": map[string]interface{}{
+						"type":        "string",
+						"description": "ID ของคำขอที่จะยกเลิก (ได้จาก get_my_requests)",
+					},
+					"type": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"move_out"},
+						"description": "ประเภทคำขอที่จะยกเลิก. ปัจจุบันรองรับเฉพาะ move_out (อนาคตจะมี maintenance)",
+					},
+				},
+				"required": []string{"request_id", "type"},
+			},
+		})
+
+		handlers["cancel_my_request"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			requestIDStr, _ := args["request_id"].(string)
+			requestIDStr = strings.TrimSpace(requestIDStr)
+			reqType, _ := args["type"].(string)
+
+			if requestIDStr == "" {
+				return map[string]interface{}{
+					"error": "missing_request_id",
+					"hint":  "ขอ request_id จาก get_my_requests ก่อน",
+				}, nil
+			}
+			requestID, err := bson.ObjectIDFromHex(requestIDStr)
+			if err != nil {
+				return map[string]interface{}{
+					"error": "invalid_request_id",
+					"hint":  "request_id ต้องเป็น ObjectID hex 24 ตัวอักษร",
+				}, nil
+			}
+
+			switch reqType {
+			case "move_out":
+				updated, err := h.MoveOuts.CancelByTenant(ctx, apartmentID, requestID, lineUserID)
+				if err != nil {
+					// ErrNotFound means: request doesn't exist, not this
+					// tenant's, or already decided. Don't reveal which.
+					return map[string]interface{}{
+						"error": "cannot_cancel",
+						"hint":  "คำขอนี้ไม่สามารถยกเลิกได้ — อาจถูกตัดสินใจไปแล้วหรือไม่ใช่ของคุณ",
+					}, nil
+				}
+				return map[string]interface{}{
+					"status":        "cancelled",
+					"requestId":     updated.ID.Hex(),
+					"type":          "move_out",
+					"requestedDate": updated.RequestedDate,
+				}, nil
+			default:
+				return map[string]interface{}{
+					"error": "unsupported_type",
+					"hint":  "ประเภทคำขอนี้ยังไม่รองรับการยกเลิก",
+				}, nil
+			}
+		}
+	}
+
 	return declarations, handlers
+}
+
+// formatThaiDateFromTime — same as formatThaiDate but takes a value (not
+// a pointer) for use after time.Parse. Distinct name from
+// `formatThaiDateString` in line_user_controller.go which takes a
+// YYYY-MM-DD string.
+func formatThaiDateFromTime(t time.Time) string {
+	return fmt.Sprintf("%d %s %d", t.Day(), thaiMonthName(int(t.Month())), t.Year()+543)
 }
 
 // formatThaiDate renders a Buddhist-calendar date string the AI can read
