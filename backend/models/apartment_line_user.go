@@ -27,6 +27,13 @@ type ApartmentLineUser struct {
 	UnfollowedAt      *time.Time `bson:"unfollowed_at,omitempty" json:"unfollowedAt,omitempty"`
 	LastInteractionAt time.Time  `bson:"last_interaction_at"  json:"lastInteractionAt"`
 
+	// AIPausedUntil — if set and in the future, the LINE webhook skips the
+	// AI handler for this user (so the owner can take over the conversation
+	// via the LINE OA Manager app without competing replies). Cleared by
+	// auto-expiry, by the owner clicking "ให้ AI ตอบต่อ", or by passing a
+	// past time.
+	AIPausedUntil *time.Time `bson:"ai_paused_until,omitempty" json:"aiPausedUntil,omitempty"`
+
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
 }

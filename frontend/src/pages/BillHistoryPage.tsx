@@ -21,6 +21,7 @@ import {
   Empty,
   Grid,
   Modal,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -100,6 +101,14 @@ export function BillHistoryPage() {
 
   const [bills, setBills] = useState<Bill[]>([])
   const [billsLoading, setBillsLoading] = useState(false)
+  // Status filter on the monthly bills tab. Defaults to "pending" because
+  // unpaid bills are the action items owners care about most. Switching
+  // tabs preserves it; "all" shows everything regardless.
+  type BillStatusFilter = BillStatus | 'all'
+  const [statusFilter, setStatusFilter] = useState<BillStatusFilter>('pending')
+  // Bulk LINE send target. When set, opens BillPrintView with autoSendAll
+  // enabled, which fires the existing confirmation + capture + push loop.
+  const [bulkSendBills, setBulkSendBills] = useState<GeneratedBill[] | null>(null)
   const [reservations, setReservations] = useState<Reservation[]>([])
   const [reservationsLoading, setReservationsLoading] = useState(false)
   const [moveInBills, setMoveInBills] = useState<MoveInBill[]>([])
@@ -182,6 +191,10 @@ export function BillHistoryPage() {
 
   function billToGeneratedBill(bill: Bill): GeneratedBill {
     return {
+      // id is REQUIRED for the bulk LINE send. BillPrintView's
+      // sendableBills filter rejects entries without an id, which silently
+      // turns the bulk-send into a no-op (no confirm modal, nothing).
+      id: bill.id,
       title: bill.templateSnapshot.title,
       businessName: bill.templateSnapshot.businessName,
       address: bill.templateSnapshot.address,
@@ -274,7 +287,27 @@ export function BillHistoryPage() {
 
   function renderBillCards(list: Bill[]) {
     if (list.length === 0) {
-      return <Empty description="ยังไม่มีบิล" className="!my-8" />
+      return (
+        <Empty
+          description={
+            <div className="space-y-1">
+              <div className="font-medium text-slate-700">ยังไม่มีบิลรายเดือน</div>
+              <div className="text-xs text-slate-500">
+                บิลรายเดือนสร้างจากหน้าห้องพัก โดยกดปุ่ม "ออกบิลรายเดือน"
+              </div>
+            </div>
+          }
+          className="!my-8"
+        >
+          <Button
+            type="primary"
+            icon={<PrinterOutlined />}
+            onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
+          >
+            ไปหน้าห้องพักเพื่อสร้างบิล
+          </Button>
+        </Empty>
+      )
     }
     return (
       <div className="space-y-3">
@@ -373,7 +406,27 @@ export function BillHistoryPage() {
 
   function renderReservationCards(list: Reservation[]) {
     if (list.length === 0) {
-      return <Empty description="ยังไม่มีใบจอง" className="!my-8" />
+      return (
+        <Empty
+          description={
+            <div className="space-y-1">
+              <div className="font-medium text-slate-700">ยังไม่มีใบจองห้อง</div>
+              <div className="text-xs text-slate-500">
+                ใบจองสร้างจากหน้าห้องพัก โดยกดปุ่ม "จองห้อง" ที่ห้องว่าง
+              </div>
+            </div>
+          }
+          className="!my-8"
+        >
+          <Button
+            type="primary"
+            icon={<FormOutlined />}
+            onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
+          >
+            ไปหน้าห้องพักเพื่อจองห้อง
+          </Button>
+        </Empty>
+      )
     }
     return (
       <div className="space-y-3">
@@ -447,7 +500,27 @@ export function BillHistoryPage() {
 
   function renderMoveInCards(list: MoveInBill[]) {
     if (list.length === 0) {
-      return <Empty description="ยังไม่มีบิลแรกเข้า" className="!my-8" />
+      return (
+        <Empty
+          description={
+            <div className="space-y-1">
+              <div className="font-medium text-slate-700">ยังไม่มีบิลแรกเข้า</div>
+              <div className="text-xs text-slate-500">
+                บิลแรกเข้าสร้างจากหน้าห้องพัก เมื่อมีผู้เช่าย้ายเข้า
+              </div>
+            </div>
+          }
+          className="!my-8"
+        >
+          <Button
+            type="primary"
+            icon={<LoginOutlined />}
+            onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
+          >
+            ไปหน้าห้องพัก
+          </Button>
+        </Empty>
+      )
     }
     return (
       <div className="space-y-3">
@@ -763,19 +836,6 @@ export function BillHistoryPage() {
             <FileTextOutlined className="text-2xl text-[#1e5a8a]" />
             <Title level={3} className="!mb-0">ประวัติเอกสาร</Title>
           </Space>
-          {tab === 'monthly' && (
-            <Space>
-              <Select value={year} onChange={setYear} options={yearOptions} style={{ width: 140 }} />
-              <Select
-                value={monthFilter}
-                onChange={(v) => setMonthFilter(v ?? undefined)}
-                options={monthOptions}
-                style={{ width: 140 }}
-                placeholder="ทุกเดือน"
-                allowClear
-              />
-            </Space>
-          )}
         </div>
 
         <Card className="!rounded-xl !border-slate-200">
@@ -788,6 +848,9 @@ export function BillHistoryPage() {
                 label: <span><FormOutlined /> สัญญาจอง ({reservations.length})</span>,
                 children: reservationsLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : reservations.length === 0 ? (
+                  // Same friendly empty state on both desktop and mobile.
+                  renderReservationCards(reservations)
                 ) : isMobile ? (
                   renderReservationCards(reservations)
                 ) : (
@@ -797,7 +860,6 @@ export function BillHistoryPage() {
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
                     scroll={{ x: 1100 }}
-                    locale={{ emptyText: 'ยังไม่มีใบจอง' }}
                   />
                 ),
               },
@@ -806,6 +868,8 @@ export function BillHistoryPage() {
                 label: <span><LoginOutlined /> บิลแรกเข้า ({moveInBills.length})</span>,
                 children: moveInLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : moveInBills.length === 0 ? (
+                  renderMoveInCards(moveInBills)
                 ) : isMobile ? (
                   renderMoveInCards(moveInBills)
                 ) : (
@@ -815,7 +879,6 @@ export function BillHistoryPage() {
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
                     scroll={{ x: 1100 }}
-                    locale={{ emptyText: 'ยังไม่มีบิลแรกเข้า' }}
                     rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
                   />
                 ),
@@ -823,21 +886,123 @@ export function BillHistoryPage() {
               {
                 key: 'monthly',
                 label: <span><PrinterOutlined /> บิลรายเดือน ({bills.length})</span>,
-                children: billsLoading ? (
-                  <div className="flex justify-center py-12"><Spin size="large" /></div>
-                ) : isMobile ? (
-                  renderBillCards(bills)
-                ) : (
-                  <Table
-                    dataSource={bills}
-                    columns={billColumns}
-                    rowKey="id"
-                    pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
-                    scroll={{ x: 1100 }}
-                    locale={{ emptyText: 'ยังไม่มีบิล' }}
-                    rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
-                  />
-                ),
+                children: (() => {
+                  // Counts derived from the year/month-filtered list (so
+                  // "X pending" only counts bills the owner is currently
+                  // looking at the period of). The bulk-send button uses
+                  // these — only fires for currently-visible pending bills.
+                  const pendingCount = bills.filter((b) => b.status === 'pending').length
+                  const paidCount = bills.filter((b) => b.status === 'paid').length
+                  const voidCount = bills.filter((b) => b.status === 'void').length
+                  const filteredBills =
+                    statusFilter === 'all'
+                      ? bills
+                      : bills.filter((b) => b.status === statusFilter)
+                  return (
+                    // Filters live INSIDE the monthly tab so it's obvious
+                    // they only affect monthly bills (reservations + move-in
+                    // bills aren't period-scoped).
+                    <div className="space-y-3">
+                      {/* Period filter (year/month) */}
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                        <Text type="secondary" className="!text-xs">งวด:</Text>
+                        <Select
+                          value={year}
+                          onChange={setYear}
+                          options={yearOptions}
+                          style={{ width: 140 }}
+                          size="small"
+                        />
+                        <Select
+                          value={monthFilter}
+                          onChange={(v) => setMonthFilter(v ?? undefined)}
+                          options={monthOptions}
+                          style={{ width: 140 }}
+                          placeholder="ทุกเดือน"
+                          allowClear
+                          size="small"
+                        />
+                      </div>
+
+                      {/* Status filter + bulk LINE send. Single row to keep
+                          the action close to the count it acts on. */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Segmented<BillStatusFilter>
+                          value={statusFilter}
+                          onChange={(v) => setStatusFilter(v)}
+                          size={isMobile ? 'small' : 'middle'}
+                          options={[
+                            {
+                              label: `ค้างชำระ${pendingCount > 0 ? ` (${pendingCount})` : ''}`,
+                              value: 'pending',
+                            },
+                            {
+                              label: `ชำระแล้ว${paidCount > 0 ? ` (${paidCount})` : ''}`,
+                              value: 'paid',
+                            },
+                            {
+                              label: `ยกเลิก${voidCount > 0 ? ` (${voidCount})` : ''}`,
+                              value: 'void',
+                            },
+                            { label: 'ทั้งหมด', value: 'all' },
+                          ]}
+                        />
+                        {pendingCount > 0 && (
+                          <Button
+                            type="primary"
+                            icon={<SendOutlined />}
+                            onClick={() => {
+                              const list = bills
+                                .filter((b) => b.status === 'pending')
+                                .map(billToGeneratedBill)
+                              setBulkSendBills(list)
+                            }}
+                            className="!bg-[#06c755] !border-[#06c755] hover:!bg-[#05b84d]"
+                          >
+                            ส่ง LINE ค้างชำระ ({pendingCount})
+                          </Button>
+                        )}
+                      </div>
+
+                    {billsLoading ? (
+                      <div className="flex justify-center py-12"><Spin size="large" /></div>
+                    ) : filteredBills.length === 0 ? (
+                      // Empty state respects the active filter — different
+                      // copy for "no pending" vs "no bills at all" so owners
+                      // know whether to clear the filter or create a bill.
+                      bills.length === 0 ? (
+                        renderBillCards(filteredBills)
+                      ) : (
+                        <Empty
+                          description={
+                            <span className="text-slate-600">
+                              {statusFilter === 'pending'
+                                ? '🎉 ไม่มีบิลค้างชำระในช่วงเวลานี้'
+                                : statusFilter === 'paid'
+                                  ? 'ไม่มีบิลที่ชำระแล้วในช่วงเวลานี้'
+                                  : statusFilter === 'void'
+                                    ? 'ไม่มีบิลที่ยกเลิกในช่วงเวลานี้'
+                                    : 'ไม่มีบิลในช่วงเวลานี้'}
+                            </span>
+                          }
+                          className="!my-8"
+                        />
+                      )
+                    ) : isMobile ? (
+                      renderBillCards(filteredBills)
+                    ) : (
+                      <Table
+                        dataSource={filteredBills}
+                        columns={billColumns}
+                        rowKey="id"
+                        pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
+                        scroll={{ x: 1100 }}
+                        rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
+                      />
+                    )}
+                    </div>
+                  )
+                })(),
               },
             ]}
           />
@@ -857,6 +1022,35 @@ export function BillHistoryPage() {
       >
         {previewBill && <BillPrintView bills={[previewBill]} onBack={() => setPreviewBill(null)} />}
       </Modal>
+
+      {/* Bulk send — render BillPrintView completely off-screen. The
+          owner never sees the preview chrome; only the confirm modal
+          and progress modal (both portaled to body via AntApp) are
+          visible. autoSendAll triggers the capture + push loop on mount.
+          The fixed 210mm width matches the design width of .pdf-page so
+          inner layout (table columns, padding) renders correctly when
+          html2canvas clones it. */}
+      {bulkSendBills && (
+        <div
+          aria-hidden
+          style={{
+            position: 'fixed',
+            left: '-99999px',
+            top: 0,
+            width: '210mm',
+            pointerEvents: 'none',
+          }}
+        >
+          <BillPrintView
+            bills={bulkSendBills}
+            autoSendAll
+            onBack={() => {
+              setBulkSendBills(null)
+              void fetchBills()
+            }}
+          />
+        </div>
+      )}
 
       <Modal
         open={previewReservation !== null}

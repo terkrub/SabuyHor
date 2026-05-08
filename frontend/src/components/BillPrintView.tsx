@@ -1,5 +1,5 @@
 import { App as AntApp, Modal, Progress } from 'antd'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { captureBill } from '../lib/billCapture'
 import { exportBillsToPdf } from '../lib/pdfExport'
 import { type GeneratedBill } from '../lib/billTemplate'
@@ -20,14 +20,21 @@ const thb = new Intl.NumberFormat('th-TH', {
 type Props = {
   bills: GeneratedBill[]
   onBack?: () => void
+  /** When true, automatically trigger handleSendAllToLine() on mount.
+   *  Used by BillHistoryPage's "ส่ง LINE ค้างชำระทั้งหมด" one-click flow.
+   *  Only fires once per mount; the existing confirm modal still appears
+   *  so the owner has a final chance to cancel. */
+  autoSendAll?: boolean
 }
 
-export function BillPrintView({ bills, onBack }: Props) {
+export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
   const { message, modal } = AntApp.useApp()
   const pagesRef = useRef<HTMLDivElement>(null)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [sendingLine, setSendingLine] = useState(false)
   const [sendProgress, setSendProgress] = useState({ current: 0, total: 0 })
+  // Guard so the autoSendAll effect doesn't refire after sending finishes.
+  const autoSentRef = useRef(false)
 
   // Bills with persisted IDs are the only ones the LINE batch-send can
   // target. Pure preview bills (no `id`) hide the button entirely.
@@ -136,6 +143,19 @@ export function BillPrintView({ bills, onBack }: Props) {
       })
     }
   }
+
+  // Auto-trigger bulk send when caller passes autoSendAll. useEffect runs
+  // after DOM commit so pagesRef is populated by the time we fire. The
+  // autoSentRef guard prevents a re-fire if React 18 StrictMode (or any
+  // future re-mount) runs the effect twice — without the guard, StrictMode
+  // would cancel the in-flight modal.confirm and silently drop the request.
+  useEffect(() => {
+    if (!autoSendAll || autoSentRef.current) return
+    if (sendableBills.length === 0) return
+    autoSentRef.current = true
+    void handleSendAllToLine()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSendAll, sendableBills.length])
 
   return (
     <div className="bill-print-container">

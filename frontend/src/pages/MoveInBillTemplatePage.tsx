@@ -16,6 +16,7 @@ import {
   Card,
   Checkbox,
   Col,
+  Collapse,
   Divider,
   Input,
   InputNumber,
@@ -527,7 +528,26 @@ export function MoveInBillTemplatePage() {
         </div>
       </div>
 
-      <div className="lg:hidden">{editorPanel}</div>
+      <div className="lg:hidden space-y-4">
+        {editorPanel}
+        {/* Inline preview on mobile (desktop has the side-by-side view).
+            Collapsed by default; one tap to peek without losing edit context. */}
+        <Collapse
+          size="small"
+          items={[
+            {
+              key: 'inline-preview',
+              label: (
+                <span>
+                  <EyeOutlined className="mr-2" />
+                  ดูตัวอย่างบิลทันที (แตะเพื่อเปิด)
+                </span>
+              ),
+              children: previewPanel,
+            },
+          ]}
+        />
+      </div>
     </div>
   )
 }

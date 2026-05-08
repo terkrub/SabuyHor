@@ -1,5 +1,7 @@
 import {
   ArrowLeftOutlined,
+  BellFilled,
+  BellOutlined,
   DeleteOutlined,
   DownOutlined,
   EditOutlined,
@@ -8,7 +10,6 @@ import {
   HistoryOutlined,
   HomeOutlined,
   LoginOutlined,
-  LogoutOutlined,
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
@@ -51,6 +52,7 @@ import { apartments, type Apartment } from '../lib/apartments'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
+import { lineSettingsApi, type LineSettings } from '../lib/lineSettings'
 
 const { Title, Paragraph } = Typography
 
@@ -92,6 +94,9 @@ export function RoomsPage() {
   // Pending move-out requests count, surfaced as a badge on the menu so
   // owners notice tenant-submitted requests without polling the page.
   const [moveOutPendingCount, setMoveOutPendingCount] = useState(0)
+  // LINE bot health for the header status pill. null = not yet loaded /
+  // not visible. Fetched lazily; failures keep it null (silent).
+  const [lineStatus, setLineStatus] = useState<LineSettings | null>(null)
 
   const refreshReservations = useCallback(async () => {
     if (!apartmentId) return
@@ -115,6 +120,16 @@ export function RoomsPage() {
     }
   }, [apartmentId])
 
+  const refreshLineStatus = useCallback(async () => {
+    if (!apartmentId) return
+    try {
+      const s = await lineSettingsApi.fetch(apartmentId)
+      setLineStatus(s)
+    } catch {
+      // non-fatal — apartment may not have settings yet
+    }
+  }, [apartmentId])
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -125,6 +140,7 @@ export function RoomsPage() {
         setItems(list)
         void refreshReservations()
         void refreshMoveOutPending()
+        void refreshLineStatus()
       })
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
@@ -139,7 +155,7 @@ export function RoomsPage() {
     return () => {
       alive = false
     }
-  }, [apartmentId, message, navigate, refreshReservations, refreshMoveOutPending])
+  }, [apartmentId, message, navigate, refreshReservations, refreshMoveOutPending, refreshLineStatus])
 
   // Derive a room's lifecycle state. An occupied room can also have an
   // advance reservation queued for when the current tenant moves out.
@@ -491,92 +507,185 @@ export function RoomsPage() {
               <HomeOutlined className="mr-2 text-[#1e5a8a]" />
               ห้องพัก · {apartment?.name ?? '...'}
             </Title>
-            <Paragraph className="!mb-0 text-slate-600">
-              จัดการรายชื่อห้องและผู้เช่าภายในหอพักของคุณ
-            </Paragraph>
+            <div className="flex flex-wrap items-center gap-2">
+              <Paragraph className="!mb-0 text-slate-600">
+                จัดการรายชื่อห้องและผู้เช่าภายในหอพักของคุณ
+              </Paragraph>
+              {/* LINE bot health pill — click to navigate to settings.
+                  Three states: green (live), amber (configured but
+                  disabled), gray (not configured yet). Hidden until the
+                  status fetch completes so the layout doesn't flicker. */}
+              {lineStatus && (
+                <Tag
+                  color={
+                    !lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
+                      ? 'default'
+                      : lineStatus.enabled
+                        ? 'green'
+                        : 'gold'
+                  }
+                  className="!cursor-pointer !m-0"
+                  onClick={() => navigate(`/apartments/${apartmentId}/line-settings`)}
+                  title="คลิกเพื่อไปตั้งค่า LINE"
+                >
+                  <span className="mr-1">●</span>
+                  LINE:{' '}
+                  {!lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
+                    ? 'ยังไม่ได้ตั้งค่า'
+                    : lineStatus.enabled
+                      ? 'พร้อมใช้งาน'
+                      : 'ตั้งค่าแล้ว (ปิดอยู่)'}
+                </Tag>
+              )}
+            </div>
           </div>
         </div>
         <Space wrap>
-          <Dropdown
-            menu={{
-              items: [
-                {
-                  key: 'reservation',
-                  icon: <FormOutlined />,
-                  label: 'เทมเพลตใบจอง',
-                  onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
-                },
-                {
-                  key: 'move-in',
-                  icon: <LoginOutlined />,
-                  label: 'เทมเพลตบิลแรกเข้า',
-                  onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
-                },
-                {
-                  key: 'monthly',
-                  icon: <PrinterOutlined />,
-                  label: 'เทมเพลตบิลรายเดือน',
-                  onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
-                },
-                { type: 'divider' },
-                {
-                  key: 'move-out-requests',
-                  icon: <LogoutOutlined />,
-                  label: (
-                    <span>
-                      คำขอย้ายออก
-                      {moveOutPendingCount > 0 && (
-                        <Badge
-                          count={moveOutPendingCount}
-                          size="small"
-                          className="ml-2"
-                          style={{ backgroundColor: '#f97316' }}
-                        />
-                      )}
-                    </span>
-                  ),
-                  onClick: () => navigate(`/apartments/${apartmentId}/move-out-requests`),
-                },
-                { type: 'divider' },
-                {
-                  key: 'line-settings',
-                  label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
-                  onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
-                },
-                {
-                  key: 'line-users',
-                  label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
-                  onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
-                },
-              ],
-            }}
+          {/* Tenant requests inbox — prominent bell with red badge when
+              there are items to review. Always visible, both desktop and
+              mobile, because action items are the highest-priority button. */}
+          <Badge
+            count={moveOutPendingCount}
+            offset={[-4, 4]}
+            size={isMobile ? 'small' : 'default'}
           >
-            <Button icon={<FileTextOutlined />} size={isMobile ? 'middle' : 'large'}>
-              เทมเพลต / LINE <DownOutlined />
+            <Button
+              icon={moveOutPendingCount > 0 ? <BellFilled /> : <BellOutlined />}
+              size={isMobile ? 'middle' : 'large'}
+              onClick={() => navigate(`/apartments/${apartmentId}/move-out-requests`)}
+              type={moveOutPendingCount > 0 ? 'primary' : 'default'}
+              className={
+                moveOutPendingCount > 0
+                  ? '!bg-amber-500 !border-amber-500 hover:!bg-amber-400 hover:!border-amber-400'
+                  : ''
+              }
+            >
+              คำขอผู้เช่า
             </Button>
-          </Dropdown>
+          </Badge>
+
+          {/* Primary CTA: add room. Always visible. */}
           <Button
-            icon={<HistoryOutlined />}
-            size={isMobile ? 'middle' : 'large'}
-            onClick={() => navigate(`/apartments/${apartmentId}/bills`)}
-          >
-            ประวัติเอกสาร
-          </Button>
-          <Button
+            type="primary"
             icon={<PlusOutlined />}
             onClick={() => setCreating(true)}
             size={isMobile ? 'middle' : 'large'}
           >
-            เพิ่มห้องเดี่ยว
+            เพิ่มห้อง
           </Button>
-          <Button
-            type="primary"
-            icon={<ThunderboltOutlined />}
-            onClick={() => setBulkOpen(true)}
-            size={isMobile ? 'middle' : 'large'}
-          >
-            สร้างหลายห้อง
-          </Button>
+
+          {/* Mobile: collapse everything else into a single overflow menu
+              so the header doesn't wrap to 3 rows. Desktop keeps them
+              visible since horizontal space allows it. */}
+          {isMobile ? (
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'history',
+                    icon: <HistoryOutlined />,
+                    label: 'ประวัติเอกสาร',
+                    onClick: () => navigate(`/apartments/${apartmentId}/bills`),
+                  },
+                  {
+                    key: 'bulk',
+                    icon: <ThunderboltOutlined />,
+                    label: 'สร้างหลายห้อง',
+                    onClick: () => setBulkOpen(true),
+                  },
+                  { type: 'divider' },
+                  {
+                    key: 'reservation',
+                    icon: <FormOutlined />,
+                    label: 'เทมเพลตใบจอง',
+                    onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
+                  },
+                  {
+                    key: 'move-in',
+                    icon: <LoginOutlined />,
+                    label: 'เทมเพลตบิลแรกเข้า',
+                    onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
+                  },
+                  {
+                    key: 'monthly',
+                    icon: <PrinterOutlined />,
+                    label: 'เทมเพลตบิลรายเดือน',
+                    onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
+                  },
+                  { type: 'divider' },
+                  {
+                    key: 'line-settings',
+                    label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
+                    onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
+                  },
+                  {
+                    key: 'line-users',
+                    label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
+                    onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
+                  },
+                ],
+              }}
+              trigger={['click']}
+            >
+              <Button icon={<MoreOutlined />} size="middle" />
+            </Dropdown>
+          ) : (
+            <>
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'reservation',
+                      icon: <FormOutlined />,
+                      label: 'เทมเพลตใบจอง',
+                      onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
+                    },
+                    {
+                      key: 'move-in',
+                      icon: <LoginOutlined />,
+                      label: 'เทมเพลตบิลแรกเข้า',
+                      onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
+                    },
+                    {
+                      key: 'monthly',
+                      icon: <PrinterOutlined />,
+                      label: 'เทมเพลตบิลรายเดือน',
+                      onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'line-settings',
+                      label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
+                      onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
+                    },
+                    {
+                      key: 'line-users',
+                      label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
+                      onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
+                    },
+                  ],
+                }}
+              >
+                <Button icon={<FileTextOutlined />} size="large">
+                  เทมเพลต / LINE <DownOutlined />
+                </Button>
+              </Dropdown>
+              <Button
+                icon={<HistoryOutlined />}
+                size="large"
+                onClick={() => navigate(`/apartments/${apartmentId}/bills`)}
+              >
+                ประวัติเอกสาร
+              </Button>
+              <Button
+                icon={<ThunderboltOutlined />}
+                onClick={() => setBulkOpen(true)}
+                size="large"
+              >
+                สร้างหลายห้อง
+              </Button>
+            </>
+          )}
         </Space>
       </div>
 

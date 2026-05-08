@@ -20,6 +20,9 @@ export type LineSettings = {
   enabled: boolean
   /** Opt-in for the Gemini-powered LINE AI assistant. Off by default. */
   aiEnabled: boolean
+  /** LINE userId of the apartment owner. When set, the system pushes a
+   *  notification here for tenant-initiated events that need attention. */
+  ownerLineUserId?: string
   webhookSetUpAt?: string
   updatedAt?: string
   /** Owner-customisable bill messages. Empty string means "use default". */
@@ -39,6 +42,8 @@ export type UpsertLineSettingsInput = {
   basicId?: string
   enabled?: boolean
   aiEnabled?: boolean
+  /** Empty string clears the owner; nil/omitted means no change. */
+  ownerLineUserId?: string
   messageMonthlyBill?: string
   messageMoveInBill?: string
 }
@@ -90,6 +95,9 @@ export type LineUser = {
   followedAt: string
   unfollowedAt?: string
   lastInteractionAt: string
+  /** ISO timestamp; AI is paused for this user until this time. Past or
+   *  missing means AI is active. */
+  aiPausedUntil?: string
   createdAt: string
   updatedAt: string
 }
@@ -106,6 +114,22 @@ export const lineUsersApi = {
       `/apartments/${apartmentId}/line-users/${lineUserRecordId}/link`,
       { method: 'DELETE' },
     )
+  },
+  /** Pause AI replies for this user. Defaults to 4 hours; max 168 (7 days). */
+  async pauseAI(apartmentId: string, lineUserRecordId: string, hours = 4): Promise<LineUser> {
+    const res = await api<{ user: LineUser }>(
+      `/apartments/${apartmentId}/line-users/${lineUserRecordId}/pause-ai`,
+      { method: 'POST', body: JSON.stringify({ hours }) },
+    )
+    return res.user
+  },
+  /** Resume AI replies (clears the pause flag). */
+  async resumeAI(apartmentId: string, lineUserRecordId: string): Promise<LineUser> {
+    const res = await api<{ user: LineUser }>(
+      `/apartments/${apartmentId}/line-users/${lineUserRecordId}/pause-ai`,
+      { method: 'DELETE' },
+    )
+    return res.user
   },
 }
 

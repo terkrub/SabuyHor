@@ -139,18 +139,19 @@ func main() {
 	var lineAIHandler *controllers.LineAIHandler
 	if cfg.LLMAPIKey != "" {
 		lineAIHandler = &controllers.LineAIHandler{
-			LLM:        helpers.NewLLMClient(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel),
-			Users:      lineUserRepo,
-			Rooms:      roomRepo,
-			Bills:      billRepo,
-			Apartments: apartmentRepo,
-			Memory:     lineChatMessageRepo,
-			MoveOuts:   moveOutRequestRepo,
+			LLM:          helpers.NewLLMClient(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel),
+			Users:        lineUserRepo,
+			Rooms:        roomRepo,
+			Bills:        billRepo,
+			Apartments:   apartmentRepo,
+			Memory:       lineChatMessageRepo,
+			MoveOuts:     moveOutRequestRepo,
+			LineSettings: lineSettingsRepo,
 		}
 		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
 
-	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo)
+	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo, lineSettingsRepo)
 
 	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler)
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)

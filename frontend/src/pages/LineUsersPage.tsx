@@ -1,8 +1,12 @@
 import {
   ArrowLeftOutlined,
+  CrownOutlined,
+  CrownTwoTone,
   DisconnectOutlined,
   HomeOutlined,
   NotificationOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import {
@@ -13,6 +17,7 @@ import {
   Button,
   Card,
   Divider,
+  Dropdown,
   Empty,
   Grid,
   Input,
@@ -28,7 +33,7 @@ import dayjs from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apartments, type Apartment } from '../lib/apartments'
-import { lineSendApi, lineUsersApi, type LineUser } from '../lib/lineSettings'
+import { lineSendApi, lineSettingsApi, lineUsersApi, type LineUser } from '../lib/lineSettings'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 
 const { Title, Text } = Typography
@@ -48,6 +53,9 @@ export function LineUsersPage() {
   const [broadcastOpen, setBroadcastOpen] = useState(false)
   const [broadcastText, setBroadcastText] = useState('')
   const [broadcasting, setBroadcasting] = useState(false)
+  // Owner LINE userId — used to render a 👑 crown next to the marked user
+  // and to show "currently set as owner" state in the action button.
+  const [ownerLineUserId, setOwnerLineUserId] = useState<string>('')
 
   useEffect(() => {
     if (!apartmentId) return
@@ -57,14 +65,18 @@ export function LineUsersPage() {
       apartments.get(apartmentId),
       lineUsersApi.list(apartmentId),
       roomsApi.list(apartmentId),
+      // Settings fetch is allowed to fail silently — used only for the
+      // owner-marker UI; main page still works without it.
+      lineSettingsApi.fetch(apartmentId).catch(() => null),
     ])
-      .then(([ap, list, rms]) => {
+      .then(([ap, list, rms, settings]) => {
         if (!alive) return
         setApartment(ap)
         setUsers(list)
         const map: Record<string, Room> = {}
         for (const r of rms) map[r.id] = r
         setRoomsByID(map)
+        if (settings?.ownerLineUserId) setOwnerLineUserId(settings.ownerLineUserId)
       })
       .catch((err: any) => {
         if (!alive) return
@@ -114,6 +126,71 @@ export function LineUsersPage() {
       void message.success('ยกเลิกการเชื่อม LINE แล้ว')
     } catch (err: any) {
       void message.error(err?.message ?? 'ยกเลิกไม่สำเร็จ')
+    }
+  }
+
+  // AI pause / resume — owner takeover for OA Manager replies.
+  function isAIPaused(u: LineUser): boolean {
+    if (!u.aiPausedUntil) return false
+    return dayjs(u.aiPausedUntil).isAfter(dayjs())
+  }
+
+  async function handlePauseAI(u: LineUser, hours: number) {
+    try {
+      const updated = await lineUsersApi.pauseAI(apartmentId, u.id, hours)
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)))
+      void message.success(`หยุด AI สำหรับ ${u.displayName} แล้ว ${hours} ชั่วโมง`)
+    } catch (err: any) {
+      void message.error(err?.message ?? 'หยุด AI ไม่สำเร็จ')
+    }
+  }
+
+  async function handleSetOwner(u: LineUser) {
+    const isCurrentOwner = ownerLineUserId === u.lineUserId
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: isCurrentOwner
+          ? `ยกเลิกการเป็นเจ้าของหอ?`
+          : `ตั้ง ${u.displayName || 'ผู้ใช้นี้'} เป็นเจ้าของหอ?`,
+        content: isCurrentOwner ? (
+          <div>
+            <div>เจ้าของหอจะไม่ได้รับการแจ้งเตือนผ่าน LINE อีกต่อไป (เช่น เมื่อมีคำขอย้ายออกใหม่)</div>
+          </div>
+        ) : (
+          <div>
+            <div>เจ้าของหอจะได้รับการแจ้งเตือนผ่าน LINE เมื่อมีคำขอจากผู้เช่า เช่น คำขอย้ายออก</div>
+            <div className="mt-2 text-xs text-slate-500">
+              เลือกบัญชี LINE ของคุณเอง (ที่เพิ่มเป็นเพื่อนกับ Bot ของหอนี้)
+            </div>
+          </div>
+        ),
+        okText: isCurrentOwner ? 'ยกเลิก' : 'ตั้งเป็นเจ้าของ',
+        cancelText: 'ยกเลิก',
+        okButtonProps: isCurrentOwner ? { danger: true } : undefined,
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+
+    try {
+      await lineSettingsApi.save(apartmentId, {
+        ownerLineUserId: isCurrentOwner ? '' : u.lineUserId,
+      })
+      setOwnerLineUserId(isCurrentOwner ? '' : u.lineUserId)
+      void message.success(isCurrentOwner ? 'ยกเลิกการเป็นเจ้าของแล้ว' : 'ตั้งเป็นเจ้าของหอแล้ว')
+    } catch (err: any) {
+      void message.error(err?.message ?? 'อัปเดตไม่สำเร็จ')
+    }
+  }
+
+  async function handleResumeAI(u: LineUser) {
+    try {
+      const updated = await lineUsersApi.resumeAI(apartmentId, u.id)
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)))
+      void message.success(`เปิด AI สำหรับ ${u.displayName} อีกครั้งแล้ว`)
+    } catch (err: any) {
+      void message.error(err?.message ?? 'เปิด AI ไม่สำเร็จ')
     }
   }
 
@@ -170,11 +247,32 @@ export function LineUsersPage() {
     {
       title: 'สถานะ',
       key: 'status',
-      width: 130,
-      render: (_: unknown, u: LineUser) =>
-        u.unfollowedAt ? <Tag color="red">บล็อกบอท</Tag>
-          : u.roomId ? <Tag color="green">เชื่อมแล้ว</Tag>
-          : <Tag color="orange">รอเชื่อม</Tag>,
+      width: 220,
+      render: (_: unknown, u: LineUser) => {
+        const paused = isAIPaused(u)
+        const isOwner = ownerLineUserId === u.lineUserId
+        return (
+          <Space size={4} wrap>
+            {isOwner && (
+              <Tag color="gold" icon={<CrownTwoTone twoToneColor="#f59e0b" />}>
+                เจ้าของหอ
+              </Tag>
+            )}
+            {u.unfollowedAt ? (
+              <Tag color="red">บล็อกบอท</Tag>
+            ) : u.roomId ? (
+              <Tag color="green">เชื่อมแล้ว</Tag>
+            ) : (
+              <Tag color="orange">รอเชื่อม</Tag>
+            )}
+            {paused && (
+              <Tag color="gold" icon={<PauseCircleOutlined />}>
+                AI หยุด · {dayjs(u.aiPausedUntil).format('HH:mm')}
+              </Tag>
+            )}
+          </Space>
+        )
+      },
     },
     {
       title: 'เห็นล่าสุด',
@@ -185,13 +283,57 @@ export function LineUsersPage() {
     {
       title: '',
       key: 'actions',
-      width: 130,
-      render: (_: unknown, u: LineUser) =>
-        u.roomId ? (
-          <Button size="small" danger icon={<DisconnectOutlined />} onClick={() => handleUnlink(u)}>
-            ยกเลิกเชื่อม
-          </Button>
-        ) : null,
+      width: 320,
+      render: (_: unknown, u: LineUser) => {
+        const paused = isAIPaused(u)
+        const isOwner = ownerLineUserId === u.lineUserId
+        return (
+          <Space size="small" wrap>
+            <Button
+              size="small"
+              icon={isOwner ? <CrownTwoTone twoToneColor="#f59e0b" /> : <CrownOutlined />}
+              onClick={() => handleSetOwner(u)}
+              title={isOwner ? 'ยกเลิกการเป็นเจ้าของ' : 'ตั้งเป็นเจ้าของหอ — รับแจ้งเตือนผ่าน LINE'}
+              className={isOwner ? '!border-amber-500 !text-amber-700' : ''}
+            >
+              {isOwner ? 'เจ้าของหอ' : 'ตั้งเป็นเจ้าของ'}
+            </Button>
+            {u.roomId &&
+              (paused ? (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  onClick={() => handleResumeAI(u)}
+                  className="!bg-emerald-600 !border-emerald-600 hover:!bg-emerald-500"
+                  title={`AI หยุดอยู่ — กลับมาตอบ ${dayjs(u.aiPausedUntil).format('HH:mm')}`}
+                >
+                  ▶ เปิด AI ใหม่
+                </Button>
+              ) : (
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: '4', label: 'หยุด AI 4 ชั่วโมง', onClick: () => handlePauseAI(u, 4) },
+                      { key: '24', label: 'หยุด AI 24 ชั่วโมง', onClick: () => handlePauseAI(u, 24) },
+                      { key: '168', label: 'หยุด AI 7 วัน', onClick: () => handlePauseAI(u, 168) },
+                    ],
+                  }}
+                  trigger={['click']}
+                >
+                  <Button size="small" icon={<PauseCircleOutlined />}>
+                    🤚 หยุด AI
+                  </Button>
+                </Dropdown>
+              ))}
+            {u.roomId && (
+              <Button size="small" danger icon={<DisconnectOutlined />} onClick={() => handleUnlink(u)}>
+                ยกเลิกเชื่อม
+              </Button>
+            )}
+          </Space>
+        )
+      },
     },
   ]
 
@@ -274,12 +416,22 @@ export function LineUsersPage() {
                         <span className="truncate font-medium text-slate-800">
                           {u.displayName || '—'}
                         </span>
+                        {ownerLineUserId === u.lineUserId && (
+                          <Tag color="gold" icon={<CrownTwoTone twoToneColor="#f59e0b" />}>
+                            เจ้าของหอ
+                          </Tag>
+                        )}
                         {u.unfollowedAt ? (
                           <Tag color="red">บล็อกบอท</Tag>
                         ) : u.roomId ? (
                           <Tag color="green">เชื่อมแล้ว</Tag>
                         ) : (
                           <Tag color="orange">รอเชื่อม</Tag>
+                        )}
+                        {isAIPaused(u) && (
+                          <Tag color="gold" icon={<PauseCircleOutlined />}>
+                            AI หยุด
+                          </Tag>
                         )}
                       </div>
                       <div className="truncate font-mono text-xs text-slate-400">
@@ -313,8 +465,65 @@ export function LineUsersPage() {
                         : '—'}
                     </dd>
                   </dl>
+                  <div className="mt-3 flex flex-col gap-2">
+                    {/* Owner toggle — available for any LINE user, not just
+                        linked-to-room ones, since the owner themselves may
+                        not be tied to a room. */}
+                    <Button
+                      block
+                      icon={
+                        ownerLineUserId === u.lineUserId ? (
+                          <CrownTwoTone twoToneColor="#f59e0b" />
+                        ) : (
+                          <CrownOutlined />
+                        )
+                      }
+                      onClick={() => handleSetOwner(u)}
+                      className={
+                        ownerLineUserId === u.lineUserId
+                          ? '!border-amber-500 !text-amber-700 !bg-amber-50'
+                          : ''
+                      }
+                    >
+                      {ownerLineUserId === u.lineUserId
+                        ? 'ผู้นี้คือเจ้าของหอ (แตะเพื่อยกเลิก)'
+                        : 'ตั้งผู้นี้เป็นเจ้าของหอ'}
+                    </Button>
+                  </div>
                   {u.roomId && (
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-col gap-2">
+                      {isAIPaused(u) ? (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2">
+                          <div className="mb-1.5 flex items-center justify-between text-xs text-amber-700">
+                            <span>🤚 AI หยุดอยู่</span>
+                            <span>กลับมาตอบ {dayjs(u.aiPausedUntil).format('HH:mm')}</span>
+                          </div>
+                          <Button
+                            block
+                            type="primary"
+                            icon={<PlayCircleOutlined />}
+                            onClick={() => handleResumeAI(u)}
+                            className="!bg-emerald-600 !border-emerald-600 hover:!bg-emerald-500"
+                          >
+                            ▶ เปิด AI ใหม่ตอนนี้
+                          </Button>
+                        </div>
+                      ) : (
+                        <Dropdown
+                          menu={{
+                            items: [
+                              { key: '4', label: 'หยุด AI 4 ชั่วโมง', onClick: () => handlePauseAI(u, 4) },
+                              { key: '24', label: 'หยุด AI 24 ชั่วโมง', onClick: () => handlePauseAI(u, 24) },
+                              { key: '168', label: 'หยุด AI 7 วัน', onClick: () => handlePauseAI(u, 168) },
+                            ],
+                          }}
+                          trigger={['click']}
+                        >
+                          <Button block icon={<PauseCircleOutlined />}>
+                            🤚 หยุด AI ชั่วคราว
+                          </Button>
+                        </Dropdown>
+                      )}
                       <Button
                         block
                         danger

@@ -85,6 +85,80 @@ func (c *LineUserController) List(w http.ResponseWriter, r *http.Request) {
 
 // ─── DELETE /apartments/{apartmentId}/line-users/{id}/link ──────────────────
 
+// PauseAI — POST /api/apartments/{apartmentId}/line-users/{id}/pause-ai
+//
+// Sets the per-LINE-user AI pause flag so the webhook stops routing
+// free-text messages from this user to the AI handler. Owner uses this
+// to take over a chat in the LINE OA Manager app.
+//
+// Body: { "hours": 4 }  — optional; defaults to 4 hours, capped at 168 (7 days).
+func (c *LineUserController) PauseAI(w http.ResponseWriter, r *http.Request) {
+	ownerID, _, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสไม่ถูกต้อง", "invalid_id")
+		return
+	}
+
+	var req struct {
+		Hours int `json:"hours"`
+	}
+	_ = helpers.DecodeJSON(r, &req) // body is optional
+	hours := req.Hours
+	if hours <= 0 {
+		hours = 4
+	}
+	if hours > 168 {
+		hours = 168
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	until := time.Now().Add(time.Duration(hours) * time.Hour)
+	user, err := c.Users.SetAIPauseByID(ctx, ownerID, id, until)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบผู้ใช้", "not_found")
+			return
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "หยุด AI ไม่สำเร็จ", "pause_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// ResumeAI — DELETE /api/apartments/{apartmentId}/line-users/{id}/pause-ai
+//
+// Clears the pause flag — AI resumes replying to this user immediately.
+func (c *LineUserController) ResumeAI(w http.ResponseWriter, r *http.Request) {
+	ownerID, _, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	user, err := c.Users.ClearAIPauseByID(ctx, ownerID, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบผู้ใช้", "not_found")
+			return
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "เปิด AI ไม่สำเร็จ", "resume_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
 func (c *LineUserController) Unlink(w http.ResponseWriter, r *http.Request) {
 	ownerID, _, ok := c.resolveApartment(w, r)
 	if !ok {

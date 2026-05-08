@@ -3,10 +3,13 @@ import {
   DeleteOutlined,
   DollarCircleOutlined,
   EditOutlined,
-  FileTextOutlined,
+  FormOutlined,
+  HistoryOutlined,
   HomeOutlined,
+  LoginOutlined,
   MoreOutlined,
   PlusOutlined,
+  PrinterOutlined,
   ThunderboltOutlined,
   ExperimentOutlined,
 } from "@ant-design/icons";
@@ -29,12 +32,13 @@ import {
   Typography,
 } from "antd";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   apartments,
   type Apartment,
   type CreateApartmentInput,
 } from "../lib/apartments";
+import { lineSettingsApi, type LineSettings } from "../lib/lineSettings";
 
 const { Title, Paragraph } = Typography;
 
@@ -67,7 +71,11 @@ const thbUnit = new Intl.NumberFormat("th-TH", {
 
 export function ApartmentsPage() {
   const { message } = AntApp.useApp();
+  const navigate = useNavigate();
   const [items, setItems] = useState<Apartment[] | null>(null);
+  // LINE bot status per apartment, fetched lazily after apartments load.
+  // Missing entries render as a neutral dot rather than blocking the UI.
+  const [lineByApt, setLineByApt] = useState<Record<string, LineSettings | undefined>>({});
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Apartment | null>(null);
   const [saving, setSaving] = useState(false);
@@ -78,7 +86,22 @@ export function ApartmentsPage() {
     apartments
       .list()
       .then((list) => {
-        if (alive) setItems(list);
+        if (!alive) return;
+        setItems(list);
+        // Fan out: fetch LINE settings for each apartment in parallel.
+        // Failures are silent — the dot just renders neutral. We don't
+        // block the cards waiting for these.
+        for (const a of list) {
+          lineSettingsApi
+            .fetch(a.id)
+            .then((s) => {
+              if (!alive) return;
+              setLineByApt((prev) => ({ ...prev, [a.id]: s }));
+            })
+            .catch(() => {
+              /* keep undefined → renders as neutral */
+            });
+        }
       })
       .catch(() => {
         if (alive) {
@@ -203,14 +226,50 @@ export function ApartmentsPage() {
                 : 0;
             const expected = occupied * a.monthlyRate;
             const potential = a.totalRooms * a.monthlyRate;
+            // Occupancy health color: green when nearly full (revenue),
+            // amber when half empty (attention), red when mostly vacant
+            // (urgent). Empty buildings (0 rooms set up yet) stay neutral.
+            const occupancyColor =
+              a.totalRooms === 0
+                ? '#94a3b8' // slate — no rooms yet, neutral
+                : occupancy >= 80
+                  ? '#16a34a' // green
+                  : occupancy >= 50
+                    ? '#f59e0b' // amber
+                    : '#ef4444' // red — < 50% vacant is concerning
             return (
               <Card
                 key={a.id}
                 className="border-sky-900/10 shadow-sm transition-shadow hover:shadow-md"
                 title={
-                  <Space>
+                  <Space size={6}>
                     <HomeOutlined className="text-[#1e5a8a]" />
                     <span>{a.name}</span>
+                    {/* LINE health dot — green/amber/gray. Tooltip explains
+                        what each color means without needing a click. */}
+                    {(() => {
+                      const s = lineByApt[a.id];
+                      if (!s) return null;
+                      const ready = s.hasAccessToken && s.hasChannelSecret;
+                      const color = !ready
+                        ? '#94a3b8'
+                        : s.enabled
+                          ? '#16a34a'
+                          : '#f59e0b';
+                      const tip = !ready
+                        ? 'LINE: ยังไม่ได้ตั้งค่า'
+                        : s.enabled
+                          ? 'LINE: พร้อมใช้งาน'
+                          : 'LINE: ตั้งค่าแล้วแต่ปิดอยู่';
+                      return (
+                        <span
+                          title={tip}
+                          aria-label={tip}
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: color }}
+                        />
+                      );
+                    })()}
                   </Space>
                 }
                 extra={
@@ -240,23 +299,68 @@ export function ApartmentsPage() {
                       การเงิน
                     </Button>
                   </Link>,
-                  <Link key="bill-template" to={`/apartments/${a.id}/bill-template`}>
-                    <Button type="text" icon={<FileTextOutlined />}>
-                      บิล
-                    </Button>
-                  </Link>,
+                  // Hub menu — exposes templates, LINE, history, edit/delete
+                  // so owners don't need to dig into rooms-page to find them.
                   <Dropdown
                     key="more"
                     trigger={["click"]}
                     menu={{
                       items: [
                         {
-                          key: "edit",
-                          icon: <EditOutlined />,
-                          label: "แก้ไขหอพัก",
-                          onClick: () => openEdit(a),
+                          key: "history",
+                          icon: <HistoryOutlined />,
+                          label: "ประวัติเอกสาร",
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/bills`);
+                          },
                         },
                         { type: "divider" },
+                        {
+                          key: "bill-template",
+                          icon: <PrinterOutlined />,
+                          label: "เทมเพลตบิลรายเดือน",
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/bill-template`);
+                          },
+                        },
+                        {
+                          key: "reservation-template",
+                          icon: <FormOutlined />,
+                          label: "เทมเพลตใบจอง",
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/reservation-template`);
+                          },
+                        },
+                        {
+                          key: "move-in-template",
+                          icon: <LoginOutlined />,
+                          label: "เทมเพลตบิลแรกเข้า",
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/move-in-template`);
+                          },
+                        },
+                        { type: "divider" },
+                        {
+                          key: "line-settings",
+                          label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/line-settings`);
+                          },
+                        },
+                        {
+                          key: "line-users",
+                          label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/line-users`);
+                          },
+                        },
+                        { type: "divider" },
+                        {
+                          key: "edit",
+                          icon: <EditOutlined />,
+                          label: "แก้ไขข้อมูลหอพัก",
+                          onClick: () => openEdit(a),
+                        },
                         {
                           key: "delete",
                           icon: <DeleteOutlined />,
@@ -284,7 +388,7 @@ export function ApartmentsPage() {
                     <Progress
                       percent={occupancy}
                       showInfo={false}
-                      strokeColor={{ from: "#1e5a8a", to: "#0f766e" }}
+                      strokeColor={occupancyColor}
                       size="small"
                     />
                   </div>

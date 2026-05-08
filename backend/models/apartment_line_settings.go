@@ -38,6 +38,13 @@ type ApartmentLineSettings struct {
 	// generic "please type a 6-digit code" reply.
 	AIEnabled bool `bson:"ai_enabled" json:"aiEnabled"`
 
+	// OwnerLineUserID — LINE user ID of the owner. When set, the system
+	// pushes notifications here for tenant-initiated events that need
+	// the owner's attention (new move-out requests, new maintenance, etc).
+	// The owner adds the bot as a friend, then marks themselves on the
+	// LINE users page.
+	OwnerLineUserID string `bson:"owner_line_user_id,omitempty" json:"ownerLineUserId,omitempty"`
+
 	// Message templates — owner-customisable text sent alongside each bill.
 	// Both support placeholder substitution (Thai keys, owner-friendly):
 	//   {ชื่อผู้เช่า}, {หมายเลขห้อง}, {เลขที่บิล}, {งวด},
@@ -80,6 +87,7 @@ type UpsertApartmentLineSettingsRequest struct {
 	BasicID            *string `json:"basicId"`
 	Enabled            *bool   `json:"enabled"`
 	AIEnabled          *bool   `json:"aiEnabled"`
+	OwnerLineUserID    *string `json:"ownerLineUserId"` // "" = clear, nil = no change
 	MessageMonthlyBill *string `json:"messageMonthlyBill"`
 	MessageMoveInBill  *string `json:"messageMoveInBill"`
 }

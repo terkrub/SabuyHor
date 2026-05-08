@@ -35,6 +35,10 @@ type LineAIHandler struct {
 	// MoveOuts is the write target for `create_move_out_request`. nil
 	// disables that tool.
 	MoveOuts *repositories.MoveOutRequestRepository
+	// LineSettings — used to look up the apartment's channel access token
+	// + owner LINE user ID when pushing owner notifications (e.g. when a
+	// tenant submits a new move-out request). Optional; nil skips push.
+	LineSettings *repositories.ApartmentLineSettingsRepository
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
@@ -100,6 +104,7 @@ func (h *LineAIHandler) Handle(
 3. รับคำขอ "ย้ายออก" จากผู้เช่า — ใช้ฟังก์ชัน create_move_out_request (ต้องมีการยืนยันก่อนเสมอ)
 4. ดูรายการคำขอที่ผู้เช่าเคยส่ง พร้อมสถานะ — ใช้ฟังก์ชัน get_my_requests
 5. ยกเลิกคำขอที่ยัง "รออนุมัติ" — ใช้ฟังก์ชัน cancel_my_request (ต้องมีการยืนยันก่อนเสมอ)
+6. โอนสายให้เจ้าของหอตอบเอง — ใช้ฟังก์ชัน request_human_admin (เมื่อผู้เช่าขอคุยกับคนจริง)
 
 🔥 หลักการสำคัญที่สุด — ความจำ (Memory) vs ฟังก์ชัน (Functions):
 
@@ -155,6 +160,18 @@ func (h *LineAIHandler) Handle(
 
 หลักการสำคัญ: "บันทึกแล้วค่ะ" คือคำตอบหลังเรียกฟังก์ชันสำเร็จเท่านั้น ไม่ใช่คำตอบแทนการเรียกฟังก์ชัน
 
+ขั้นตอนการโอนสายให้เจ้าของหอ (handoff):
+- เมื่อผู้เช่าใช้วลีเหล่านี้ — "ขอคุยกับเจ้าของ", "ขอคุยกับคน", "ขอคุยกับคนจริง", "ขอแอดมิน",
+  "พูดกับมนุษย์", "ให้คนตอบหน่อย", "ขอผู้จัดการ", "เปลี่ยนคนคุยได้ไหม", "ไม่อยากคุยกับ AI"
+  → เรียก request_human_admin ทันที (ไม่ต้องขอยืนยัน — นี่คือสิทธิ์ของผู้เช่า)
+- หลังเรียกแล้ว ตอบด้วยข้อความสุภาพ เช่น:
+  "เปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้วค่ะ 🤚 AI จะหยุดตอบชั่วคราว
+   เจ้าของหอจะเห็นข้อความและตอบกลับให้เร็วๆ นี้นะคะ"
+- หลังจากนั้น 4 ชั่วโมง ระบบจะกลับมาตอบอัตโนมัติเอง — ไม่ต้องอธิบายเรื่องเวลาให้ผู้เช่าฟัง
+- หาก AI ไม่สามารถช่วยเรื่องที่ผู้เช่าถามได้ และผู้เช่าดูจะหงุดหงิด → แนะนำให้คุยกับเจ้าของก็ได้
+  เช่น "เรื่องนี้ติดต่อเจ้าของหอน่าจะเร็วกว่าค่ะ ต้องการให้โอนสายมั้ยคะ?"
+  หากผู้เช่าตอบใช่ → เรียก request_human_admin
+
 ขั้นตอนการดูรายการคำขอ:
 - เมื่อผู้เช่าถามว่า "มีคำขออะไรค้างอยู่บ้าง", "คำขอย้ายออกอนุมัติยัง", "ขอดูประวัติ"
   → เรียก get_my_requests ทันที (เป็นแค่อ่าน ไม่ต้องยืนยัน)
@@ -165,14 +182,16 @@ func (h *LineAIHandler) Handle(
 
 ขั้นตอนการยกเลิกคำขอ:
 - เมื่อผู้เช่าบอกว่า "ขอยกเลิก", "ยกเลิกคำขอ", "ยกเลิกย้ายออก"
-  → เรียก get_my_requests ก่อน (กรอง pending) เพื่อหา request_id
+  → เรียก get_my_requests ก่อน (กรอง pending) เพื่อยืนยันว่ามีคำขอ pending จริง
   → ถ้ามี pending 1 รายการ: สรุปและถามยืนยัน เช่น
     "ขอยืนยันการยกเลิกคำขอย้ายออก ห้อง 101 วันที่ 5 มิ.ย. 2569 มั้ยคะ?
      ถ้าใช่ พิมพ์ 'ยืนยัน' เพื่อยกเลิกค่ะ"
-  → ถ้ามี pending หลายรายการ: แสดงรายการให้ผู้เช่าเลือกก่อน "มีคำขอ pending 2 รายการ ต้องการยกเลิกอันไหนคะ?"
   → ถ้าไม่มี pending: ตอบว่า "ตอนนี้ไม่มีคำขอที่ยกเลิกได้ค่ะ — คำขอที่อนุมัติ/ปฏิเสธไปแล้วยกเลิกไม่ได้ ต้องติดต่อเจ้าของหอ"
-- เมื่อผู้เช่ายืนยันแล้ว → เรียก cancel_my_request พร้อม request_id และ type
-- หลังยกเลิก แจ้งว่า "ยกเลิกแล้วค่ะ"
+- เมื่อผู้เช่ายืนยันแล้ว → เรียก cancel_my_request โดยส่งแค่ {type: "move_out"}
+  ⛔ ห้ามใส่ request_id ที่แต่งขึ้นเอง! ระบบจะหาคำขอ pending ให้เอง
+  ✅ ถ้าจะใส่ request_id ใช้ค่าจาก get_my_requests เท่านั้น (24 ตัวอักษร hex เช่น "67abc1234567890abcdef012")
+  ✅ ถ้าไม่แน่ใจ — ละเว้น request_id ไปเลย ระบบจะจัดการให้
+- หลังยกเลิก (ฟังก์ชันคืน status="cancelled") แจ้งว่า "ยกเลิกแล้วค่ะ"
 
 การจัดการวันที่ — รับได้ทุกรูปแบบที่ผู้เช่าพิมพ์ คุณ (AI) ต้องแปลงเองก่อนส่งให้ฟังก์ชัน:
 - ฟังก์ชัน create_move_out_request ต้องการรูปแบบ ISO YYYY-MM-DD ปี ค.ศ. เสมอ (เช่น "2026-06-05")
@@ -236,6 +255,18 @@ Function call: create_move_out_request({"requested_date": "2026-06-05"})
 หลังจากฟังก์ชันคืน {"status":"saved", ...}, จึงตอบ:
 "บันทึกคำขอย้ายออกแล้วค่ะ ✅ เจ้าของหอจะตรวจสอบและติดต่อกลับเร็วๆ นี้นะคะ"
 
+ตัวอย่างการโอนสาย (handoff):
+
+ถาม: "ขอคุยกับเจ้าของหอหน่อยค่ะ"
+YOU MUST call request_human_admin now. ไม่ต้องขอยืนยัน — นี่คือสิทธิ์ของผู้เช่า.
+Function call: request_human_admin({"reason": ""})
+ตอบ:
+"เปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้วค่ะ 🤚 AI จะหยุดตอบชั่วคราว เจ้าของหอจะเห็นข้อความและตอบกลับให้เร็วๆ นี้นะคะ"
+
+ถาม: "อยากคุยกับคนจริงๆ ไม่ใช่บอท"
+Function call: request_human_admin({"reason": "ผู้เช่าไม่ต้องการคุยกับ AI"})
+ตอบ: "ได้ค่ะ เปลี่ยนเป็นโหมดคุยกับเจ้าของหอให้แล้ว เจ้าของจะติดต่อกลับเร็วๆ นี้นะคะ 🙏"
+
 ตัวอย่างการดูคำขอที่ส่งไปแล้ว:
 
 ถาม: "มีคำขออะไรค้างอยู่บ้าง"
@@ -257,8 +288,8 @@ Function call: create_move_out_request({"requested_date": "2026-06-05"})
 
 ครั้งที่ 1 — ผู้เช่าขอยกเลิก:
 ถาม: "ขอยกเลิกคำขอย้ายออกค่ะ"
-First call get_my_requests({"status_filter":"pending"}) to find the request_id.
-After receiving the list with id="abc123" date=2026-06-05, DO NOT call cancel yet — just summarize:
+First call get_my_requests({"status_filter":"pending"}) to confirm there's a pending request.
+After receiving the list with date=2026-06-05, DO NOT call cancel yet — just summarize:
 ตอบ:
 "ขอยืนยันการยกเลิกคำขอย้ายออกค่ะ:
 - ห้อง 101
@@ -269,7 +300,9 @@ After receiving the list with id="abc123" date=2026-06-05, DO NOT call cancel ye
 ครั้งที่ 2 — ผู้เช่ายืนยัน:
 ถาม: "ยืนยัน"
 YOU MUST call cancel_my_request now. Do NOT just reply with text.
-Function call: cancel_my_request({"request_id": "abc123", "type": "move_out"})
+Function call: cancel_my_request({"type": "move_out"})
+   ⛔ ส่งแค่ {"type": "move_out"} พอ — ห้ามแต่ง request_id เพราะระบบจะหาให้เอง
+   ⛔ ถ้าจะใส่ request_id ต้องเป็น 24-char hex จาก get_my_requests เท่านั้น เช่น "67abc1234567890abcdef012" — ไม่ใช่ "req_abc" หรือ "moveout_001"
 หลังจากฟังก์ชันคืน {"status":"cancelled", ...}, จึงตอบ:
 "ยกเลิกคำขอย้ายออกเรียบร้อยแล้วค่ะ ✅"
 
@@ -522,6 +555,12 @@ func (h *LineAIHandler) tenantTools(
 			if err != nil {
 				return nil, fmt.Errorf("save failed: %w", err)
 			}
+
+			// Notify the owner via LINE (best-effort, async). Without this,
+			// the owner has to keep refreshing the dashboard to spot new
+			// requests. Failures are logged but never roll back the save.
+			go h.notifyOwnerOfNewMoveOut(apartmentID, saved, parsed)
+
 			return map[string]interface{}{
 				"status":          "saved",
 				"requestId":       saved.ID.Hex(),
@@ -621,50 +660,116 @@ func (h *LineAIHandler) tenantTools(
 			Name: "cancel_my_request",
 			Description: "ยกเลิกคำขอของผู้เช่าที่ยังเป็นสถานะ 'รออนุมัติ' (pending). " +
 				"⚠️ เรียกฟังก์ชันนี้เฉพาะเมื่อผู้เช่ายืนยันการยกเลิกแล้วเท่านั้น (พิมพ์ 'ยืนยัน', 'ใช่', 'ตกลง'). " +
-				"ขั้นตอน: เรียก get_my_requests ก่อนเพื่อดู request_id → สรุปให้ผู้เช่าฟัง → ถามยืนยัน → เรียกฟังก์ชันนี้. " +
-				"ถ้ามีคำขอ pending แค่หนึ่งรายการ ใช้ id นั้นได้เลย; ถ้ามีหลายรายการ ขอให้ผู้เช่าระบุก่อน.",
+				"ขั้นตอน: เรียก get_my_requests ก่อนเพื่อยืนยันว่ามีคำขออะไรอยู่ → สรุปให้ผู้เช่าฟัง → ถามยืนยัน → เรียกฟังก์ชันนี้. " +
+				"ส่ง type อย่างเดียวพอ — ระบบจะหาคำขอ pending ของประเภทนั้นให้เอง (ตอนนี้ผู้เช่ามี pending สูงสุด 1 รายการต่อประเภท). " +
+				"⛔ ห้ามใส่ request_id ที่แต่งขึ้นเอง — ถ้าไม่มี request_id จาก get_my_requests ให้ละเว้นพารามิเตอร์นี้",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"request_id": map[string]interface{}{
-						"type":        "string",
-						"description": "ID ของคำขอที่จะยกเลิก (ได้จาก get_my_requests)",
-					},
 					"type": map[string]interface{}{
 						"type":        "string",
 						"enum":        []string{"move_out"},
 						"description": "ประเภทคำขอที่จะยกเลิก. ปัจจุบันรองรับเฉพาะ move_out (อนาคตจะมี maintenance)",
 					},
+					"request_id": map[string]interface{}{
+						"type":        "string",
+						"description": "ออปชั่น — ID จาก get_my_requests. ถ้าไม่ใส่ ระบบจะหาคำขอ pending ของประเภทนี้ให้เอง. ห้ามแต่งขึ้นเอง",
+					},
 				},
-				"required": []string{"request_id", "type"},
+				"required": []string{"type"},
 			},
 		})
 
+		// ─── request_human_admin (handoff to owner) ────────────────────────
+		//
+		// Sets the per-LINE-user AI pause so the owner can take over the
+		// conversation in the OA Manager app without the bot competing.
+		// Auto-expires (default 4 hours) so owners don't have to remember
+		// to release it. Owners can also clear early via the dashboard.
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "request_human_admin",
+			Description: "เรียกใช้เมื่อผู้เช่าต้องการคุยกับเจ้าของหอโดยตรง ไม่ใช่ AI. " +
+				"trigger phrases: 'ขอคุยกับเจ้าของ', 'ขอคุยกับคน(จริง)', 'ขอแอดมิน', 'admin', " +
+				"'พูดกับมนุษย์', 'ให้คนตอบ', 'ขอผู้จัดการ', หรือเมื่อ AI ตอบเรื่องที่ผู้เช่าต้องการแก้แล้วผู้เช่ายืนกรานขอคุยกับคน. " +
+				"ฟังก์ชันนี้จะตั้งค่า AI ให้หยุดตอบผู้เช่าคนนี้ชั่วคราว (4 ชั่วโมง) เพื่อให้เจ้าของหอเข้ามาตอบด้วยตัวเอง. " +
+				"ห้ามขอยืนยันก่อนเรียก — เรียกทันทีเมื่อผู้เช่าขอคุยกับคน เพราะนี่คือทางเลือกของผู้เช่าเอง",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"reason": map[string]interface{}{
+						"type":        "string",
+						"description": "เหตุผลสั้นๆ ว่าทำไมผู้เช่าขอคุยกับคน (ถ้าผู้เช่าระบุ) — ออปชั่น เว้นว่างได้",
+					},
+				},
+			},
+		})
+
+		handlers["request_human_admin"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			reason, _ := args["reason"].(string)
+			until := time.Now().Add(4 * time.Hour)
+			if _, err := h.Users.SetAIPause(ctx, apartmentID, lineUserID, until); err != nil {
+				return nil, fmt.Errorf("set pause failed: %w", err)
+			}
+			log.Printf("ai handoff requested: apartment=%s line=%s reason=%q until=%s",
+				apartmentID.Hex(), lineUserID, reason, until.Format(time.RFC3339))
+			return map[string]interface{}{
+				"status":   "paused",
+				"untilISO": until.Format(time.RFC3339),
+				"hours":    4,
+				"replyHint": "บอกผู้เช่าว่าเปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้ว AI จะหยุดตอบ 4 ชั่วโมง และเจ้าของจะติดต่อกลับเร็วๆ นี้",
+			}, nil
+		}
+
 		handlers["cancel_my_request"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			reqType, _ := args["type"].(string)
+			reqType = strings.TrimSpace(reqType)
 			requestIDStr, _ := args["request_id"].(string)
 			requestIDStr = strings.TrimSpace(requestIDStr)
-			reqType, _ := args["type"].(string)
-
-			if requestIDStr == "" {
-				return map[string]interface{}{
-					"error": "missing_request_id",
-					"hint":  "ขอ request_id จาก get_my_requests ก่อน",
-				}, nil
-			}
-			requestID, err := bson.ObjectIDFromHex(requestIDStr)
-			if err != nil {
-				return map[string]interface{}{
-					"error": "invalid_request_id",
-					"hint":  "request_id ต้องเป็น ObjectID hex 24 ตัวอักษร",
-				}, nil
-			}
 
 			switch reqType {
 			case "move_out":
+				// Resolve the request to cancel. Two paths:
+				//   1. AI gave a request_id from get_my_requests → use it.
+				//   2. AI omitted (or hallucinated something invalid) → fall
+				//      back to "find the single pending move-out for this
+				//      tenant". Works for v1 because GetPendingByRoom
+				//      enforces one-pending-per-room at create time.
+				var requestID bson.ObjectID
+				if requestIDStr != "" {
+					oid, err := bson.ObjectIDFromHex(requestIDStr)
+					if err != nil {
+						// Treat hallucinated/garbled IDs as "not provided"
+						// rather than erroring — this prevents the LLM from
+						// blocking itself with a fake ID.
+						requestIDStr = ""
+					} else {
+						requestID = oid
+					}
+				}
+				if requestIDStr == "" {
+					existing, err := h.MoveOuts.GetPendingByRoom(ctx, roomID)
+					if err != nil {
+						return nil, fmt.Errorf("lookup pending failed: %w", err)
+					}
+					if existing == nil {
+						return map[string]interface{}{
+							"error": "no_pending_request",
+							"hint":  "ตอนนี้ไม่มีคำขอย้ายออกที่รออนุมัติ — อาจถูกตัดสินใจไปแล้วหรือยกเลิกไปก่อนหน้านี้",
+						}, nil
+					}
+					if existing.LineUserID != lineUserID {
+						return map[string]interface{}{
+							"error": "no_pending_request",
+							"hint":  "ตอนนี้ไม่มีคำขอย้ายออกของคุณที่รออนุมัติ",
+						}, nil
+					}
+					requestID = existing.ID
+				}
+
 				updated, err := h.MoveOuts.CancelByTenant(ctx, apartmentID, requestID, lineUserID)
 				if err != nil {
-					// ErrNotFound means: request doesn't exist, not this
-					// tenant's, or already decided. Don't reveal which.
+					// ErrNotFound: not this tenant's, or already decided.
+					// Don't reveal which to avoid leaking information.
 					return map[string]interface{}{
 						"error": "cannot_cancel",
 						"hint":  "คำขอนี้ไม่สามารถยกเลิกได้ — อาจถูกตัดสินใจไปแล้วหรือไม่ใช่ของคุณ",
@@ -676,6 +781,7 @@ func (h *LineAIHandler) tenantTools(
 					"type":          "move_out",
 					"requestedDate": updated.RequestedDate,
 				}, nil
+
 			default:
 				return map[string]interface{}{
 					"error": "unsupported_type",
@@ -715,6 +821,57 @@ func thaiMonthName(month int) string {
 		return ""
 	}
 	return names[month-1]
+}
+
+// notifyOwnerOfNewMoveOut pushes a LINE message to the apartment owner
+// (if they've marked themselves as such on the LINE users page) so they
+// don't have to keep refreshing the dashboard. Best-effort: any failure
+// is logged but the request is already saved, so the AI's user-facing
+// reply is unaffected.
+func (h *LineAIHandler) notifyOwnerOfNewMoveOut(
+	apartmentID bson.ObjectID,
+	req *models.MoveOutRequest,
+	requestedDate time.Time,
+) {
+	if h.LineSettings == nil || req == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	settings, err := h.LineSettings.GetByApartment(ctx, req.OwnerID, apartmentID)
+	if err != nil || settings == nil {
+		return
+	}
+	ownerLineID := strings.TrimSpace(settings.OwnerLineUserID)
+	token := strings.TrimSpace(settings.ChannelAccessToken)
+	if ownerLineID == "" || token == "" {
+		// Owner hasn't marked themselves yet, or LINE isn't fully wired.
+		return
+	}
+
+	tenantName := strings.TrimSpace(req.TenantName)
+	if tenantName == "" {
+		tenantName = "ผู้เช่า"
+	}
+	reasonLine := ""
+	if r := strings.TrimSpace(req.Reason); r != "" {
+		reasonLine = "\nเหตุผล: " + r
+	}
+	text := fmt.Sprintf(
+		"🔔 มีคำขอย้ายออกใหม่จากผู้เช่า\n\n"+
+			"- ห้อง: %s\n"+
+			"- ผู้เช่า: %s\n"+
+			"- วันที่ขอย้ายออก: %s%s\n\n"+
+			"กรุณาตรวจสอบและอนุมัติ/ปฏิเสธในแดชบอร์ด",
+		req.RoomNumber, tenantName, formatThaiDateFromTime(requestedDate), reasonLine,
+	)
+
+	client := helpers.NewLineClient(token)
+	if err := client.Push(ctx, ownerLineID, []helpers.LineMessage{helpers.LineTextMessage(text)}); err != nil {
+		log.Printf("notify owner failed: apartment=%s owner_line=%s err=%v",
+			apartmentID.Hex(), ownerLineID, err)
+	}
 }
 
 // ensure compile dep so log imports don't go unused if tweaked later

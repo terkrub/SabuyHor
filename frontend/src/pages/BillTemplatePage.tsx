@@ -17,6 +17,7 @@ import {
   Card,
   Checkbox,
   Col,
+  Collapse,
   Divider,
   Input,
   InputNumber,
@@ -544,7 +545,30 @@ export function BillTemplatePage() {
           </div>
 
           <div className="lg:hidden">
-            {activeTab === 'edit' && editorPanel}
+            {activeTab === 'edit' && (
+              <div className="space-y-4">
+                {editorPanel}
+                {/* Collapsible inline preview so owners can peek at the
+                    rendered bill without leaving the edit tab. Closed by
+                    default to save scroll space. The dedicated "ตัวอย่าง"
+                    tab still gives a full-screen view when needed. */}
+                <Collapse
+                  size="small"
+                  items={[
+                    {
+                      key: 'inline-preview',
+                      label: (
+                        <span>
+                          <EyeOutlined className="mr-2" />
+                          ดูตัวอย่างบิลทันที (แตะเพื่อเปิด)
+                        </span>
+                      ),
+                      children: previewPanel,
+                    },
+                  ]}
+                />
+              </div>
+            )}
             {activeTab === 'preview' && previewPanel}
           </div>
         </>

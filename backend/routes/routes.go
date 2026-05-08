@@ -113,6 +113,8 @@ func Register(deps Dependencies) http.Handler {
 	// LINE users + room linking.
 	protected("GET /api/apartments/{apartmentId}/line-users", deps.LineUser.List)
 	protected("DELETE /api/apartments/{apartmentId}/line-users/{id}/link", deps.LineUser.Unlink)
+	protected("POST /api/apartments/{apartmentId}/line-users/{id}/pause-ai", deps.LineUser.PauseAI)
+	protected("DELETE /api/apartments/{apartmentId}/line-users/{id}/pause-ai", deps.LineUser.ResumeAI)
 	protected("POST /api/apartments/{apartmentId}/rooms/{roomId}/line-link-code", deps.LineUser.GenerateLinkCode)
 	protected("POST /api/apartments/{apartmentId}/line-broadcast", deps.LineUser.Broadcast)
 

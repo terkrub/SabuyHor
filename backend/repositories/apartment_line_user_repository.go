@@ -151,6 +151,114 @@ func (r *ApartmentLineUserRepository) LinkRoom(
 	return &u, nil
 }
 
+// SetAIPause marks the user as "owner is handling — AI silent" until the
+// given time. Idempotent; safe to call repeatedly to extend the pause.
+func (r *ApartmentLineUserRepository) SetAIPause(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+	until time.Time,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"apartment_id": apartmentID, "line_user_id": lineUserID},
+		bson.M{"$set": bson.M{
+			"ai_paused_until": until.UTC(),
+			"updated_at":      now,
+		}},
+		opts,
+	).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// SetAIPauseByID — owner-side variant scoped by (ownerID, mongo _id).
+// Same effect as SetAIPause but uses the user's _id, matching the
+// pattern used by the existing /line-users/{id} endpoints.
+func (r *ApartmentLineUserRepository) SetAIPauseByID(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	until time.Time,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": bson.M{
+			"ai_paused_until": until.UTC(),
+			"updated_at":      now,
+		}},
+		opts,
+	).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// ClearAIPauseByID — owner-side variant.
+func (r *ApartmentLineUserRepository) ClearAIPauseByID(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{
+			"$unset": bson.M{"ai_paused_until": ""},
+			"$set":   bson.M{"updated_at": now},
+		},
+		opts,
+	).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// ClearAIPause removes the pause so the AI starts replying again. Used by
+// the "ให้ AI ตอบต่อ" button.
+func (r *ApartmentLineUserRepository) ClearAIPause(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+) (*models.ApartmentLineUser, error) {
+	now := time.Now().UTC()
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var u models.ApartmentLineUser
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"apartment_id": apartmentID, "line_user_id": lineUserID},
+		bson.M{
+			"$unset": bson.M{"ai_paused_until": ""},
+			"$set":   bson.M{"updated_at": now},
+		},
+		opts,
+	).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
 // UnlinkRoom clears room_id and linked_at while keeping the LINE user record
 // (so the bot can still talk to them).
 func (r *ApartmentLineUserRepository) UnlinkRoom(

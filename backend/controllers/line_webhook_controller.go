@@ -218,11 +218,21 @@ func (c *LineWebhookController) handleMessage(
 	}
 
 	// Free-text path → AI if the apartment has opted in AND we have an AI
-	// handler configured (i.e. GEMINI_API_KEY is set on the server).
+	// handler configured (i.e. LLM_API_KEY is set on the server).
 	if settings.AIEnabled && c.AI != nil {
-		// AI replies can take multiple seconds (Gemini round-trips + tool
-		// calls). LINE's reply token expires in ~1 minute but push API
-		// works without a token, so we use Push to avoid racing the token.
+		// Human-takeover gate: if the owner has paused AI for this user
+		// (or the AI itself paused via request_human_admin), skip the
+		// agent entirely so admin replies in OA Manager don't compete
+		// with bot output.
+		if user, err := c.Users.Get(ctx, settings.ApartmentID, ev.Source.UserID); err == nil &&
+			user.AIPausedUntil != nil && user.AIPausedUntil.After(time.Now()) {
+			log.Printf("ai paused — skipping reply: apartment=%s line=%s until=%s",
+				settings.ApartmentID.Hex(), ev.Source.UserID, user.AIPausedUntil.Format(time.RFC3339))
+			return
+		}
+		// AI replies can take multiple seconds (LLM round-trips + tool
+		// calls). LINE's reply token expires in ~1 minute but the push
+		// API works without a token, so we use Push to avoid racing.
 		go c.runAIReply(settings.OwnerID, settings.ApartmentID, ev.Source.UserID, ev.Message.Text, settings.ChannelAccessToken)
 		return
 	}

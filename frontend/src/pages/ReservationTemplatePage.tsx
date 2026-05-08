@@ -14,6 +14,7 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
   Divider,
   Input,
   InputNumber,
@@ -428,7 +429,24 @@ export function ReservationTemplatePage() {
         </div>
       </div>
 
-      <div className="lg:hidden">{editorPanel}</div>
+      <div className="lg:hidden space-y-4">
+        {editorPanel}
+        <Collapse
+          size="small"
+          items={[
+            {
+              key: 'inline-preview',
+              label: (
+                <span>
+                  <EyeOutlined className="mr-2" />
+                  ดูตัวอย่างใบจองทันที (แตะเพื่อเปิด)
+                </span>
+              ),
+              children: previewPanel,
+            },
+          ]}
+        />
+      </div>
     </div>
   )
 }
