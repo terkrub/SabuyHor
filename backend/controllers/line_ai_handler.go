@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -39,6 +40,10 @@ type LineAIHandler struct {
 	// + owner LINE user ID when pushing owner notifications (e.g. when a
 	// tenant submits a new move-out request). Optional; nil skips push.
 	LineSettings *repositories.ApartmentLineSettingsRepository
+	// VisionModel — the model name passed to LLM.ClassifyImage for slip
+	// detection. Empty disables image classification (image events are
+	// then silently dropped). Typically "typhoon-ocr-7b" or similar.
+	VisionModel string
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
@@ -792,6 +797,94 @@ func (h *LineAIHandler) tenantTools(
 	}
 
 	return declarations, handlers
+}
+
+// ─── Image classification (phase 1 of EasySlip) ─────────────────────────────
+
+// SlipClassification is what HandleImage returns. We keep it small and
+// boolean-ish for now — phase 2 (EasySlip verification) will only fire
+// when IsSlip is true, so saving wasted API calls on stickers/screenshots
+// is the whole point.
+type SlipClassification struct {
+	IsSlip     bool
+	Confidence string // "high" / "medium" / "low" — model self-reported
+	Reason     string // free-text from the model, useful for logging
+}
+
+// ClassifyImage runs a single vision-LLM round trip to decide whether the
+// supplied image is a Thai bank-transfer slip. Returns ok=false when the
+// vision model isn't configured or the call failed — caller should treat
+// that as "don't reply" rather than failing the webhook.
+//
+// The prompt is intentionally narrow: Thai bank apps produce a recognisable
+// receipt layout (bank logo + "โอนสำเร็จ"/"โอนเงินสำเร็จ" + amount + ref no.).
+// We ask the model for a strict JSON answer so parsing is robust even when
+// a smaller multimodal model decides to add filler text.
+func (h *LineAIHandler) ClassifyImage(
+	ctx context.Context,
+	imageData []byte,
+	mimeType string,
+) (SlipClassification, bool) {
+	if h.LLM == nil || strings.TrimSpace(h.VisionModel) == "" || len(imageData) == 0 {
+		return SlipClassification{}, false
+	}
+
+	systemPrompt := "You are an image classifier for a Thai apartment-management chatbot. " +
+		"Decide if the image is a Thai bank-transfer payment slip / receipt. " +
+		"Slips contain elements like: bank logo, 'โอนสำเร็จ' / 'โอนเงินสำเร็จ' / 'Transfer Successful', " +
+		"a transfer amount, sender/recipient names, account numbers (often masked), " +
+		"a transaction reference number, and a date/time. " +
+		"Selfies, food photos, ID cards, screenshots of apps that aren't transfer receipts, " +
+		"and random photos are NOT slips."
+	userPrompt := "Reply with ONE LINE of strict JSON only, no prose, no markdown, no code fence:\n" +
+		`{"is_slip": true|false, "confidence": "high|medium|low", "reason": "<short Thai or English phrase>"}`
+
+	out, err := h.LLM.ClassifyImage(ctx, h.VisionModel, systemPrompt, userPrompt, imageData, mimeType)
+	if err != nil {
+		log.Printf("ai vision: classify error model=%s err=%v", h.VisionModel, err)
+		return SlipClassification{}, false
+	}
+
+	parsed, ok := parseSlipJSON(out)
+	if !ok {
+		log.Printf("ai vision: unparsable reply model=%s reply=%q", h.VisionModel, out)
+		return SlipClassification{}, false
+	}
+	return parsed, true
+}
+
+// parseSlipJSON extracts the JSON object from the model's reply. Some
+// vision models still wrap output in ```json fences or add a leading
+// sentence even when told not to — we strip code fences and locate the
+// first '{' / last '}' before unmarshalling.
+func parseSlipJSON(s string) (SlipClassification, bool) {
+	s = strings.TrimSpace(s)
+	// Strip ``` fences if present.
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```json")
+		s = strings.TrimPrefix(s, "```")
+		s = strings.TrimSuffix(s, "```")
+		s = strings.TrimSpace(s)
+	}
+	start := strings.Index(s, "{")
+	end := strings.LastIndex(s, "}")
+	if start < 0 || end <= start {
+		return SlipClassification{}, false
+	}
+	raw := s[start : end+1]
+	var body struct {
+		IsSlip     bool   `json:"is_slip"`
+		Confidence string `json:"confidence"`
+		Reason     string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		return SlipClassification{}, false
+	}
+	return SlipClassification{
+		IsSlip:     body.IsSlip,
+		Confidence: strings.ToLower(strings.TrimSpace(body.Confidence)),
+		Reason:     strings.TrimSpace(body.Reason),
+	}, true
 }
 
 // formatThaiDateFromTime — same as formatThaiDate but takes a value (not

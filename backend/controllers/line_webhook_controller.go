@@ -85,6 +85,7 @@ type lineWebhookSource struct {
 
 type lineWebhookMessage struct {
 	Type string `json:"type"` // text / image / sticker / ...
+	ID   string `json:"id,omitempty"`
 	Text string `json:"text,omitempty"`
 }
 
@@ -199,7 +200,25 @@ func (c *LineWebhookController) handleMessage(
 	settings *models.ApartmentLineSettings,
 	ev lineWebhookEvent,
 ) {
-	if ev.Message == nil || ev.Message.Type != "text" {
+	if ev.Message == nil {
+		return
+	}
+
+	// Image messages — phase 1: classify slip-or-not via vision LLM. Only
+	// reply when it IS a slip (silent on non-slips per product decision).
+	// Runs async so the webhook ack is fast.
+	if ev.Message.Type == "image" && c.AI != nil && settings.AIEnabled && ev.Message.ID != "" {
+		// Same human-takeover gate as text. If owner is in the chat,
+		// don't classify or reply — owner will deal with the image.
+		if user, err := c.Users.Get(ctx, settings.ApartmentID, ev.Source.UserID); err == nil &&
+			user.AIPausedUntil != nil && user.AIPausedUntil.After(time.Now()) {
+			return
+		}
+		go c.runImageClassify(settings.ApartmentID, ev.Source.UserID, ev.Message.ID, settings.ChannelAccessToken)
+		return
+	}
+
+	if ev.Message.Type != "text" {
 		return
 	}
 
@@ -265,6 +284,50 @@ func (c *LineWebhookController) runAIReply(
 	client := helpers.NewLineClient(accessToken)
 	if err := client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)}); err != nil {
 		log.Printf("ai push error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
+	}
+}
+
+// runImageClassify downloads an inbound LINE image, asks the vision LLM
+// whether it's a Thai bank-transfer slip, and replies via Push when yes.
+// Silent on non-slips — sticker spam and selfies don't deserve an ack
+// (and would just train tenants to expect a reply for any image).
+//
+// Phase 2 (EasySlip verification) hooks in here once IsSlip is true.
+func (c *LineWebhookController) runImageClassify(
+	apartmentID bson.ObjectID,
+	lineUserID, messageID, accessToken string,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client := helpers.NewLineClient(accessToken)
+	data, mime, err := client.GetMessageContent(ctx, messageID)
+	if err != nil {
+		log.Printf("image fetch error apartment=%s line=%s msg=%s: %v",
+			apartmentID.Hex(), lineUserID, messageID, err)
+		return
+	}
+
+	result, ok := c.AI.ClassifyImage(ctx, data, mime)
+	if !ok {
+		// Vision unavailable / errored — already logged inside ClassifyImage.
+		return
+	}
+	log.Printf("image classified apartment=%s line=%s msg=%s isSlip=%v conf=%s reason=%q",
+		apartmentID.Hex(), lineUserID, messageID,
+		result.IsSlip, result.Confidence, result.Reason)
+
+	if !result.IsSlip {
+		// Silent on non-slips per product decision.
+		return
+	}
+
+	// Phase 1 ack. Phase 2 will replace this with a real EasySlip
+	// verification + bill-status update.
+	reply := "ขอบคุณค่ะ ได้รับสลิปแล้ว 🧾\nระบบกำลังตรวจสอบรายการให้ค่ะ"
+	if err := client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)}); err != nil {
+		log.Printf("image ack push error apartment=%s line=%s: %v",
+			apartmentID.Hex(), lineUserID, err)
 	}
 }
 

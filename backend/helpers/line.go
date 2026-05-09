@@ -123,6 +123,41 @@ type LineBotInfo struct {
 	MarkAsReadMode string `json:"markAsReadMode"`
 }
 
+// GetMessageContent downloads the binary content of a message (image,
+// video, audio, file). Image/video/audio bytes live on the data-API host
+// (api-data.line.me), not the main bot API host.
+//
+// Returns the raw bytes, the Content-Type LINE reported, or an error.
+// Caller should cap the size before reading — we set a 10 MB limit which
+// matches LINE's documented per-message ceiling.
+func (c *LineClient) GetMessageContent(ctx context.Context, messageID string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://api-data.line.me/v2/bot/message/"+messageID+"/content", nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.AccessToken)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, "", fmt.Errorf("line: content %d: %s", resp.StatusCode, string(body))
+	}
+	const maxBytes = 10 << 20 // 10 MB
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > maxBytes {
+		return nil, "", fmt.Errorf("line: content too large (>%d bytes)", maxBytes)
+	}
+	mime := resp.Header.Get("Content-Type")
+	return data, mime, nil
+}
+
 // GetBotInfo hits /v2/bot/info as a lightweight credential check.
 func (c *LineClient) GetBotInfo(ctx context.Context) (*LineBotInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
