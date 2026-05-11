@@ -147,10 +147,9 @@ func main() {
 			Memory:       lineChatMessageRepo,
 			MoveOuts:     moveOutRequestRepo,
 			LineSettings: lineSettingsRepo,
-			VisionModel:  cfg.VisionLLMModel,
+			BillTemplate: billTemplateRepo,
 		}
-		log.Printf("line ai assistant enabled (model=%s base=%s vision=%s)",
-			cfg.LLMModel, cfg.LLMBaseURL, cfg.VisionLLMModel)
+		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
 
 	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo, lineSettingsRepo)

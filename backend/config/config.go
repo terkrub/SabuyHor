@@ -34,12 +34,6 @@ type Config struct {
 	// LLMModel — defaults to typhoon-v2.5-30b-a3b-instruct (free tier,
 	// best Thai NLP + tool-use combo).
 	LLMModel string
-	// VisionLLMModel — Typhoon multimodal model used to classify inbound
-	// LINE images (e.g. "is this a payment slip?"). Empty disables image
-	// handling entirely. Uses the same LLM_API_KEY + LLM_BASE_URL as the
-	// text model — vision is just a different model name on the same
-	// OpenAI-compatible endpoint.
-	VisionLLMModel string
 }
 
 func Load() (*Config, error) {
@@ -63,7 +57,6 @@ func Load() (*Config, error) {
 		LLMAPIKey:      getEnv("LLM_API_KEY", ""),
 		LLMBaseURL:     getEnv("LLM_BASE_URL", "https://api.opentyphoon.ai/v1"),
 		LLMModel:       getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
-		VisionLLMModel: getEnv("VISION_LLM_MODEL", "typhoon-ocr-7b"),
 	}
 
 	if cfg.JWTSecret == "" {

@@ -19,7 +19,6 @@ package helpers
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,7 +140,7 @@ func (c *LLMClient) RunAgent(
 
 		// No tool calls → assistant gave a final text answer.
 		if len(assistant.ToolCalls) == 0 {
-			final := strings.TrimSpace(stringContent(assistant.Content))
+			final := strings.TrimSpace(assistant.Content)
 			if final == "" {
 				return "", errors.New("llm: model returned no text and no tool calls")
 			}
@@ -178,96 +177,6 @@ func (c *LLMClient) RunAgent(
 	}
 
 	return "", fmt.Errorf("llm: max iterations (%d) reached without final reply", maxIter)
-}
-
-// stringContent coerces the polymorphic message content (string OR a
-// multimodal parts array we never produce on assistant turns) into a plain
-// string. Anything non-string is treated as empty — assistants in our flow
-// always reply with text content even when the prompt was multimodal.
-func stringContent(c interface{}) string {
-	if s, ok := c.(string); ok {
-		return s
-	}
-	return ""
-}
-
-// ClassifyImage runs a single (no tool-loop) multimodal completion: text
-// prompt + one image. Returns the model's plain-text reply. `model`
-// overrides c.Model — vision endpoints typically need a different model
-// name than the text-only chat default. `mimeType` should be the LINE
-// content-type (e.g. "image/jpeg").
-//
-// Use this for cheap classifier prompts ("is this a payment slip?") so
-// we don't call paid downstream APIs (EasySlip etc.) on garbage uploads.
-func (c *LLMClient) ClassifyImage(
-	ctx context.Context,
-	model, systemPrompt, userPrompt string,
-	imageData []byte,
-	mimeType string,
-) (string, error) {
-	if c.APIKey == "" {
-		return "", errors.New("llm: API key not configured")
-	}
-	if model == "" {
-		model = c.Model
-	}
-	if mimeType == "" {
-		mimeType = "image/jpeg"
-	}
-	dataURL := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(imageData)
-
-	parts := []map[string]interface{}{
-		{"type": "text", "text": userPrompt},
-		{"type": "image_url", "image_url": map[string]interface{}{"url": dataURL}},
-	}
-	messages := []llmMessage{}
-	if strings.TrimSpace(systemPrompt) != "" {
-		messages = append(messages, llmMessage{Role: "system", Content: systemPrompt})
-	}
-	messages = append(messages, llmMessage{Role: "user", Content: parts})
-
-	temp := 0.0 // classifier — deterministic
-	maxTok := 256
-	body := llmRequest{
-		Model:       model,
-		Messages:    messages,
-		Temperature: &temp,
-		MaxTokens:   &maxTok,
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return "", err
-	}
-	url := c.BaseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("llm vision http %d: %s", resp.StatusCode, string(respBody))
-	}
-	var parsed llmResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", fmt.Errorf("llm vision decode: %w (body: %s)", err, string(respBody))
-	}
-	if parsed.Error != nil {
-		return "", fmt.Errorf("llm vision api: %s", parsed.Error.Message)
-	}
-	if len(parsed.Choices) == 0 {
-		return "", errors.New("llm vision: empty response")
-	}
-	return strings.TrimSpace(stringContent(parsed.Choices[0].Message.Content)), nil
 }
 
 // executeTool runs a single tool call and returns a value safe to JSON-
@@ -362,13 +271,9 @@ func (c *LLMClient) complete(
 
 // ─── Wire types (OpenAI Chat Completions) ───────────────────────────────────
 
-// llmMessage uses interface{} for Content so it can be either a plain
-// string (text-only turns) or a multimodal array of `{type, text|image_url}`
-// parts (vision turns). Same wire format the OpenAI Chat Completions API
-// uses.
 type llmMessage struct {
 	Role       string        `json:"role"`
-	Content    interface{}   `json:"content,omitempty"`
+	Content    string        `json:"content,omitempty"`
 	ToolCalls  []llmToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 }

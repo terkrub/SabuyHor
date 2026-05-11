@@ -204,17 +204,18 @@ func (c *LineWebhookController) handleMessage(
 		return
 	}
 
-	// Image messages — phase 1: classify slip-or-not via vision LLM. Only
-	// reply when it IS a slip (silent on non-slips per product decision).
-	// Runs async so the webhook ack is fast.
-	if ev.Message.Type == "image" && c.AI != nil && settings.AIEnabled && ev.Message.ID != "" {
+	// Image messages — scan for a QR code (PromptPay / bank transfer
+	// confirmations almost always include one). Reply only when a QR is
+	// found; silent otherwise so non-payment images don't get a bot ack.
+	// Deterministic local scan — no LLM call, runs in ~10ms.
+	if ev.Message.Type == "image" && settings.AIEnabled && ev.Message.ID != "" {
 		// Same human-takeover gate as text. If owner is in the chat,
-		// don't classify or reply — owner will deal with the image.
+		// don't scan or reply — owner will deal with the image.
 		if user, err := c.Users.Get(ctx, settings.ApartmentID, ev.Source.UserID); err == nil &&
 			user.AIPausedUntil != nil && user.AIPausedUntil.After(time.Now()) {
 			return
 		}
-		go c.runImageClassify(settings.ApartmentID, ev.Source.UserID, ev.Message.ID, settings.ChannelAccessToken)
+		go c.runImageQRDetect(settings.ApartmentID, ev.Source.UserID, ev.Message.ID, settings.ChannelAccessToken)
 		return
 	}
 
@@ -287,17 +288,17 @@ func (c *LineWebhookController) runAIReply(
 	}
 }
 
-// runImageClassify downloads an inbound LINE image, asks the vision LLM
-// whether it's a Thai bank-transfer slip, and replies via Push when yes.
-// Silent on non-slips — sticker spam and selfies don't deserve an ack
-// (and would just train tenants to expect a reply for any image).
+// runImageQRDetect downloads an inbound LINE image and scans it locally
+// for a QR code. Replies via Push when one is found; silent otherwise so
+// stickers/selfies/non-payment images don't get a bot ack.
 //
-// Phase 2 (EasySlip verification) hooks in here once IsSlip is true.
-func (c *LineWebhookController) runImageClassify(
+// Phase 2 (EasySlip verification) hooks in here once a QR is detected —
+// the decoded payload is the input EasySlip expects.
+func (c *LineWebhookController) runImageQRDetect(
 	apartmentID bson.ObjectID,
 	lineUserID, messageID, accessToken string,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	client := helpers.NewLineClient(accessToken)
@@ -308,22 +309,21 @@ func (c *LineWebhookController) runImageClassify(
 		return
 	}
 
-	result, ok := c.AI.ClassifyImage(ctx, data, mime)
-	if !ok {
-		// Vision unavailable / errored — already logged inside ClassifyImage.
+	payload, hasQR, err := helpers.DetectQRCode(data, mime)
+	if err != nil {
+		log.Printf("qr decode error apartment=%s line=%s msg=%s: %v",
+			apartmentID.Hex(), lineUserID, messageID, err)
 		return
 	}
-	log.Printf("image classified apartment=%s line=%s msg=%s isSlip=%v conf=%s reason=%q",
-		apartmentID.Hex(), lineUserID, messageID,
-		result.IsSlip, result.Confidence, result.Reason)
+	log.Printf("image qr scan apartment=%s line=%s msg=%s hasQR=%v payloadLen=%d",
+		apartmentID.Hex(), lineUserID, messageID, hasQR, len(payload))
 
-	if !result.IsSlip {
-		// Silent on non-slips per product decision.
+	if !hasQR {
 		return
 	}
 
-	// Phase 1 ack. Phase 2 will replace this with a real EasySlip
-	// verification + bill-status update.
+	// Phase 1 ack. Phase 2 will replace this with EasySlip verification
+	// + automatic bill-status update.
 	reply := "ขอบคุณค่ะ ได้รับสลิปแล้ว 🧾\nระบบกำลังตรวจสอบรายการให้ค่ะ"
 	if err := client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)}); err != nil {
 		log.Printf("image ack push error apartment=%s line=%s: %v",

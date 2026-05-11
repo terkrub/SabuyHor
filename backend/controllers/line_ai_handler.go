@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -40,10 +39,11 @@ type LineAIHandler struct {
 	// + owner LINE user ID when pushing owner notifications (e.g. when a
 	// tenant submits a new move-out request). Optional; nil skips push.
 	LineSettings *repositories.ApartmentLineSettingsRepository
-	// VisionModel — the model name passed to LLM.ClassifyImage for slip
-	// detection. Empty disables image classification (image events are
-	// then silently dropped). Typically "typhoon-ocr-7b" or similar.
-	VisionModel string
+	// BillTemplate is used to expose per-item rate metadata (unit price +
+	// optional min_charge) to the tenant — needed so the AI can answer
+	// "ค่าน้ำหน่วยละเท่าไหร่ มีขั้นต่ำมั้ย" accurately. Optional; nil
+	// degrades gracefully (the AI just won't mention min_charge).
+	BillTemplate *repositories.BillTemplateRepository
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
@@ -77,9 +77,18 @@ func (h *LineAIHandler) Handle(
 		return "เกิดข้อผิดพลาดในการดึงข้อมูลหอพัก ลองใหม่อีกครั้งนะคะ", nil
 	}
 
+	// Bill template is best-effort: when it's missing or fails, the tools
+	// fall back to apartment-level rates without the min_charge field.
+	var billTemplate *models.BillTemplate
+	if h.BillTemplate != nil {
+		if tpl, err := h.BillTemplate.GetByApartment(ctx, ownerID, apartmentID); err == nil {
+			billTemplate = tpl
+		}
+	}
+
 	// 2. Build tools — closures bind ownerID/roomID server-side so the
 	//    model literally cannot reach another room's data.
-	declarations, handlers := h.tenantTools(ownerID, apartmentID, *user.RoomID, room, apartment, lineUserID)
+	declarations, handlers := h.tenantTools(ownerID, apartmentID, *user.RoomID, room, apartment, billTemplate, lineUserID)
 
 	// 3. Load short-term memory (last 6 turns) so the model can interpret
 	//    follow-ups like "ยืนยัน" against the previous assistant reply.
@@ -217,16 +226,39 @@ D. ใช้ bullet (ขึ้นบรรทัดใหม่ + เครื�
 E. ใช้รูปแบบเงิน "1,500 บาท" ไม่ใช่ "1500" หรือ "฿1500"
 F. ใช้รูปแบบวันที่ "6 พ.ค. 2569" หรือ "6 พฤษภาคม 2569"
 
+📑 กฎพิเศษสำหรับการตอบเรื่องบิล (สำคัญ):
+- เมื่อผู้เช่าถามถึงบิลเดือนใดเดือนหนึ่ง ("บิลเดือนนี้", "บิลพ.ค.", "บิลล่าสุด", "บิลของฉัน") → ตอบแบบมีรายละเอียด:
+  บรรทัด 1: เดือน + ยอดรวม + สถานะ
+  บรรทัด 2 เป็นต้นไป: แต่ละรายการใน lines พร้อมจำนวน/หน่วย/ราคา
+  บรรทัดสุดท้าย: dueNotice (ถ้าสถานะ pending และมี dueNotice)
+- ค่าน้ำ/ค่าไฟ (HasMeter): ใช้รูปแบบ "ใช้ X หน่วย (จาก A → B) คิดเป็น Y บาท" หรือ "X หน่วย × Z บาท = Y บาท"
+- ค่าอื่นๆ (ไม่มีมิเตอร์): ใช้รูปแบบ "<label> <amount> บาท" หรือ "<label> <qty> × <unitPrice> = <amount> บาท" ถ้า qty>1
+- ห้ามตอบแค่ยอดรวมเฉยๆ ถ้าผู้เช่าถามถึงบิลเดือนเฉพาะ — ต้องลงรายละเอียดเสมอ
+- ถ้าผู้เช่าถามเชิงนับ ("ค้างกี่ใบ", "มีบิลกี่เดือน") → ตอบสั้น ไม่ต้องลงรายละเอียดทุกบิล
+- ถ้าผู้เช่าถามรายการเฉพาะ ("ค่าน้ำเท่าไหร่", "ค่าไฟเดือนนี้") → ตอบเฉพาะรายการนั้น ไม่ต้องเอ่ยรายการอื่น
+
 ตัวอย่างการตอบที่ดี (เลียนแบบรูปแบบนี้):
 
 ถาม: "ค่าเช่าเท่าไหร่"
 ตอบ: "ค่าเช่าห้อง 101 เดือนละ 1,500 บาทค่ะ"
 
 ถาม: "บิลเดือนนี้เท่าไหร่"
-ตอบ: "บิลเดือนพฤษภาคม 2569 ยอด 1,510 บาท ยังไม่ได้ชำระค่ะ"
+(เรียก get_my_bills → ได้บิลพฤษภาคม 2569 ยอดรวม 1,510 บาท กับ lines:
+ - ค่าเช่า qty=1 unitPrice=1500 amount=1500
+ - ค่าน้ำ unitsUsed=1, unitPrice=10, amount=10
+ตอบแบบมีรายละเอียดเสมอ ไม่ใช่แค่ยอดรวม):
+"บิลเดือนพฤษภาคม 2569 รวม 1,510 บาท ยังไม่ชำระค่ะ
+- ค่าเช่า 1,500 บาท
+- ค่าน้ำ 1 หน่วย × 10 บาท = 10 บาท
+ครบกำหนดชำระวันที่ 5 ของเดือนค่ะ"
 
 ถาม: "บิลที่ค้างอยู่มีกี่ใบ"
 ตอบ: "ตอนนี้ค้างชำระอยู่ 2 ใบค่ะ เดือนเมษายน 1,480 บาท และเดือนพฤษภาคม 1,510 บาท รวม 2,990 บาท"
+(สังเกต: ถามจำนวน → ตอบสั้น ไม่ต้องลงรายละเอียดแต่ละบิล แต่ถ้าถาม "บิลเมษายนมีอะไรบ้าง" ให้ลงรายละเอียดเหมือนตัวอย่างด้านบน)
+
+ถาม: "ค่าน้ำเดือนนี้ใช้ไปเท่าไหร่"
+(เรียก get_my_bills → ได้ line ค่าน้ำ meterBefore=120, meterAfter=121, unitsUsed=1, amount=10):
+"เดือนพฤษภาคม 2569 ใช้น้ำไป 1 หน่วย (จาก 120 → 121) คิดเป็น 10 บาทค่ะ"
 
 ถาม: "ขอข้อมูลห้องหน่อย"
 ตอบ: "ห้อง 101 ค่ะ ค่าเช่า 1,500 บาท/เดือน เข้าอยู่ตั้งแต่ 6 พ.ค. 2569 มัดจำ 500 บาท คีย์การ์ด 2 ใบ"
@@ -236,7 +268,13 @@ F. ใช้รูปแบบวันที่ "6 พ.ค. 2569" หรือ 
 ตอบ: "รหัสสำรองห้อง 101 คือ 132 ค่ะ"
 
 ถาม: "ค่าน้ำหน่วยละเท่าไหร่"
-ตอบ: "ค่าน้ำหน่วยละ 18.50 บาท ค่าไฟหน่วยละ 8 บาทค่ะ"
+(เรียก get_my_room_info → meteredItems: [{label:"ค่าน้ำ", unitPrice:18.50, minCharge:100}, {label:"ค่าไฟ", unitPrice:8}])
+ตอบ: "ค่าน้ำหน่วยละ 18.50 บาท (ขั้นต่ำ 100 บาท) ค่าไฟหน่วยละ 8 บาทค่ะ"
+(สังเกต: ถ้ามี minCharge ต้องเอ่ยให้รู้ ถ้าไม่มี — ไม่ต้องเอ่ย)
+
+ถาม: "ค่าน้ำเดือนนี้ทำไมแพงจัง ใช้ไปนิดเดียวเอง"
+(เรียก get_my_bills → line ค่าน้ำ unitsUsed=2, unitPrice=18.50, amount=100, minCharge=100, minChargeApplied=true)
+ตอบ: "เดือนนี้ใช้น้ำ 2 หน่วย × 18.50 = 37 บาท แต่หอเก็บขั้นต่ำเดือนละ 100 บาท จึงคิดเป็น 100 บาทค่ะ"
 
 ถาม: "สวัสดีจ้า"
 ตอบ: "สวัสดีค่ะคุณ %s 😊 มีอะไรให้ช่วยมั้ยคะ ดูบิลหรือข้อมูลห้องก็ได้นะคะ"
@@ -374,13 +412,27 @@ func (h *LineAIHandler) tenantTools(
 	roomID bson.ObjectID,
 	room *models.Room,
 	apartment *models.Apartment,
+	billTemplate *models.BillTemplate,
 	lineUserID string,
 ) ([]helpers.LLMFunctionDeclaration, map[string]helpers.LLMToolHandler) {
+	// Index template items by ID so tool handlers can look up min_charge in
+	// O(1) without re-scanning. Nil-safe: empty map when no template.
+	templateItemsByID := map[string]models.BillItem{}
+	if billTemplate != nil {
+		for _, it := range billTemplate.Items {
+			templateItemsByID[it.ID] = it
+		}
+	}
 	declarations := []helpers.LLMFunctionDeclaration{
 		{
 			Name: "get_my_bills",
 			Description: "ดึงรายการบิลของผู้เช่าที่กำลังคุยอยู่ (ระบบรู้ห้องของผู้เช่าอยู่แล้ว ไม่ต้องส่งเลขห้อง). " +
 				"ใช้เมื่อผู้เช่าถามถึงบิลล่าสุด, บิลเดือนนี้, ยอดค้างชำระ, หรือประวัติการชำระ. " +
+				"แต่ละบิลมีฟิลด์ `lines` ซึ่งเป็นรายละเอียดแยกรายการ (ค่าเช่า, ค่าน้ำ, ค่าไฟ, ฯลฯ) " +
+				"พร้อม `qty`, `unitPrice`, `amount` และสำหรับมิเตอร์น้ำ/ไฟยังมี `meterBefore`, `meterAfter`, `unitsUsed`. " +
+				"บางรายการมี `minCharge` (ขั้นต่ำที่เจ้าของหอตั้ง) และ `minChargeApplied=true` เมื่อบิลรอบนี้ใช้ขั้นต่ำแทนยอดตามมิเตอร์ — " +
+				"กรณีนี้ผู้เช่าใช้น้อยกว่าขั้นต่ำ จึงคิดเท่าขั้นต่ำ. " +
+				"นอกจากนี้ยังมี `dueNotice` (กำหนดชำระ) ที่ควรเอ่ยถึงเมื่อบิลยังไม่ชำระ. " +
 				"⚡ เรียกฟังก์ชันนี้ทุกครั้งที่ผู้เช่าถามเรื่องบิล แม้จะเพิ่งเรียกไปเมื่อกี้ — " +
 				"สถานะอาจเปลี่ยน (จ่ายแล้ว/ยกเลิก) ระหว่างที่คุย ห้ามตอบจากความจำ",
 			Parameters: map[string]interface{}{
@@ -402,8 +454,11 @@ func (h *LineAIHandler) tenantTools(
 			Name: "get_my_room_info",
 			Description: "ดึงข้อมูลห้องของผู้เช่าที่กำลังคุยอยู่ — เลขห้อง, ค่าเช่า, " +
 				"เงินมัดจำ, วันเข้าพัก, วันย้ายออก, จำนวนคีย์การ์ด, รหัสสำรอง (รหัสประตู), " +
-				"และข้อมูลหอพัก (ชื่อ, ที่อยู่). ใช้เมื่อผู้เช่าถามเรื่องข้อมูลห้องตัวเอง " +
-				"เช่น 'ค่าเช่าเดือนละเท่าไหร่', 'รหัสประตูคืออะไร', 'เข้าอยู่วันไหน'. " +
+				"และข้อมูลหอพัก (ชื่อ, ที่อยู่). " +
+				"ฟิลด์ `meteredItems` คืออัตราค่าน้ำ/ค่าไฟตามที่เจ้าของหอตั้งในเทมเพลตบิล " +
+				"(label, unitPrice, และ minCharge ถ้ามีขั้นต่ำ). ใช้ฟิลด์นี้ตอบคำถามอย่าง " +
+				"'ค่าน้ำหน่วยละเท่าไหร่', 'มีขั้นต่ำมั้ย'. " +
+				"ถ้า meteredItems ว่าง (ยังไม่ได้ตั้งเทมเพลต) จะมี waterRatePerUnit / electricRatePerKWh เป็น fallback. " +
 				"⚡ เรียกทุกครั้งที่ผู้เช่าถามข้อมูลห้อง แม้จะเคยตอบไปแล้ว — เจ้าของหออาจอัปเดตข้อมูลในระบบ",
 			Parameters: map[string]interface{}{
 				"type":       "object",
@@ -428,6 +483,39 @@ func (h *LineAIHandler) tenantTools(
 			}
 			rows := make([]map[string]interface{}, 0, len(bills))
 			for _, b := range bills {
+				// Break down each line item. Metered lines (water/electric)
+				// also expose before/after readings so the AI can explain
+				// "ใช้ไป X หน่วย" naturally. Skip zero-amount lines — they're
+				// optional items the owner didn't bill this period.
+				lines := make([]map[string]interface{}, 0, len(b.Lines))
+				for _, ln := range b.Lines {
+					if ln.Amount == 0 && !ln.HasMeter {
+						continue
+					}
+					row := map[string]interface{}{
+						"label":     ln.Label,
+						"qty":       ln.Qty,
+						"unitPrice": ln.UnitPrice,
+						"amount":    ln.Amount,
+					}
+					if ln.HasMeter {
+						row["meterBefore"] = ln.Before
+						row["meterAfter"] = ln.After
+						row["unitsUsed"] = ln.Qty
+					}
+					// Surface the configured min_charge so the AI can say
+					// "ขั้นต่ำ 100 บาท" when relevant. Also flag whether the
+					// minimum was actually applied to this bill (qty*rate
+					// would have been lower) — useful when the tenant asks
+					// "ทำไมเดือนนี้ค่าน้ำดูสูงจัง".
+					if tplItem, ok := templateItemsByID[ln.ItemID]; ok && tplItem.MinCharge != nil {
+						row["minCharge"] = *tplItem.MinCharge
+						if ln.Qty*ln.UnitPrice < *tplItem.MinCharge {
+							row["minChargeApplied"] = true
+						}
+					}
+					lines = append(lines, row)
+				}
 				rows = append(rows, map[string]interface{}{
 					"billNumber": b.BillNumber,
 					"month":      b.Month,
@@ -436,6 +524,8 @@ func (h *LineAIHandler) tenantTools(
 					"grandTotal": b.GrandTotal,
 					"status":     string(b.Status),
 					"billDate":   b.BillDate,
+					"dueNotice":  b.TemplateSnapshot.DueNotice,
+					"lines":      lines,
 				})
 			}
 			return map[string]interface{}{
@@ -454,19 +544,45 @@ func (h *LineAIHandler) tenantTools(
 				rentSource = "ราคาเฉพาะห้องนี้ (ราคาพิเศษ)"
 			}
 
+			// Build the metered-item list from the bill template when
+			// available — those rates (and any min_charge) are what
+			// generated bills actually use. Fall back to apartment-level
+			// defaults if no template / no metered items.
+			meteredItems := make([]map[string]interface{}, 0, 2)
+			if billTemplate != nil {
+				for _, it := range billTemplate.Items {
+					if !it.HasMeter {
+						continue
+					}
+					m := map[string]interface{}{
+						"label":     it.Label,
+						"unitPrice": it.UnitPrice,
+					}
+					if it.MinCharge != nil {
+						m["minCharge"] = *it.MinCharge
+					}
+					meteredItems = append(meteredItems, m)
+				}
+			}
+
 			out := map[string]interface{}{
-				"apartmentName":      apartment.Name,
-				"apartmentAddress":   apartment.Address,
-				"roomNumber":         room.Number,
-				"tenantName":         room.TenantName,
-				"tenantPhone":        room.TenantPhone,
-				"monthlyRentTHB":     effectiveRent,
-				"monthlyRentSource":  rentSource,
-				"depositTHB":         room.Deposit,
-				"keyCardsCount":      room.KeyCards,
-				"backupDoorCode":     room.BackupCode, // owner's tenant — same person we're chatting with
-				"waterRatePerUnit":   apartment.WaterRate,
-				"electricRatePerKWh": apartment.ElectricRate,
+				"apartmentName":     apartment.Name,
+				"apartmentAddress":  apartment.Address,
+				"roomNumber":        room.Number,
+				"tenantName":        room.TenantName,
+				"tenantPhone":       room.TenantPhone,
+				"monthlyRentTHB":    effectiveRent,
+				"monthlyRentSource": rentSource,
+				"depositTHB":        room.Deposit,
+				"keyCardsCount":     room.KeyCards,
+				"backupDoorCode":    room.BackupCode, // owner's tenant — same person we're chatting with
+				"meteredItems":      meteredItems,
+			}
+			// Keep the flat fallback fields so the AI still has *some* rate
+			// info when the apartment hasn't created a bill template yet.
+			if len(meteredItems) == 0 {
+				out["waterRatePerUnit"] = apartment.WaterRate
+				out["electricRatePerKWh"] = apartment.ElectricRate
 			}
 			if room.MoveInAt != nil && !room.MoveInAt.IsZero() {
 				out["moveInDate"] = formatThaiDate(room.MoveInAt)
@@ -797,94 +913,6 @@ func (h *LineAIHandler) tenantTools(
 	}
 
 	return declarations, handlers
-}
-
-// ─── Image classification (phase 1 of EasySlip) ─────────────────────────────
-
-// SlipClassification is what HandleImage returns. We keep it small and
-// boolean-ish for now — phase 2 (EasySlip verification) will only fire
-// when IsSlip is true, so saving wasted API calls on stickers/screenshots
-// is the whole point.
-type SlipClassification struct {
-	IsSlip     bool
-	Confidence string // "high" / "medium" / "low" — model self-reported
-	Reason     string // free-text from the model, useful for logging
-}
-
-// ClassifyImage runs a single vision-LLM round trip to decide whether the
-// supplied image is a Thai bank-transfer slip. Returns ok=false when the
-// vision model isn't configured or the call failed — caller should treat
-// that as "don't reply" rather than failing the webhook.
-//
-// The prompt is intentionally narrow: Thai bank apps produce a recognisable
-// receipt layout (bank logo + "โอนสำเร็จ"/"โอนเงินสำเร็จ" + amount + ref no.).
-// We ask the model for a strict JSON answer so parsing is robust even when
-// a smaller multimodal model decides to add filler text.
-func (h *LineAIHandler) ClassifyImage(
-	ctx context.Context,
-	imageData []byte,
-	mimeType string,
-) (SlipClassification, bool) {
-	if h.LLM == nil || strings.TrimSpace(h.VisionModel) == "" || len(imageData) == 0 {
-		return SlipClassification{}, false
-	}
-
-	systemPrompt := "You are an image classifier for a Thai apartment-management chatbot. " +
-		"Decide if the image is a Thai bank-transfer payment slip / receipt. " +
-		"Slips contain elements like: bank logo, 'โอนสำเร็จ' / 'โอนเงินสำเร็จ' / 'Transfer Successful', " +
-		"a transfer amount, sender/recipient names, account numbers (often masked), " +
-		"a transaction reference number, and a date/time. " +
-		"Selfies, food photos, ID cards, screenshots of apps that aren't transfer receipts, " +
-		"and random photos are NOT slips."
-	userPrompt := "Reply with ONE LINE of strict JSON only, no prose, no markdown, no code fence:\n" +
-		`{"is_slip": true|false, "confidence": "high|medium|low", "reason": "<short Thai or English phrase>"}`
-
-	out, err := h.LLM.ClassifyImage(ctx, h.VisionModel, systemPrompt, userPrompt, imageData, mimeType)
-	if err != nil {
-		log.Printf("ai vision: classify error model=%s err=%v", h.VisionModel, err)
-		return SlipClassification{}, false
-	}
-
-	parsed, ok := parseSlipJSON(out)
-	if !ok {
-		log.Printf("ai vision: unparsable reply model=%s reply=%q", h.VisionModel, out)
-		return SlipClassification{}, false
-	}
-	return parsed, true
-}
-
-// parseSlipJSON extracts the JSON object from the model's reply. Some
-// vision models still wrap output in ```json fences or add a leading
-// sentence even when told not to — we strip code fences and locate the
-// first '{' / last '}' before unmarshalling.
-func parseSlipJSON(s string) (SlipClassification, bool) {
-	s = strings.TrimSpace(s)
-	// Strip ``` fences if present.
-	if strings.HasPrefix(s, "```") {
-		s = strings.TrimPrefix(s, "```json")
-		s = strings.TrimPrefix(s, "```")
-		s = strings.TrimSuffix(s, "```")
-		s = strings.TrimSpace(s)
-	}
-	start := strings.Index(s, "{")
-	end := strings.LastIndex(s, "}")
-	if start < 0 || end <= start {
-		return SlipClassification{}, false
-	}
-	raw := s[start : end+1]
-	var body struct {
-		IsSlip     bool   `json:"is_slip"`
-		Confidence string `json:"confidence"`
-		Reason     string `json:"reason"`
-	}
-	if err := json.Unmarshal([]byte(raw), &body); err != nil {
-		return SlipClassification{}, false
-	}
-	return SlipClassification{
-		IsSlip:     body.IsSlip,
-		Confidence: strings.ToLower(strings.TrimSpace(body.Confidence)),
-		Reason:     strings.TrimSpace(body.Reason),
-	}, true
 }
 
 // formatThaiDateFromTime — same as formatThaiDate but takes a value (not
