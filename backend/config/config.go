@@ -34,6 +34,13 @@ type Config struct {
 	// LLMModel — defaults to typhoon-v2.5-30b-a3b-instruct (free tier,
 	// best Thai NLP + tool-use combo).
 	LLMModel string
+	// EasySlipAPIKey enables slip verification via developer.easyslip.com.
+	// Empty disables the call (slip detection still works locally via QR
+	// decode but no auto-payment matching). Server-wide key — we absorb
+	// the API cost so owners don't each need an EasySlip account.
+	EasySlipAPIKey string
+	// EasySlipBaseURL — default points at EasySlip's production endpoint.
+	EasySlipBaseURL string
 }
 
 func Load() (*Config, error) {
@@ -55,8 +62,10 @@ func Load() (*Config, error) {
 		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "100")),
 		PublicBaseURL:  getEnv("PUBLIC_BASE_URL", ""),
 		LLMAPIKey:      getEnv("LLM_API_KEY", ""),
-		LLMBaseURL:     getEnv("LLM_BASE_URL", "https://api.opentyphoon.ai/v1"),
-		LLMModel:       getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
+		LLMBaseURL:      getEnv("LLM_BASE_URL", "https://api.opentyphoon.ai/v1"),
+		LLMModel:        getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
+		EasySlipAPIKey:  getEnv("EASYSLIP_API_KEY", ""),
+		EasySlipBaseURL: getEnv("EASYSLIP_BASE_URL", "https://developer.easyslip.com/api/v1"),
 	}
 
 	if cfg.JWTSecret == "" {

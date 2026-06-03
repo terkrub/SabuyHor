@@ -197,7 +197,7 @@ export function MoveInBillTemplatePage() {
       saveMoveInTemplate(apartmentId, saved)
       setTpl(saved)
       initialRef.current = saved
-      void message.success('บันทึกเทมเพลตเรียบร้อยแล้ว')
+      void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
     } finally {
@@ -492,7 +492,7 @@ export function MoveInBillTemplatePage() {
           { title: <Link to="/">หน้าหลัก</Link> },
           { title: <Link to="/apartments">หอพักของฉัน</Link> },
           { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'เทมเพลตบิลแรกเข้า' },
+          { title: 'รูปแบบบิลแรกเข้า' },
         ]}
       />
 
@@ -502,7 +502,7 @@ export function MoveInBillTemplatePage() {
           <div>
             <Title level={3} className="!mb-0">
               <FormOutlined className="mr-2 text-[#1e5a8a]" />
-              เทมเพลตบิลแรกเข้า
+              รูปแบบบิลแรกเข้า
             </Title>
             <Paragraph className="!mb-0 text-sm text-slate-500">
               ปรับแต่งบิลแรกเข้าของ {apartment?.name ?? '...'} (ค่าเช่า + ประกัน + คีย์การ์ด − ค่าจอง)

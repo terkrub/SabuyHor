@@ -135,6 +135,8 @@ type Reservation struct {
 
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
+	// CreatedByUserID — actor identity (see FinanceEntry comment).
+	CreatedByUserID bson.ObjectID `bson:"created_by_user_id,omitempty" json:"createdByUserId,omitempty"`
 }
 
 type CreateReservationRequest struct {

@@ -181,7 +181,7 @@ export function ReservationTemplatePage() {
       saveReservationTemplate(apartmentId, saved)
       setTpl(saved)
       initialRef.current = saved
-      void message.success('บันทึกเทมเพลตเรียบร้อยแล้ว')
+      void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
     } finally {
@@ -393,7 +393,7 @@ export function ReservationTemplatePage() {
           { title: <Link to="/">หน้าหลัก</Link> },
           { title: <Link to="/apartments">หอพักของฉัน</Link> },
           { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'เทมเพลตใบจอง' },
+          { title: 'รูปแบบใบจอง' },
         ]}
       />
 
@@ -403,7 +403,7 @@ export function ReservationTemplatePage() {
           <div>
             <Title level={3} className="!mb-0">
               <FormOutlined className="mr-2 text-[#1e5a8a]" />
-              เทมเพลตใบจองห้อง
+              รูปแบบใบจองห้อง
             </Title>
             <Paragraph className="!mb-0 text-sm text-slate-500">
               ปรับแต่งสัญญาจอง / ใบเสร็จมัดจำของ {apartment?.name ?? '...'}

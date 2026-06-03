@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -37,6 +38,10 @@ type LineUserController struct {
 	MoveInBill  *repositories.MoveInBillRepository
 	JWTSecret   string
 	BaseURL     string
+	// Authz is the multi-user chokepoint. When set, resolveApartment
+	// allows Owner / CoOwner / Manager access. When nil it falls back
+	// to legacy owner-only. Wired from main.go after construction.
+	Authz *helpers.ApartmentAuthz
 }
 
 func NewLineUserController(
@@ -224,7 +229,12 @@ func (c *LineUserController) GenerateLinkCode(w http.ResponseWriter, r *http.Req
 		helpers.WriteError(w, http.StatusInternalServerError, "สร้างรหัสไม่สำเร็จ", "code_failed")
 		return
 	}
-	expires := time.Now().UTC().Add(24 * time.Hour)
+	// Codes are good for ~100 years — effectively no expiry. Owner
+	// controls invalidation explicitly: generating with force=1 rotates
+	// the code, and the tenant-turnover sweep in RoomController.Update
+	// wipes the code when the room changes hands. The TTL index on
+	// expires_at is left in place but never fires at this horizon.
+	expires := time.Now().UTC().AddDate(100, 0, 0)
 	doc := &models.RoomLineLinkCode{
 		OwnerID:     ownerID,
 		ApartmentID: apartmentID,
@@ -316,14 +326,13 @@ type SendBillRequest struct {
 // ─── POST /bills/{billId}/send-line ─────────────────────────────────────────
 // PRIVACY: server-side recipient resolution.
 func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	billID, ok := parseObjectIDPath(r, "billId")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, bill, ok := c.resolveBillAccess(w, r, billID)
+	if !ok {
 		return
 	}
 
@@ -333,12 +342,6 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-
-	bill, err := c.Bills.GetByID(ctx, ownerID, billID)
-	if err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
-		return
-	}
 
 	settings, lineUser, errMsg, errCode := c.resolveLineRecipient(ctx, ownerID, bill.ApartmentID, bill.RoomID)
 	if errMsg != "" {
@@ -354,6 +357,7 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 
 	imageURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", req.ImageDataURL)
 	pdfURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", req.PDFDataURL)
+	qrURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", bill.TemplateSnapshot.QrDataURL)
 
 	messages, err := c.buildBillMessages(billMessageInputs{
 		HeaderTitle:   "🏠 บิลค่าเช่า",
@@ -368,6 +372,8 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		ImageURL:      imageURL,
 		PDFURL:        pdfURL,
 		ViewURL:       c.billViewURL(billID.Hex(), "monthly"),
+		QRURL:         qrURL,
+		QRCaption:     bill.TemplateSnapshot.QrCaption,
 	})
 	if err != nil {
 		helpers.WriteError(w, http.StatusBadRequest, err.Error(), "build_messages_failed")
@@ -390,14 +396,13 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 // ─── POST /move-in-bills/{billId}/send-line ─────────────────────────────────
 
 func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	billID, ok := parseObjectIDPath(r, "billId")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, bill, ok := c.resolveMoveInBillAccess(w, r, billID)
+	if !ok {
 		return
 	}
 
@@ -406,12 +411,6 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-
-	bill, err := c.MoveInBill.GetByID(ctx, ownerID, billID)
-	if err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
-		return
-	}
 
 	settings, lineUser, errMsg, errCode := c.resolveLineRecipient(ctx, ownerID, bill.ApartmentID, bill.RoomID)
 	if errMsg != "" {
@@ -430,6 +429,7 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 
 	imageURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", req.ImageDataURL)
 	pdfURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", req.PDFDataURL)
+	qrURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", bill.TemplateSnapshot.QrDataURL)
 
 	messages, err := c.buildBillMessages(billMessageInputs{
 		HeaderTitle:   "🏠 บิลแรกเข้า",
@@ -444,6 +444,8 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 		ImageURL:      imageURL,
 		PDFURL:        pdfURL,
 		ViewURL:       c.billViewURL(billID.Hex(), "moveIn"),
+		QRURL:         qrURL,
+		QRCaption:     bill.TemplateSnapshot.QrCaption,
 	})
 	if err != nil {
 		helpers.WriteError(w, http.StatusBadRequest, err.Error(), "build_messages_failed")
@@ -479,6 +481,12 @@ type billMessageInputs struct {
 	ImageURL      string
 	PDFURL        string
 	ViewURL       string
+	// QRURL is the public HTTPS URL of the apartment's PromptPay /
+	// bank-transfer QR code. When set we send it as a separate image
+	// bubble so the tenant can long-press → scan directly from LINE
+	// without zooming into the bill thumbnail.
+	QRURL     string
+	QRCaption string
 }
 
 // buildBillMessages decides between the rich (image+PDF) Flex or the
@@ -519,12 +527,23 @@ func (c *LineUserController) buildBillMessages(in billMessageInputs) ([]helpers.
 		}))
 	}
 
+	// Standalone QR bubble (PromptPay / bank QR). Sent as its own image
+	// message so the tenant can long-press → save / share to bank app —
+	// way easier than zooming into the bill thumbnail. Caption first
+	// (if owner set one) so the tenant has context.
+	if in.QRURL != "" {
+		if cap := strings.TrimSpace(in.QRCaption); cap != "" {
+			out = append(out, helpers.LineTextMessage(cap))
+		}
+		out = append(out, helpers.LineImageMessage(in.QRURL, in.QRURL))
+	}
+
 	if len(out) == 0 {
 		return nil, errors.New("nothing to send")
 	}
 	if len(out) > 5 {
-		// LINE limits 5 messages per push call. Should never happen since we
-		// only send at most 2; this is belt-and-braces.
+		// LINE limits 5 messages per push call. With QR we can now hit
+		// 4 (custom + bill flex + qr caption + qr image), still safe.
 		out = out[:5]
 	}
 	return out, nil
@@ -721,10 +740,17 @@ func (c *LineUserController) billViewURL(billID, kind string) string {
 	return base + "/b/" + token
 }
 
+// resolveApartment is the controller's gateway to the authz chokepoint.
+// Returns the APARTMENT'S OWNER user ID (NOT the requester's) so all
+// downstream repo calls (which still filter by owner_id) match data
+// regardless of whether the requester is the founder or a member.
+//
+// When c.Authz is nil we fall back to the legacy owner-only path so the
+// controller still functions in isolation (e.g. tests).
 func (c *LineUserController) resolveApartment(
 	w http.ResponseWriter, r *http.Request,
 ) (bson.ObjectID, bson.ObjectID, bool) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return bson.ObjectID{}, bson.ObjectID{}, false
@@ -736,11 +762,123 @@ func (c *LineUserController) resolveApartment(
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, bson.ObjectID{}, false
+			}
+			log.Printf("authz error apartment=%s requester=%s: %v",
+				apartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, bson.ObjectID{}, false
+		}
+		return decision.OwnerUserID, apartmentID, true
+	}
+
+	// Legacy fallback — pre-multi-user single-owner semantics.
+	if _, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
 		return bson.ObjectID{}, bson.ObjectID{}, false
 	}
-	return ownerID, apartmentID, true
+	return requesterID, apartmentID, true
+}
+
+// resolveBillAccess is the chokepoint for /bills/{billId}/send-line.
+// The bill is loaded unscoped to discover its apartment_id, then we
+// run apartment authz against (requester, apartment_id). Returns the
+// apartment's principal owner ID so downstream owner-scoped repo calls
+// (attachments, settings, line users) keep matching.
+func (c *LineUserController) resolveBillAccess(
+	w http.ResponseWriter, r *http.Request, billID bson.ObjectID,
+) (bson.ObjectID, *models.Bill, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	bill, err := c.Bills.GetByIDUnscoped(ctx, billID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดบิลไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, bill.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error bill=%s apartment=%s requester=%s: %v",
+				billID.Hex(), bill.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, bill, true
+	}
+
+	// Legacy fallback: bill.OwnerID must match the requester.
+	if bill.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, bill, true
+}
+
+// resolveMoveInBillAccess mirrors resolveBillAccess for move-in bills
+// at /move-in-bills/{billId}/send-line.
+func (c *LineUserController) resolveMoveInBillAccess(
+	w http.ResponseWriter, r *http.Request, billID bson.ObjectID,
+) (bson.ObjectID, *models.MoveInBill, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	bill, err := c.MoveInBill.GetByIDUnscoped(ctx, billID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดบิลไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, bill.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error moveInBill=%s apartment=%s requester=%s: %v",
+				billID.Hex(), bill.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, bill, true
+	}
+
+	// Legacy fallback: bill.OwnerID must match the requester.
+	if bill.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, bill, true
 }
 
 func buildMonthLabel(month, year int) string {

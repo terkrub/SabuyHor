@@ -145,7 +145,7 @@ export function RoomsPage() {
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
         if (err.status === 404) {
-          void message.error('ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ')
+          void message.error('ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง')
           navigate('/apartments', { replace: true })
           return
         }
@@ -564,92 +564,170 @@ export function RoomsPage() {
             </Button>
           </Badge>
 
-          {/* Primary CTA: add room. Always visible. */}
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setCreating(true)}
-            size={isMobile ? 'middle' : 'large'}
-          >
-            เพิ่มห้อง
-          </Button>
+          {/* PRIMARY action: create monthly bills. The most frequent
+              owner task — promoted with a gradient + glow so it
+              dominates the header visually. Desktop only; mobile keeps
+              this in the overflow menu to save space. */}
+          {!isMobile && (
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              size="large"
+              onClick={() =>
+                navigate(`/apartments/${apartmentId}/bill-template?tab=generate`)
+              }
+              style={{
+                background: 'linear-gradient(135deg, #1677ff 0%, #0958d9 100%)',
+                boxShadow: '0 4px 14px rgba(22, 119, 255, 0.35)',
+                border: 'none',
+                fontWeight: 600,
+              }}
+            >
+              สร้างบิล
+            </Button>
+          )}
 
           {/* Mobile: collapse everything else into a single overflow menu
               so the header doesn't wrap to 3 rows. Desktop keeps them
               visible since horizontal space allows it. */}
           {isMobile ? (
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: 'history',
-                    icon: <HistoryOutlined />,
-                    label: 'ประวัติเอกสาร',
-                    onClick: () => navigate(`/apartments/${apartmentId}/bills`),
-                  },
-                  {
-                    key: 'bulk',
-                    icon: <ThunderboltOutlined />,
-                    label: 'สร้างหลายห้อง',
-                    onClick: () => setBulkOpen(true),
-                  },
-                  { type: 'divider' },
-                  {
-                    key: 'reservation',
-                    icon: <FormOutlined />,
-                    label: 'เทมเพลตใบจอง',
-                    onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
-                  },
-                  {
-                    key: 'move-in',
-                    icon: <LoginOutlined />,
-                    label: 'เทมเพลตบิลแรกเข้า',
-                    onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
-                  },
-                  {
-                    key: 'monthly',
-                    icon: <PrinterOutlined />,
-                    label: 'เทมเพลตบิลรายเดือน',
-                    onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
-                  },
-                  { type: 'divider' },
-                  {
-                    key: 'line-settings',
-                    label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
-                    onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
-                  },
-                  {
-                    key: 'line-users',
-                    label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
-                    onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
-                  },
-                ],
-              }}
-              trigger={['click']}
-            >
-              <Button icon={<MoreOutlined />} size="middle" />
-            </Dropdown>
+            <>
+              {/* Mobile: primary CTA stays out as its own button
+                  (smaller size) so the main action is one tap. */}
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                size="middle"
+                onClick={() =>
+                  navigate(`/apartments/${apartmentId}/bill-template?tab=generate`)
+                }
+                style={{
+                  background: 'linear-gradient(135deg, #1677ff 0%, #0958d9 100%)',
+                  boxShadow: '0 3px 10px rgba(22, 119, 255, 0.35)',
+                  border: 'none',
+                  fontWeight: 600,
+                }}
+              >
+                สร้างบิล
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'history',
+                      icon: <HistoryOutlined />,
+                      label: 'ประวัติเอกสาร',
+                      onClick: () => navigate(`/apartments/${apartmentId}/bills`),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'add-single',
+                      icon: <PlusOutlined />,
+                      label: 'เพิ่มห้องเดี่ยว',
+                      onClick: () => setCreating(true),
+                    },
+                    {
+                      key: 'add-bulk',
+                      icon: <ThunderboltOutlined />,
+                      label: 'เพิ่มหลายห้องพร้อมกัน',
+                      onClick: () => setBulkOpen(true),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'reservation',
+                      icon: <FormOutlined />,
+                      label: 'รูปแบบใบจอง',
+                      onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
+                    },
+                    {
+                      key: 'move-in',
+                      icon: <LoginOutlined />,
+                      label: 'รูปแบบบิลแรกเข้า',
+                      onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
+                    },
+                    {
+                      key: 'monthly',
+                      icon: <PrinterOutlined />,
+                      label: 'รูปแบบบิลรายเดือน',
+                      onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'line-settings',
+                      label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
+                      onClick: () => navigate(`/apartments/${apartmentId}/line-settings`),
+                    },
+                    {
+                      key: 'line-users',
+                      label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
+                      onClick: () => navigate(`/apartments/${apartmentId}/line-users`),
+                    },
+                  ],
+                }}
+                trigger={['click']}
+              >
+                <Button icon={<MoreOutlined />} size="middle" />
+              </Dropdown>
+            </>
           ) : (
             <>
+              {/* Secondary: bill history. Frequent lookup action. */}
+              <Button
+                icon={<HistoryOutlined />}
+                size="large"
+                onClick={() => navigate(`/apartments/${apartmentId}/bills`)}
+              >
+                ประวัติเอกสาร
+              </Button>
+
+              {/* Room management — single + bulk add unified under one
+                  dropdown. Most owners use this rarely (setup phase),
+                  so de-emphasised relative to สร้างบิล. */}
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    {
+                      key: 'single',
+                      icon: <PlusOutlined />,
+                      label: 'เพิ่มห้องเดี่ยว',
+                      onClick: () => setCreating(true),
+                    },
+                    {
+                      key: 'bulk',
+                      icon: <ThunderboltOutlined />,
+                      label: 'เพิ่มหลายห้องพร้อมกัน',
+                      onClick: () => setBulkOpen(true),
+                    },
+                  ],
+                }}
+              >
+                <Button icon={<PlusOutlined />} size="large">
+                  เพิ่มห้อง <DownOutlined />
+                </Button>
+              </Dropdown>
+
+              {/* Config dropdown — templates + LINE. Owners rarely touch
+                  these after setup. */}
               <Dropdown
                 menu={{
                   items: [
                     {
                       key: 'reservation',
                       icon: <FormOutlined />,
-                      label: 'เทมเพลตใบจอง',
+                      label: 'รูปแบบใบจอง',
                       onClick: () => navigate(`/apartments/${apartmentId}/reservation-template`),
                     },
                     {
                       key: 'move-in',
                       icon: <LoginOutlined />,
-                      label: 'เทมเพลตบิลแรกเข้า',
+                      label: 'รูปแบบบิลแรกเข้า',
                       onClick: () => navigate(`/apartments/${apartmentId}/move-in-template`),
                     },
                     {
                       key: 'monthly',
                       icon: <PrinterOutlined />,
-                      label: 'เทมเพลตบิลรายเดือน',
+                      label: 'รูปแบบบิลรายเดือน',
                       onClick: () => navigate(`/apartments/${apartmentId}/bill-template`),
                     },
                     { type: 'divider' },
@@ -667,23 +745,9 @@ export function RoomsPage() {
                 }}
               >
                 <Button icon={<FileTextOutlined />} size="large">
-                  เทมเพลต / LINE <DownOutlined />
+                  ตั้งค่าบิล/LINE <DownOutlined />
                 </Button>
               </Dropdown>
-              <Button
-                icon={<HistoryOutlined />}
-                size="large"
-                onClick={() => navigate(`/apartments/${apartmentId}/bills`)}
-              >
-                ประวัติเอกสาร
-              </Button>
-              <Button
-                icon={<ThunderboltOutlined />}
-                onClick={() => setBulkOpen(true)}
-                size="large"
-              >
-                สร้างหลายห้อง
-              </Button>
             </>
           )}
         </Space>

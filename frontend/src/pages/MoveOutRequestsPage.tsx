@@ -78,7 +78,7 @@ export function MoveOutRequestsPage() {
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
         if (err.status === 404) {
-          void message.error('ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ')
+          void message.error('ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง')
           navigate('/apartments', { replace: true })
         } else {
           void message.error(err.message ?? 'โหลดข้อมูลหอพักไม่สำเร็จ')

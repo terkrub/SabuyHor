@@ -8,6 +8,7 @@ import {
   FormOutlined,
   LoginOutlined,
   MoreOutlined,
+  PlusOutlined,
   PrinterOutlined,
   SendOutlined,
   SyncOutlined,
@@ -836,6 +837,20 @@ export function BillHistoryPage() {
             <FileTextOutlined className="text-2xl text-[#1e5a8a]" />
             <Title level={3} className="!mb-0">ประวัติเอกสาร</Title>
           </Space>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            size="large"
+            onClick={() => navigate(`/apartments/${apartmentId}/bill-template?tab=generate`)}
+            style={{
+              background: 'linear-gradient(135deg, #1677ff 0%, #0958d9 100%)',
+              boxShadow: '0 4px 14px rgba(22, 119, 255, 0.35)',
+              border: 'none',
+              fontWeight: 600,
+            }}
+          >
+            สร้างบิลรอบใหม่
+          </Button>
         </div>
 
         <Card className="!rounded-xl !border-slate-200">

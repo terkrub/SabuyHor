@@ -38,15 +38,34 @@ type BillTemplate struct {
 	// frontend renderer treats 0 as "use default" so older docs keep working.
 	LogoSize int `bson:"logo_size" json:"logoSize"`
 
-	BankAccountName   string `bson:"bank_account_name" json:"bankAccountName"`
+	BankAccountName string `bson:"bank_account_name" json:"bankAccountName"`
+	// BankAccountNameEn — slip OCR sometimes returns the English form
+	// (e.g. "MR. SOMCHAI..."); we match against either when verifying.
+	BankAccountNameEn string `bson:"bank_account_name_en,omitempty" json:"bankAccountNameEn,omitempty"`
 	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`
 	BankName          string `bson:"bank_name" json:"bankName"`
+	// BankID is the numeric Thai bank code (e.g. "014" SCB, "002" BBL).
+	// EasySlip's `receiver.bank.id` uses this — required for the full
+	// Bank+Account+Name pairing.
+	BankID string `bson:"bank_id,omitempty" json:"bankId,omitempty"`
 
 	DueNotice     string `bson:"due_notice" json:"dueNotice"`
 	LateFeeNotice string `bson:"late_fee_notice" json:"lateFeeNotice"`
 
-	QrDataURL  string `bson:"qr_data_url" json:"qrDataUrl"`
-	QrCaption  string `bson:"qr_caption" json:"qrCaption"`
+	QrDataURL string `bson:"qr_data_url" json:"qrDataUrl"`
+	QrCaption string `bson:"qr_caption" json:"qrCaption"`
+	// PromptPayID is auto-derived from QrDataURL when the template is
+	// saved (we decode the EMV TLV inside the QR). Owner doesn't enter
+	// this — the controller overwrites whatever the client sent so it
+	// stays in sync with the QR.
+	PromptPayID     string `bson:"prompt_pay_id,omitempty" json:"promptPayId,omitempty"`
+	PromptPayIDKind string `bson:"prompt_pay_id_kind,omitempty" json:"promptPayIdKind,omitempty"`
+
+	// SlipVerifyEnabled is the master switch for the paid auto-verify
+	// feature. When false (default), inbound slip images still get the
+	// "ขอบคุณค่ะ ได้รับสลิปแล้ว" ack + AI pause, but no EasySlip call
+	// is made and no bill is auto-marked. Owners explicitly opt in.
+	SlipVerifyEnabled bool `bson:"slip_verify_enabled" json:"slipVerifyEnabled"`
 
 	Items []BillItem `bson:"items" json:"items"`
 
@@ -65,12 +84,15 @@ type UpsertBillTemplateRequest struct {
 	LogoDataURL       string     `json:"logoDataUrl"`
 	LogoSize          int        `json:"logoSize"`
 	BankAccountName   string     `json:"bankAccountName"`
+	BankAccountNameEn string     `json:"bankAccountNameEn"`
 	BankAccountNumber string     `json:"bankAccountNumber"`
 	BankName          string     `json:"bankName"`
+	BankID            string     `json:"bankId"`
 	DueNotice         string     `json:"dueNotice"`
 	LateFeeNotice     string     `json:"lateFeeNotice"`
 	QrDataURL         string     `json:"qrDataUrl"`
 	QrCaption         string     `json:"qrCaption"`
+	SlipVerifyEnabled bool       `json:"slipVerifyEnabled"`
 	Items             []BillItem `json:"items"`
 }
 

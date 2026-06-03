@@ -214,6 +214,26 @@ func (r *MoveOutRequestRepository) CountPendingByApartment(
 	})
 }
 
+// GetByIDUnscoped fetches a request by _id without owner-scoping. Used
+// by controllers that operate on /move-out-requests/{id} (no apartmentID
+// in path): they need to read the request first to learn its
+// apartment_id, then run the authz chokepoint against that. Never call
+// directly from a handler without an authz check downstream.
+func (r *MoveOutRequestRepository) GetByIDUnscoped(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.MoveOutRequest, error) {
+	var req models.MoveOutRequest
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&req)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
 // Get returns a single request by ID, scoped to owner so cross-owner
 // access is impossible at the repo layer.
 func (r *MoveOutRequestRepository) Get(
@@ -263,4 +283,19 @@ func (r *MoveOutRequestRepository) UpdateStatus(
 		return nil, err
 	}
 	return &updated, nil
+}
+
+// DeleteByApartment removes every move-out request for an apartment.
+// Apartment-scoped only (no owner filter): the apartment_id alone is
+// enough, and tenant-created requests may not have a meaningful
+// owner_id stamp depending on the AI handler version.
+func (r *MoveOutRequestRepository) DeleteByApartment(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{"apartment_id": apartmentID})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
 }

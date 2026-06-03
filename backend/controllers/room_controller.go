@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -23,6 +24,17 @@ const maxBulkRoomsPerRequest = 500
 type RoomController struct {
 	Rooms      *repositories.RoomRepository
 	Apartments *repositories.ApartmentRepository
+	// LineUsers + LinkCodes are optional. When wired, Update detects
+	// tenant turnovers (tenantName change) and sweeps the room's LINE
+	// bindings — old tenants lose access, old 6-digit code is wiped so
+	// the new tenant gets a fresh one. nil = skip the sweep (safe but
+	// leaves the old tenant linked).
+	LineUsers *repositories.ApartmentLineUserRepository
+	LinkCodes *repositories.RoomLineLinkCodeRepository
+	// Authz is the multi-user chokepoint. When set, resolveApartment
+	// allows Owner / CoOwner / Manager access. When nil it falls back
+	// to legacy owner-only. Wired from main.go after construction.
+	Authz *helpers.ApartmentAuthz
 }
 
 func NewRoomController(
@@ -80,9 +92,14 @@ func (c *RoomController) BulkCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Stamp CreatedByUserID on every bulk-created room. OwnerID gets
+	// set inside the repo's BulkCreate from the apartment's principal
+	// user; the actor identity has to come from the request context
+	// since the repo can't see r.
+	actorID := requesterID(r)
 	rooms := make([]models.Room, 0, len(numbers))
 	for _, n := range numbers {
-		rooms = append(rooms, models.Room{Number: n})
+		rooms = append(rooms, models.Room{Number: n, CreatedByUserID: actorID})
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -149,9 +166,10 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	rm := &models.Room{
-		OwnerID:     ownerID,
-		ApartmentID: apartmentID,
-		Number:      req.Number,
+		OwnerID:         ownerID,
+		CreatedByUserID: requesterID(r),
+		ApartmentID:     apartmentID,
+		Number:          req.Number,
 		TenantName:  req.TenantName,
 		TenantPhone: req.TenantPhone,
 		MoveInAt:    req.MoveInAt,
@@ -176,15 +194,18 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 
 // Update patches tenant and room fields. An empty `tenantName` transitions
 // the room to vacant and triggers an availability re-sync.
+//
+// Authz: this endpoint lives at /rooms/{id} (no apartmentID in path).
+// We first load the room unscoped to discover its apartment_id, then
+// authz against that — see resolveRoomAccess.
 func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	id, ok := parseObjectIDPath(r, "id")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสห้องไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, _, ok := c.resolveRoomAccess(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -253,6 +274,31 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// Detect tenant turnover BEFORE applying the update so we can
+	// compare the old vs new tenant name. Tenant turnover triggers the
+	// LINE-binding sweep below (unlink old LINE users + delete the old
+	// 6-digit code).
+	//
+	// Rules:
+	//   - req.TenantName == nil       → not editing tenant → not a turnover
+	//   - oldName == newName (trimmed) → cosmetic edit → not a turnover
+	//   - oldName == "" + newName != "" → vacant → new tenant → not a
+	//     turnover (there was nobody to evict; sweep would be a no-op
+	//     anyway). We still set the flag so the no-op sweep runs and
+	//     keeps the audit-log line consistent.
+	//   - oldName != "" + (newName == "" OR newName != oldName) → real
+	//     turnover (vacating OR replacement).
+	var turnover bool
+	var oldName string
+	if req.TenantName != nil {
+		existing, getErr := c.Rooms.GetOwned(ctx, ownerID, id)
+		if getErr == nil && existing != nil {
+			oldName = strings.TrimSpace(existing.TenantName)
+			newName := strings.TrimSpace(*req.TenantName)
+			turnover = oldName != newName && oldName != ""
+		}
+	}
+
 	updated, err := c.Rooms.UpdateOwned(ctx, ownerID, id, set, unset)
 	if errors.Is(err, repositories.ErrNotFound) {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้อง หรือคุณไม่ใช่เจ้าของ", "not_found")
@@ -268,35 +314,65 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	c.syncApartmentCounts(ctx, ownerID, updated.ApartmentID)
 
+	// Tenant turnover sweep — best-effort. Failures log + continue so a
+	// flaky Mongo write doesn't reject the owner's tenant edit.
+	if turnover {
+		c.sweepLineBindings(ctx, ownerID, updated.ApartmentID, id, oldName, strings.TrimSpace(*req.TenantName))
+	}
+
 	helpers.WriteJSON(w, http.StatusOK, updated)
+}
+
+// sweepLineBindings cleans up LINE state for a room that just changed
+// hands. Called from Update() when the tenant_name changes from a
+// non-empty value. Two ops:
+//   1. Unlink every LINE user record currently pointing at this room
+//      → old tenant's bot chat immediately reverts to "please type a
+//      6-digit code" (the AI handler short-circuits on missing room_id).
+//   2. Delete the room's active 6-digit link code → new tenant must use
+//      a freshly-generated code; the old one can't accidentally bind.
+//
+// Both ops are no-ops when nothing matches (vacant room, never-linked
+// tenant). Errors are logged, not surfaced — the room edit itself
+// already succeeded and partial cleanup is better than rolling back.
+func (c *RoomController) sweepLineBindings(
+	ctx context.Context,
+	ownerID, apartmentID, roomID bson.ObjectID,
+	oldName, newName string,
+) {
+	var unlinked, codesGone int64
+	if c.LineUsers != nil {
+		n, err := c.LineUsers.UnlinkAllByRoom(ctx, ownerID, roomID)
+		if err != nil {
+			log.Printf("turnover unlink error room=%s err=%v", roomID.Hex(), err)
+		}
+		unlinked = n
+	}
+	if c.LinkCodes != nil {
+		n, err := c.LinkCodes.DeleteByRoom(ctx, ownerID, apartmentID, roomID)
+		if err != nil {
+			log.Printf("turnover code-wipe error room=%s err=%v", roomID.Hex(), err)
+		}
+		codesGone = n
+	}
+	log.Printf("tenant turnover room=%s old=%q new=%q unlinked=%d codes_deleted=%d",
+		roomID.Hex(), oldName, newName, unlinked, codesGone)
 }
 
 // Delete removes a single room.
 func (c *RoomController) Delete(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	id, ok := parseObjectIDPath(r, "id")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสห้องไม่ถูกต้อง", "invalid_id")
 		return
 	}
+	ownerID, existing, ok := c.resolveRoomAccess(w, r, id)
+	if !ok {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-
-	// Read first so we know which apartment to re-sync afterward.
-	existing, err := c.Rooms.GetOwned(ctx, ownerID, id)
-	if errors.Is(err, repositories.ErrNotFound) {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้อง หรือคุณไม่ใช่เจ้าของ", "not_found")
-		return
-	}
-	if err != nil {
-		helpers.WriteError(w, http.StatusInternalServerError, "ลบห้องไม่สำเร็จ", "delete_failed")
-		return
-	}
 
 	if err := c.Rooms.DeleteOwned(ctx, ownerID, id); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "ลบห้องไม่สำเร็จ", "delete_failed")
@@ -309,10 +385,19 @@ func (c *RoomController) Delete(w http.ResponseWriter, r *http.Request) {
 
 // resolveApartment parses {apartmentId} from the path and verifies the
 // caller actually owns it. Returns (ownerID, apartmentID, true) on success.
+// resolveApartment is the controller's gateway to the authz chokepoint.
+// Returns the APARTMENT'S OWNER user ID (NOT the requester's) so all
+// downstream repo calls (which still filter by owner_id) match data
+// regardless of whether the requester is the founder or a member —
+// members' actions effectively act on behalf of the apartment's
+// principal user.
+//
+// When c.Authz is nil we fall back to the legacy owner-only path so
+// the controller still functions in isolation (e.g. tests).
 func (c *RoomController) resolveApartment(
 	w http.ResponseWriter, r *http.Request,
 ) (bson.ObjectID, bson.ObjectID, bool) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return bson.ObjectID{}, bson.ObjectID{}, false
@@ -324,11 +409,82 @@ func (c *RoomController) resolveApartment(
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, bson.ObjectID{}, false
+			}
+			log.Printf("authz error apartment=%s requester=%s: %v",
+				apartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, bson.ObjectID{}, false
+		}
+		return decision.OwnerUserID, apartmentID, true
+	}
+
+	// Legacy fallback — pre-multi-user single-owner semantics.
+	if _, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
 		return bson.ObjectID{}, bson.ObjectID{}, false
 	}
-	return ownerID, apartmentID, true
+	return requesterID, apartmentID, true
+}
+
+// resolveRoomAccess is the chokepoint for room-level endpoints that
+// take /rooms/{id} (no apartmentId in the path). It:
+//
+//  1. Loads the room unscoped to discover its apartment_id
+//  2. Runs the apartment chokepoint authz against (requester, apartment_id)
+//  3. Returns (apartmentOwnerID, room, true) on success
+//
+// Like resolveApartment, the returned ownerID is the APARTMENT'S
+// principal user — so downstream owner-scoped repo calls work for
+// members too. Returns false (and writes the response) on auth fail.
+func (c *RoomController) resolveRoomAccess(
+	w http.ResponseWriter, r *http.Request, roomID bson.ObjectID,
+) (bson.ObjectID, *models.Room, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	room, err := c.Rooms.GetByIDUnscoped(ctx, roomID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้อง หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลห้องไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, room.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้อง หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error room=%s apartment=%s requester=%s: %v",
+				roomID.Hex(), room.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, room, true
+	}
+
+	// Legacy fallback: room.OwnerID must match the requester.
+	if room.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้อง หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, room, true
 }
 
 // syncApartmentCounts updates the apartment's total/available room counts

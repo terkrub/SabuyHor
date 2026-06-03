@@ -28,7 +28,7 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apartments, type Apartment } from '../lib/apartments'
+import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
 import {
   lineSettingsApi,
   type LineBotInfo,
@@ -208,48 +208,67 @@ export function LineSettingsPage() {
       )}
 
       <Card title={<Text strong>🔑 Channel credentials</Text>} className="border-sky-900/10">
-        <div className="space-y-4">
-          <div>
-            <div className="mb-1 flex items-center justify-between">
-              <Text type="secondary" className="text-xs">Channel Access Token</Text>
-              {settings.hasAccessToken && (
-                <Text type="secondary" className="text-xs">
-                  ปัจจุบัน: <code className="rounded bg-slate-100 px-1">{settings.channelAccessTokenMasked}</code>
-                </Text>
-              )}
+        {apartmentRole.canEditPrivileged(apartment) ? (
+          <div className="space-y-4">
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <Text type="secondary" className="text-xs">Channel Access Token</Text>
+                {settings.hasAccessToken && (
+                  <Text type="secondary" className="text-xs">
+                    ปัจจุบัน: <code className="rounded bg-slate-100 px-1">{settings.channelAccessTokenMasked}</code>
+                  </Text>
+                )}
+              </div>
+              <Input.Password
+                placeholder={settings.hasAccessToken ? 'ปล่อยว่างไว้เพื่อไม่เปลี่ยน' : 'วาง Channel Access Token จาก LINE Developers'}
+                value={accessToken}
+                onChange={(e) => setAccessToken(e.target.value)}
+                visibilityToggle={{
+                  visible: showAccessToken,
+                  onVisibleChange: setShowAccessToken,
+                }}
+                iconRender={(visible) => (visible ? <EyeOutlined /> : <EyeInvisibleOutlined />)}
+              />
             </div>
-            <Input.Password
-              placeholder={settings.hasAccessToken ? 'ปล่อยว่างไว้เพื่อไม่เปลี่ยน' : 'วาง Channel Access Token จาก LINE Developers'}
-              value={accessToken}
-              onChange={(e) => setAccessToken(e.target.value)}
-              visibilityToggle={{
-                visible: showAccessToken,
-                onVisibleChange: setShowAccessToken,
-              }}
-              iconRender={(visible) => (visible ? <EyeOutlined /> : <EyeInvisibleOutlined />)}
-            />
-          </div>
-          <div>
-            <div className="mb-1 flex items-center justify-between">
-              <Text type="secondary" className="text-xs">Channel Secret</Text>
-              {settings.hasChannelSecret && (
-                <Text type="secondary" className="text-xs">
-                  ปัจจุบัน: <code className="rounded bg-slate-100 px-1">{settings.channelSecretMasked}</code>
-                </Text>
-              )}
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <Text type="secondary" className="text-xs">Channel Secret</Text>
+                {settings.hasChannelSecret && (
+                  <Text type="secondary" className="text-xs">
+                    ปัจจุบัน: <code className="rounded bg-slate-100 px-1">{settings.channelSecretMasked}</code>
+                  </Text>
+                )}
+              </div>
+              <Input.Password
+                placeholder={settings.hasChannelSecret ? 'ปล่อยว่างไว้เพื่อไม่เปลี่ยน' : 'วาง Channel Secret จาก LINE Developers'}
+                value={channelSecret}
+                onChange={(e) => setChannelSecret(e.target.value)}
+                visibilityToggle={{
+                  visible: showChannelSecret,
+                  onVisibleChange: setShowChannelSecret,
+                }}
+                iconRender={(visible) => (visible ? <EyeOutlined /> : <EyeInvisibleOutlined />)}
+              />
             </div>
-            <Input.Password
-              placeholder={settings.hasChannelSecret ? 'ปล่อยว่างไว้เพื่อไม่เปลี่ยน' : 'วาง Channel Secret จาก LINE Developers'}
-              value={channelSecret}
-              onChange={(e) => setChannelSecret(e.target.value)}
-              visibilityToggle={{
-                visible: showChannelSecret,
-                onVisibleChange: setShowChannelSecret,
-              }}
-              iconRender={(visible) => (visible ? <EyeOutlined /> : <EyeInvisibleOutlined />)}
-            />
           </div>
-        </div>
+        ) : (
+          /* Manager / unknown-role view — credentials are sensitive,
+             hidden entirely. Backend would 403 the save anyway; this
+             keeps the UI honest about what they can actually do. */
+          <Alert
+            type="info"
+            showIcon
+            message="ตำแหน่งของคุณไม่มีสิทธิ์แก้ไข Channel Credentials"
+            description={
+              <span>
+                เฉพาะ <Text strong>เจ้าของ</Text> และ <Text strong>เจ้าของร่วม</Text> เท่านั้นที่สามารถดู/แก้ไข Channel Access Token และ Channel Secret ของหอพักนี้ได้
+                {settings.hasAccessToken && (
+                  <> · ตอนนี้สถานะ: <Text strong type="success">ตั้งค่าแล้ว</Text></>
+                )}
+              </span>
+            }
+          />
+        )}
       </Card>
 
       <Card title={<Text strong>🌐 Webhook URL</Text>} className="border-sky-900/10">

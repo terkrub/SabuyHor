@@ -24,6 +24,14 @@ type Apartment struct {
 	ElectricRate float64   `bson:"electric_rate" json:"electricRate"`
 	CreatedAt    time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt    time.Time `bson:"updated_at" json:"updatedAt"`
+
+	// MyRole is populated only when returning an apartment to the
+	// frontend — never persisted (note the `bson:"-"`). Frontend uses
+	// it to gate owner-only UI (delete button, LINE credential editor,
+	// member management). One of "owner" / "co_owner" / "manager".
+	// Empty when set from an internal call path that doesn't carry a
+	// requester context.
+	MyRole ApartmentRole `bson:"-" json:"myRole,omitempty"`
 }
 
 type CreateApartmentRequest struct {

@@ -72,6 +72,25 @@ func (r *ReservationRepository) GetByID(
 	return &res, nil
 }
 
+// GetByIDUnscoped fetches a reservation by _id without owner-scoping.
+// Used by controllers that operate on /reservations/{id} (no apartmentID
+// in path): they need to read the reservation first to learn its
+// apartment_id, then run the authz chokepoint against that. Never call
+// directly from a handler without an authz check downstream.
+func (r *ReservationRepository) GetByIDUnscoped(
+	ctx context.Context, id bson.ObjectID,
+) (*models.Reservation, error) {
+	var res models.Reservation
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&res)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // GetActiveByRoom returns the most recent pending reservation for a room, if any.
 // Returns (nil, nil) when no active reservation exists.
 func (r *ReservationRepository) GetActiveByRoom(

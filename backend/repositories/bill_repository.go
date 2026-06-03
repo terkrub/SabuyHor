@@ -74,6 +74,26 @@ func (r *BillRepository) GetByID(
 	return &b, nil
 }
 
+// GetByIDUnscoped fetches a bill by _id without owner-scoping. Used by
+// controllers that operate on /bills/{id} (no apartmentID in the path):
+// they need to read the bill first to discover its apartment_id, then
+// run the authz chokepoint against that. Never call directly from a
+// handler without an authz check downstream.
+func (r *BillRepository) GetByIDUnscoped(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.Bill, error) {
+	var b models.Bill
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
 // GetByIDPublic fetches a bill without the owner-scope check. ONLY use this
 // when the caller has otherwise proven authority — the public bill-share
 // route guards access via an HMAC-signed token tied to this bill ID.
@@ -202,6 +222,53 @@ func (r *BillRepository) GetByRoomAndMonth(
 	return &b, nil
 }
 
+// BillUpdateContent carries the fields that get replaced when an
+// owner regenerates a bill for the same (room, month, year). Status,
+// finance_entry_id, owner_id, room_id, year, month, and created_at are
+// preserved so the bill keeps its identity (LINE share links, finance
+// entry linkage) — only the calculated contents are refreshed.
+type BillUpdateContent struct {
+	BillDate         string
+	BillNumber       string
+	TenantName       string
+	Lines            []models.GeneratedBillLine
+	GrandTotal       float64
+	TemplateSnapshot models.BillTemplateSnapshot
+}
+
+// UpdateContent replaces the calculated parts of a bill in place.
+// Used by the "regenerate" path so we never have two bills for the
+// same (room, month, year) — the existing one gets refreshed instead.
+// Returns ErrNotFound if the bill doesn't exist for this owner.
+func (r *BillRepository) UpdateContent(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	c BillUpdateContent,
+) (*models.Bill, error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.Bill
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": bson.M{
+			"bill_date":         c.BillDate,
+			"bill_number":       c.BillNumber,
+			"tenant_name":       c.TenantName,
+			"lines":             c.Lines,
+			"grand_total":       c.GrandTotal,
+			"template_snapshot": c.TemplateSnapshot,
+			"updated_at":        time.Now().UTC(),
+		}},
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
 // UpdateStatus sets the bill's status and updated_at timestamp.
 func (r *BillRepository) UpdateStatus(
 	ctx context.Context,
@@ -240,4 +307,21 @@ func (r *BillRepository) SetFinanceEntryID(
 		},
 	})
 	return err
+}
+
+// DeleteByApartment removes every bill for an apartment. Called by the
+// apartment cascade-delete path. Owner-scoped for defense-in-depth even
+// though apartment_id alone is enough.
+func (r *BillRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
 }

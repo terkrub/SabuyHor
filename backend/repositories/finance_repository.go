@@ -113,6 +113,25 @@ func (r *FinanceRepository) GetOwned(
 	return &e, nil
 }
 
+// GetByIDUnscoped fetches a finance entry by _id without owner-scoping.
+// Used by controllers that operate on /finance/{id} (no apartmentID in
+// path): they need to read the entry first to learn its apartment_id,
+// then run the authz chokepoint against that. Never call directly from
+// a handler without an authz check downstream.
+func (r *FinanceRepository) GetByIDUnscoped(
+	ctx context.Context, id bson.ObjectID,
+) (*models.FinanceEntry, error) {
+	var e models.FinanceEntry
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&e)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
 func (r *FinanceRepository) UpdateOwned(
 	ctx context.Context,
 	ownerID, id bson.ObjectID,

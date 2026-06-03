@@ -15,6 +15,7 @@ import (
 var (
 	ErrNotFound           = errors.New("not found")
 	ErrInsufficientCredit = errors.New("insufficient credit")
+	ErrDuplicate          = errors.New("duplicate")
 )
 
 type UserRepository struct {
@@ -63,6 +64,30 @@ func (r *UserRepository) FindByObjectID(ctx context.Context, id bson.ObjectID) (
 		return nil, err
 	}
 	return &u, nil
+}
+
+// ListByIDs hydrates a batch of users by their IDs. Used by the member
+// list endpoint to attach display name / email to membership rows in a
+// single query. Order is not preserved — caller indexes by ID. Missing
+// IDs are silently omitted (deleted users).
+func (r *UserRepository) ListByIDs(ctx context.Context, ids []bson.ObjectID) ([]models.User, error) {
+	if len(ids) == 0 {
+		return []models.User{}, nil
+	}
+	cur, err := r.coll.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]models.User, 0, len(ids))
+	for cur.Next(ctx) {
+		var u models.User
+		if err := cur.Decode(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, cur.Err()
 }
 
 func (r *UserRepository) Create(ctx context.Context, u *models.User) error {

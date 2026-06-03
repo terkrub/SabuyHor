@@ -579,57 +579,63 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                 />
               </div>
 
-              {/* Mobile labels + inputs */}
-              <div className="mb-1 sm:mb-0">
-                <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
-                  <ExperimentOutlined className="text-sky-500" /> น้ำ ก่อน
+              {/* Water before + after — paired on mobile so the two
+                  readings sit on the same line. `sm:contents` makes the
+                  wrapper transparent in CSS grid mode (desktop) so the
+                  parent's 8-col layout still drives positioning there. */}
+              <div className="mb-1 grid grid-cols-2 gap-2 sm:mb-0 sm:contents">
+                <div>
+                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                    <ExperimentOutlined className="text-sky-500" /> น้ำ ก่อน
+                  </div>
+                  <InputNumber
+                    min={0}
+                    value={m.waterBefore}
+                    onChange={(v) => updateMeter(room.id, 'waterBefore', v ?? 0)}
+                    className="!w-full"
+                    size="small"
+                  />
                 </div>
-                <InputNumber
-                  min={0}
-                  value={m.waterBefore}
-                  onChange={(v) => updateMeter(room.id, 'waterBefore', v ?? 0)}
-                  className="!w-full"
-                  size="small"
-                />
+                <div>
+                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                    <ExperimentOutlined className="text-sky-500" /> น้ำ หลัง
+                  </div>
+                  <InputNumber
+                    min={0}
+                    value={m.waterAfter}
+                    onChange={(v) => updateMeter(room.id, 'waterAfter', v ?? 0)}
+                    className="!w-full"
+                    size="small"
+                  />
+                </div>
               </div>
 
-              <div className="mb-1 sm:mb-0">
-                <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
-                  <ExperimentOutlined className="text-sky-500" /> น้ำ หลัง
+              {/* Electric before + after — same pairing pattern. */}
+              <div className="mb-1 grid grid-cols-2 gap-2 sm:mb-0 sm:contents">
+                <div>
+                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                    <ThunderboltOutlined className="text-amber-500" /> ไฟ ก่อน
+                  </div>
+                  <InputNumber
+                    min={0}
+                    value={m.electricBefore}
+                    onChange={(v) => updateMeter(room.id, 'electricBefore', v ?? 0)}
+                    className="!w-full"
+                    size="small"
+                  />
                 </div>
-                <InputNumber
-                  min={0}
-                  value={m.waterAfter}
-                  onChange={(v) => updateMeter(room.id, 'waterAfter', v ?? 0)}
-                  className="!w-full"
-                  size="small"
-                />
-              </div>
-
-              <div className="mb-1 sm:mb-0">
-                <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
-                  <ThunderboltOutlined className="text-amber-500" /> ไฟ ก่อน
+                <div>
+                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                    <ThunderboltOutlined className="text-amber-500" /> ไฟ หลัง
+                  </div>
+                  <InputNumber
+                    min={0}
+                    value={m.electricAfter}
+                    onChange={(v) => updateMeter(room.id, 'electricAfter', v ?? 0)}
+                    className="!w-full"
+                    size="small"
+                  />
                 </div>
-                <InputNumber
-                  min={0}
-                  value={m.electricBefore}
-                  onChange={(v) => updateMeter(room.id, 'electricBefore', v ?? 0)}
-                  className="!w-full"
-                  size="small"
-                />
-              </div>
-
-              <div className="mb-1 sm:mb-0">
-                <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
-                  <ThunderboltOutlined className="text-amber-500" /> ไฟ หลัง
-                </div>
-                <InputNumber
-                  min={0}
-                  value={m.electricAfter}
-                  onChange={(v) => updateMeter(room.id, 'electricAfter', v ?? 0)}
-                  className="!w-full"
-                  size="small"
-                />
               </div>
 
               {/* Total + Generate */}

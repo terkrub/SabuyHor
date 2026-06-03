@@ -2,7 +2,9 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -27,6 +29,11 @@ type MoveOutRequestController struct {
 	Apartments   *repositories.ApartmentRepository
 	Rooms        *repositories.RoomRepository
 	LineSettings *repositories.ApartmentLineSettingsRepository
+	// Authz is the multi-user chokepoint. When set, resolveApartment /
+	// resolveMoveOutAccess allow Owner / CoOwner / Manager access. When
+	// nil they fall back to legacy owner-only. Wired from main.go after
+	// construction.
+	Authz *helpers.ApartmentAuthz
 }
 
 func NewMoveOutRequestController(
@@ -73,14 +80,17 @@ func (c *MoveOutRequestController) List(w http.ResponseWriter, r *http.Request) 
 // Approving syncs the request's RequestedDate onto the room's MoveOutAt
 // so the rest of the app reflects it. Rejecting just records the decision.
 func (c *MoveOutRequestController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	id, ok := parseObjectIDPath(r, "id")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสคำขอไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	// resolveMoveOutAccess loads the request unscoped, runs the authz
+	// chokepoint against its apartment, and hands back the apartment's
+	// principal owner ID — so downstream owner-scoped repo calls work
+	// for member-role callers too.
+	ownerID, existing, ok := c.resolveMoveOutAccess(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -101,13 +111,6 @@ func (c *MoveOutRequestController) UpdateStatus(w http.ResponseWriter, r *http.R
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	// Fetch existing so we can validate it's still pending and grab the
-	// roomID/date for the sync step.
-	existing, err := c.Requests.Get(ctx, ownerID, id)
-	if err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบคำขอนี้", "not_found")
-		return
-	}
 	if existing.Status != models.MoveOutPending {
 		helpers.WriteError(w, http.StatusConflict,
 			"คำขอนี้ถูกตัดสินใจไปแล้ว (สถานะปัจจุบัน: "+string(existing.Status)+")",
@@ -230,10 +233,19 @@ func formatThaiDateMoveOut(t time.Time) string {
 	return fmt.Sprintf("%d %s %d", t.Day(), months[m-1], t.Year()+543)
 }
 
+// resolveApartment is the controller's gateway to the authz chokepoint.
+// Returns the APARTMENT'S OWNER user ID (NOT the requester's) so all
+// downstream repo calls (which still filter by owner_id) match data
+// regardless of whether the requester is the founder or a member —
+// members' actions effectively act on behalf of the apartment's
+// principal user.
+//
+// When c.Authz is nil we fall back to the legacy owner-only path so the
+// controller still functions in isolation (e.g. tests).
 func (c *MoveOutRequestController) resolveApartment(
 	w http.ResponseWriter, r *http.Request,
 ) (bson.ObjectID, bson.ObjectID, bool) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return bson.ObjectID{}, bson.ObjectID{}, false
@@ -245,10 +257,82 @@ func (c *MoveOutRequestController) resolveApartment(
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound,
+					"ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, bson.ObjectID{}, false
+			}
+			log.Printf("authz error apartment=%s requester=%s: %v",
+				apartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, bson.ObjectID{}, false
+		}
+		return decision.OwnerUserID, apartmentID, true
+	}
+
+	// Legacy fallback — pre-multi-user single-owner semantics.
+	if _, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID); err != nil {
 		helpers.WriteError(w, http.StatusNotFound,
-			"ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+			"ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
 		return bson.ObjectID{}, bson.ObjectID{}, false
 	}
-	return ownerID, apartmentID, true
+	return requesterID, apartmentID, true
+}
+
+// resolveMoveOutAccess is the chokepoint for move-out-request endpoints
+// that take /move-out-requests/{id} (no apartmentId in the path). It:
+//
+//  1. Loads the request unscoped to discover its apartment_id
+//  2. Runs the apartment chokepoint authz against (requester, apartment_id)
+//  3. Returns (apartmentOwnerID, request, true) on success
+//
+// Like resolveApartment, the returned ownerID is the APARTMENT'S
+// principal user — so downstream owner-scoped repo calls work for
+// members too. Returns false (and writes the response) on auth fail.
+func (c *MoveOutRequestController) resolveMoveOutAccess(
+	w http.ResponseWriter, r *http.Request, requestID bson.ObjectID,
+) (bson.ObjectID, *models.MoveOutRequest, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	req, err := c.Requests.GetByIDUnscoped(ctx, requestID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบคำขอนี้", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดคำขอไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, req.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบคำขอนี้", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error move_out_request=%s apartment=%s requester=%s: %v",
+				requestID.Hex(), req.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, req, true
+	}
+
+	// Legacy fallback: req.OwnerID must match the requester.
+	if req.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบคำขอนี้", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, req, true
 }

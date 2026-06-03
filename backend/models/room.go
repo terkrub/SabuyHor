@@ -28,6 +28,11 @@ type Room struct {
 
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
+	// CreatedByUserID — actor identity. Distinct from OwnerID (the
+	// apartment's principal). Allows "who added this room" lookups in
+	// a multi-user world without losing the per-apartment billing
+	// scoping that owner_id provides.
+	CreatedByUserID bson.ObjectID `bson:"created_by_user_id,omitempty" json:"createdByUserId,omitempty"`
 }
 
 // RoomNumberBlock describes a rule that generates a sequence of room numbers.

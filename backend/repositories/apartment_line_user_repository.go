@@ -282,6 +282,31 @@ func (r *ApartmentLineUserRepository) UnlinkRoom(
 	return nil
 }
 
+// UnlinkAllByRoom clears room_id on every LINE user record currently
+// tied to this room. Returns the number of records affected (usually
+// 0 or 1, but historical duplicates are handled gracefully).
+//
+// Called by the tenant-turnover sweep in RoomController.Update when
+// the owner changes the tenant_name — old tenants must lose chat
+// access to their former room immediately.
+func (r *ApartmentLineUserRepository) UnlinkAllByRoom(
+	ctx context.Context,
+	ownerID, roomID bson.ObjectID,
+) (int64, error) {
+	now := time.Now().UTC()
+	res, err := r.coll.UpdateMany(ctx,
+		bson.M{"owner_id": ownerID, "room_id": roomID},
+		bson.M{
+			"$set":   bson.M{"updated_at": now},
+			"$unset": bson.M{"room_id": "", "linked_at": ""},
+		},
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
+}
+
 // GetActiveByRoom returns the linked LINE user for a room, if any.
 // "Active" = roomId set + not unfollowed. Returns (nil, nil) when no link.
 func (r *ApartmentLineUserRepository) GetActiveByRoom(

@@ -20,6 +20,7 @@
     "html-to-image": "^1.11.13",
     "html2canvas-pro": "^2.0.2",
     "jspdf": "^4.2.1",
+    "jsqr": "^1.4.0",
     "jszip": "^3.10.1",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",

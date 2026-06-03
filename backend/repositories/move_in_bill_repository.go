@@ -87,6 +87,26 @@ func (r *MoveInBillRepository) GetByIDPublic(
 	return &b, nil
 }
 
+// GetByIDUnscoped fetches a move-in bill by _id without owner-scoping.
+// Used by controllers that operate on /move-in-bills/{id} (no apartment
+// in path): they need to read the bill first to learn its apartment_id,
+// then run the authz chokepoint against that. Never call directly from
+// a handler without an authz check downstream.
+func (r *MoveInBillRepository) GetByIDUnscoped(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.MoveInBill, error) {
+	var b models.MoveInBill
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
 func (r *MoveInBillRepository) ListByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,

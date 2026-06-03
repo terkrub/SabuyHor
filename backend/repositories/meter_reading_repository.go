@@ -186,3 +186,19 @@ func previousPeriod(year, month int) (int, int) {
 	}
 	return year, month - 1
 }
+
+// DeleteByApartment removes every meter reading for an apartment.
+// Used by the apartment cascade-delete path.
+func (r *MeterReadingRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}

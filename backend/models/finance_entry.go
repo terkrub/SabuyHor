@@ -52,6 +52,13 @@ type FinanceEntry struct {
 	OccurredAt time.Time `bson:"occurred_at" json:"occurredAt"`
 	CreatedAt  time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt  time.Time `bson:"updated_at" json:"updatedAt"`
+	// CreatedByUserID is the actor — the user who clicked the button —
+	// distinct from OwnerID (the apartment's principal). When the
+	// founding Owner creates an entry these are the same; when a
+	// CoOwner or Manager creates one, this records WHO acted while
+	// OwnerID still points at the apartment's billing principal.
+	// Optional / omitempty so older docs without the field decode fine.
+	CreatedByUserID bson.ObjectID `bson:"created_by_user_id,omitempty" json:"createdByUserId,omitempty"`
 }
 
 type CreateFinanceEntryRequest struct {

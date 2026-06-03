@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -18,12 +19,17 @@ import (
 )
 
 type BillController struct {
-	Bills         *repositories.BillRepository
-	Meters        *repositories.MeterReadingRepository
-	Templates     *repositories.BillTemplateRepository
-	Finance       *repositories.FinanceRepository
-	Apartments    *repositories.ApartmentRepository
-	Rooms         *repositories.RoomRepository
+	Bills      *repositories.BillRepository
+	Meters     *repositories.MeterReadingRepository
+	Templates  *repositories.BillTemplateRepository
+	Finance    *repositories.FinanceRepository
+	Apartments *repositories.ApartmentRepository
+	Rooms      *repositories.RoomRepository
+	// Authz is the multi-user chokepoint. When set, resolveApartment /
+	// resolveBillAccess allow Owner / CoOwner / Manager access. When nil
+	// it falls back to legacy owner-only. Wired from main.go after
+	// construction.
+	Authz *helpers.ApartmentAuthz
 }
 
 func NewBillController(
@@ -157,17 +163,39 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
 		return
 	}
+	// Cross-apartment guard: ownerID is the apartment's PRINCIPAL user
+	// (per multi-user refactor), and the same principal can own
+	// multiple apartments. Without this check, a Manager scoped to
+	// apartment A could submit a roomId from apartment B (same owner)
+	// and we'd file the bill against A's apartment_id with B's
+	// room_id — phantom row in A's list. Mirror the guard used by
+	// reservation_controller.go and move_in_bill_controller.go.
+	if room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"ห้องไม่ได้อยู่ในหอพักนี้", "room_apartment_mismatch")
+		return
+	}
 
-	// 2. Check for duplicate bill (same room + period, non-void).
+	// 2. Look up an existing bill for the same (room, month, year).
+	//    Non-void only — voided bills don't block recreate.
+	//    Two outcomes:
+	//      a) existing == nil           → fresh create (default path below)
+	//      b) existing.Status == paid   → blocked (owner must explicitly
+	//         void the paid bill first; auto-overwriting a paid bill
+	//         would corrupt the finance record + tenant proof of payment)
+	//      c) existing.Status == pending → REGENERATE: refresh the
+	//         existing bill's content in place so we keep one bill per
+	//         (room, month, year). Handled after the line-calc step.
 	existing, err := c.Bills.GetByRoomAndMonth(ctx, ownerID, roomOID, req.Year, req.Month)
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบบิลซ้ำไม่สำเร็จ", "dup_check_failed")
 		return
 	}
-	if existing != nil {
+	if existing != nil && existing.Status == models.BillStatusPaid {
 		helpers.WriteError(w, http.StatusConflict,
-			fmt.Sprintf("ห้อง %s มีบิลเดือน %d/%d อยู่แล้ว (เลขบิล %s)", room.Number, req.Month, req.Year, existing.BillNumber),
-			"duplicate_bill")
+			fmt.Sprintf("ห้อง %s บิลเดือน %d/%d ชำระแล้ว — หากต้องการสร้างใหม่ กรุณายกเลิกบิลเดิมก่อน",
+				room.Number, req.Month, req.Year),
+			"bill_already_paid")
 		return
 	}
 
@@ -248,61 +276,94 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	billNumber := room.Number + "-" + billDate
 
-	bill := &models.Bill{
-		OwnerID:     ownerID,
-		ApartmentID: apartmentID,
-		RoomID:      roomOID,
-		RoomNumber:  room.Number,
-		TenantName:  room.TenantName,
-		Year:        req.Year,
-		Month:       req.Month,
-		BillDate:    billDate,
-		BillNumber:  billNumber,
-		Lines:       lines,
-		GrandTotal:  grandTotal,
-		Status:      models.BillStatusPending,
-		TemplateSnapshot: models.BillTemplateSnapshot{
-			Title:             tpl.Title,
-			BusinessName:      tpl.BusinessName,
-			Address:           tpl.Address,
-			ContactLine:       tpl.ContactLine,
-			LogoDataURL:       tpl.LogoDataURL,
-			LogoSize:          tpl.LogoSize,
-			BankAccountName:   tpl.BankAccountName,
-			BankAccountNumber: tpl.BankAccountNumber,
-			BankName:          tpl.BankName,
-			DueNotice:         tpl.DueNotice,
-			LateFeeNotice:     tpl.LateFeeNotice,
-			QrDataURL:         tpl.QrDataURL,
-			QrCaption:         tpl.QrCaption,
-		},
+	snapshot := models.BillTemplateSnapshot{
+		Title:             tpl.Title,
+		BusinessName:      tpl.BusinessName,
+		Address:           tpl.Address,
+		ContactLine:       tpl.ContactLine,
+		LogoDataURL:       tpl.LogoDataURL,
+		LogoSize:          tpl.LogoSize,
+		BankAccountName:   tpl.BankAccountName,
+		BankAccountNameEn: tpl.BankAccountNameEn,
+		BankAccountNumber: tpl.BankAccountNumber,
+		BankName:          tpl.BankName,
+		BankID:            tpl.BankID,
+		DueNotice:         tpl.DueNotice,
+		LateFeeNotice:     tpl.LateFeeNotice,
+		QrDataURL:         tpl.QrDataURL,
+		QrCaption:         tpl.QrCaption,
+		PromptPayID:       tpl.PromptPayID,
+		PromptPayIDKind:   tpl.PromptPayIDKind,
 	}
 
-	// 6. Save bill.
+	// 6. REGENERATE path — when a pending bill already exists for this
+	// (room, month, year), refresh it in place instead of creating a
+	// duplicate. Same _id is preserved so existing LINE share links,
+	// finance entry linkage, and bill_attachments stay valid. Meters
+	// get re-upserted below regardless of path (idempotent).
+	if existing != nil {
+		updated, err := c.Bills.UpdateContent(ctx, ownerID, existing.ID, repositories.BillUpdateContent{
+			BillDate:         billDate,
+			BillNumber:       billNumber,
+			TenantName:       room.TenantName,
+			Lines:            lines,
+			GrandTotal:       grandTotal,
+			TemplateSnapshot: snapshot,
+		})
+		if err != nil {
+			helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตบิลไม่สำเร็จ", "bill_update_failed")
+			return
+		}
+
+		// Refresh meter snapshots (UpsertBatch is idempotent — same
+		// (room, year, month, item) key just gets overwritten).
+		meterSnapshots := buildMeterSnapshots(ownerID, apartmentID, roomOID, req)
+		_ = c.Meters.UpsertBatch(ctx, meterSnapshots)
+
+		// Sync the linked finance entry's amount (if still pending —
+		// don't disturb anything an owner has already reconciled).
+		if existing.FinanceEntryID != nil {
+			amountTHB := int64(math.Round(grandTotal))
+			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *existing.FinanceEntryID, bson.M{
+				"amount":      amountTHB,
+				"description": billFinanceDescription(room.Number, req.Month, req.Year),
+				"updated_at":  time.Now().UTC(),
+			})
+		}
+
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{
+			"bill":           updated,
+			"financeEntryId": existing.FinanceEntryID,
+			"regenerated":    true,
+		})
+		return
+	}
+
+	bill := &models.Bill{
+		OwnerID:          ownerID,
+		CreatedByUserID:  requesterID(r),
+		ApartmentID:      apartmentID,
+		RoomID:           roomOID,
+		RoomNumber:       room.Number,
+		TenantName:       room.TenantName,
+		Year:             req.Year,
+		Month:            req.Month,
+		BillDate:         billDate,
+		BillNumber:       billNumber,
+		Lines:            lines,
+		GrandTotal:       grandTotal,
+		Status:           models.BillStatusPending,
+		TemplateSnapshot: snapshot,
+	}
+
+	// 7. Save bill.
 	if err := c.Bills.Create(ctx, bill); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกบิลไม่สำเร็จ", "bill_create_failed")
 		return
 	}
 
 	// 7. Save meter readings.
-	meterSnapshots := make([]models.MeterSnapshot, 0, len(req.MeterReadings))
-	for _, mr := range req.MeterReadings {
-		usage := mr.After - mr.Before
-		if usage < 0 {
-			usage = 0
-		}
-		meterSnapshots = append(meterSnapshots, models.MeterSnapshot{
-			OwnerID:     ownerID,
-			ApartmentID: apartmentID,
-			RoomID:      roomOID,
-			ItemID:      mr.ItemID,
-			Year:        req.Year,
-			Month:       req.Month,
-			Before:      mr.Before,
-			After:       mr.After,
-			Usage:       usage,
-		})
-	}
+	meterSnapshots := buildMeterSnapshots(ownerID, apartmentID, roomOID, req)
 	if err := c.Meters.UpsertBatch(ctx, meterSnapshots); err != nil {
 		// Bill was already saved; log the error but don't fail the whole request.
 		// The meters can be corrected later.
@@ -311,22 +372,15 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 
 	// 8. Create finance entry (income, pending).
 	amountTHB := int64(math.Round(grandTotal))
-	thaiMonths := []string{
-		"", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
-		"ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
-	}
-	monthLabel := ""
-	if req.Month >= 1 && req.Month <= 12 {
-		monthLabel = thaiMonths[req.Month]
-	}
-	financeDesc := fmt.Sprintf("บิลห้อง %s %s %d", room.Number, monthLabel, req.Year)
+	financeDesc := billFinanceDescription(room.Number, req.Month, req.Year)
 
 	finEntry := &models.FinanceEntry{
-		OwnerID:     ownerID,
-		ApartmentID: apartmentID,
-		Type:        models.FinanceTypeIncome,
-		Status:      models.FinanceStatusPending,
-		Category:    "bill",
+		OwnerID:         ownerID,
+		CreatedByUserID: requesterID(r),
+		ApartmentID:     apartmentID,
+		Type:            models.FinanceTypeIncome,
+		Status:          models.FinanceStatusPending,
+		Category:        "bill",
 		Description: financeDesc,
 		BillID:      &bill.ID,
 		RoomID:      &roomOID,
@@ -373,28 +427,18 @@ func (c *BillController) List(w http.ResponseWriter, r *http.Request) {
 }
 
 // ─── GET /bills/{id} ────────────────────────────────────────────────────────
+//
+// Authz: this endpoint lives at /bills/{id} (no apartmentID in path).
+// We first load the bill unscoped to discover its apartment_id, then
+// authz against that — see resolveBillAccess.
 func (c *BillController) Get(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	id, ok := parseObjectIDPath(r, "id")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	bill, err := c.Bills.GetByID(ctx, ownerID, id)
-	if errors.Is(err, repositories.ErrNotFound) {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
-		return
-	}
-	if err != nil {
-		helpers.WriteError(w, http.StatusInternalServerError, "โหลดบิลไม่สำเร็จ", "load_failed")
+	_, bill, ok := c.resolveBillAccess(w, r, id)
+	if !ok {
 		return
 	}
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": bill})
@@ -402,15 +446,18 @@ func (c *BillController) Get(w http.ResponseWriter, r *http.Request) {
 
 // ─── PATCH /bills/{id}/status ───────────────────────────────────────────────
 // Updates the bill status and syncs the linked finance entry.
+//
+// Authz: /bills/{id}/status — apartment members (all 3 roles) can flip
+// status. We resolve via resolveBillAccess which reads the bill's
+// apartment_id and gates on the chokepoint.
 func (c *BillController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
 	id, ok := parseObjectIDPath(r, "id")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, _, ok := c.resolveBillAccess(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -463,10 +510,19 @@ func (c *BillController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
 }
 
+// resolveApartment is the controller's gateway to the authz chokepoint.
+// Returns the APARTMENT'S OWNER user ID (NOT the requester's) so all
+// downstream repo calls (which still filter by owner_id) match data
+// regardless of whether the requester is the founder or a member —
+// members' actions effectively act on behalf of the apartment's
+// principal user.
+//
+// When c.Authz is nil we fall back to the legacy owner-only path so
+// the controller still functions in isolation (e.g. tests).
 func (c *BillController) resolveApartment(
 	w http.ResponseWriter, r *http.Request,
 ) (bson.ObjectID, bson.ObjectID, bool) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return bson.ObjectID{}, bson.ObjectID{}, false
@@ -478,9 +534,125 @@ func (c *BillController) resolveApartment(
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, bson.ObjectID{}, false
+			}
+			log.Printf("authz error apartment=%s requester=%s: %v",
+				apartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, bson.ObjectID{}, false
+		}
+		return decision.OwnerUserID, apartmentID, true
+	}
+
+	// Legacy fallback — pre-multi-user single-owner semantics.
+	if _, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
 		return bson.ObjectID{}, bson.ObjectID{}, false
 	}
-	return ownerID, apartmentID, true
+	return requesterID, apartmentID, true
+}
+
+// resolveBillAccess is the chokepoint for bill-level endpoints that
+// take /bills/{id} (no apartmentId in the path). It:
+//
+//  1. Loads the bill unscoped to discover its apartment_id
+//  2. Runs the apartment chokepoint authz against (requester, apartment_id)
+//  3. Returns (apartmentOwnerID, bill, true) on success
+//
+// Like resolveApartment, the returned ownerID is the APARTMENT'S
+// principal user — so downstream owner-scoped repo calls work for
+// members too. Returns false (and writes the response) on auth fail.
+func (c *BillController) resolveBillAccess(
+	w http.ResponseWriter, r *http.Request, billID bson.ObjectID,
+) (bson.ObjectID, *models.Bill, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	bill, err := c.Bills.GetByIDUnscoped(ctx, billID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดบิลไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, bill.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error bill=%s apartment=%s requester=%s: %v",
+				billID.Hex(), bill.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, bill, true
+	}
+
+	// Legacy fallback: bill.OwnerID must match the requester.
+	if bill.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, bill, true
+}
+
+// buildMeterSnapshots flattens the request's meter readings into the
+// model rows that get upserted into meter_snapshots. Negative usage is
+// clamped to 0 — a reading that went backwards is almost always a typo,
+// not an actual reversal.
+func buildMeterSnapshots(
+	ownerID, apartmentID, roomID bson.ObjectID,
+	req models.CreateBillRequest,
+) []models.MeterSnapshot {
+	out := make([]models.MeterSnapshot, 0, len(req.MeterReadings))
+	for _, mr := range req.MeterReadings {
+		usage := mr.After - mr.Before
+		if usage < 0 {
+			usage = 0
+		}
+		out = append(out, models.MeterSnapshot{
+			OwnerID:     ownerID,
+			ApartmentID: apartmentID,
+			RoomID:      roomID,
+			ItemID:      mr.ItemID,
+			Year:        req.Year,
+			Month:       req.Month,
+			Before:      mr.Before,
+			After:       mr.After,
+			Usage:       usage,
+		})
+	}
+	return out
+}
+
+// billFinanceDescription is the human-readable description copied onto
+// the FinanceEntry row that mirrors a bill. Used by both the create and
+// regenerate paths so the description stays in sync if the room number
+// or month label is ever displayed differently.
+func billFinanceDescription(roomNumber string, month, year int) string {
+	thaiMonths := []string{
+		"", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
+		"ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
+	}
+	monthLabel := ""
+	if month >= 1 && month <= 12 {
+		monthLabel = thaiMonths[month]
+	}
+	return fmt.Sprintf("บิลห้อง %s %s %d", roomNumber, monthLabel, year)
 }

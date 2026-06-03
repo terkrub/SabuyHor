@@ -24,6 +24,8 @@ type Dependencies struct {
 	LineWebhook     *controllers.LineWebhookController
 	BillShare       *controllers.PublicBillShareController
 	BillAttachment  *controllers.PublicBillAttachmentController
+	SlipTest        *controllers.SlipTestController
+	ApartmentMember *controllers.ApartmentMemberController
 	JWTSecret       string
 }
 
@@ -122,6 +124,22 @@ func Register(deps Dependencies) http.Handler {
 	// billId → roomId → linked LINE user.
 	protected("POST /api/bills/{billId}/send-line", deps.LineUser.SendMonthlyBill)
 	protected("POST /api/move-in-bills/{billId}/send-line", deps.LineUser.SendMoveInBill)
+
+	// Owner-side slip verification dry-run — runs the full pipeline
+	// against an uploaded image without persisting / marking bills paid.
+	if deps.SlipTest != nil {
+		protected("POST /api/apartments/{apartmentId}/slip-test", deps.SlipTest.Test)
+	}
+
+	// Apartment members (multi-user access). Role-gated inside each
+	// handler — list visible to all members, mutations gated by Owner
+	// or CoOwner depending on the target role.
+	if deps.ApartmentMember != nil {
+		protected("GET /api/apartments/{apartmentId}/members", deps.ApartmentMember.List)
+		protected("POST /api/apartments/{apartmentId}/members", deps.ApartmentMember.Add)
+		protected("PATCH /api/apartments/{apartmentId}/members/{memberId}", deps.ApartmentMember.UpdateRole)
+		protected("DELETE /api/apartments/{apartmentId}/members/{memberId}", deps.ApartmentMember.Remove)
+	}
 
 	// PUBLIC routes (no JWT) — auth comes from per-request signature/token.
 	mux.HandleFunc("POST /api/line/webhook/{apartmentId}", deps.LineWebhook.Handle)

@@ -39,12 +39,19 @@ export type BillTemplate = {
    *  built-in default (64). Range we expose in the UI: 32–160. */
   logoSize: number
 
-  /** Bank account holder. */
+  /** Bank account holder (Thai name). */
   bankAccountName: string
+  /** Bank account holder (English name). Used as a fallback when the
+   *  slip OCR returns only the English form (e.g. "MR. SOMCHAI..."). */
+  bankAccountNameEn: string
   /** Bank account number. */
   bankAccountNumber: string
-  /** Bank name. */
+  /** Bank name (display). */
   bankName: string
+  /** Numeric Thai bank code (e.g. "014" SCB, "002" BBL). EasySlip
+   *  uses this in its `receiver.bank.id` field — needed for slip
+   *  auto-verification. */
+  bankId: string
 
   /** Late-payment notice, shown in red. */
   dueNotice: string
@@ -55,6 +62,17 @@ export type BillTemplate = {
   qrDataUrl: string
   /** Caption shown below the QR code. */
   qrCaption: string
+  /** Auto-decoded from `qrDataUrl` on save by the backend. Read-only on
+   *  the client — owners can verify the QR decoded correctly. */
+  promptPayId?: string
+  /** "mobile" | "national_id" | "ewallet". */
+  promptPayIdKind?: string
+
+  /** Master switch for the paid auto-verify-and-mark-paid feature.
+   *  Off by default — apartments opt in. When off, inbound slip images
+   *  still get an ack + the AI is paused, but no EasySlip call is made
+   *  and the owner handles the slip manually. */
+  slipVerifyEnabled: boolean
 
   /** Bill line items. */
   items: BillItem[]
@@ -70,12 +88,15 @@ export const DEFAULT_BILL_TEMPLATE: BillTemplate = {
   logoDataUrl: '',
   logoSize: 64,
   bankAccountName: '',
+  bankAccountNameEn: '',
   bankAccountNumber: '',
   bankName: '',
+  bankId: '',
   dueNotice: 'กรุณาชำระภายในวันที่ 5 ของเดือน',
   lateFeeNotice: 'เกินกำหนดปรับวันละ 100 บาท',
   qrDataUrl: '',
   qrCaption: '',
+  slipVerifyEnabled: false,
   items: [
     {
       id: 'water',
@@ -244,12 +265,17 @@ type ServerBillTemplate = {
   logoDataUrl: string
   logoSize?: number
   bankAccountName: string
+  bankAccountNameEn?: string
   bankAccountNumber: string
   bankName: string
+  bankId?: string
   dueNotice: string
   lateFeeNotice: string
   qrDataUrl: string
   qrCaption: string
+  promptPayId?: string
+  promptPayIdKind?: string
+  slipVerifyEnabled?: boolean
   items: ServerBillItem[]
   createdAt?: string
   updatedAt?: string
@@ -265,12 +291,17 @@ function fromServer(t: ServerBillTemplate | null): BillTemplate | null {
     logoDataUrl: t.logoDataUrl ?? '',
     logoSize: t.logoSize && t.logoSize > 0 ? t.logoSize : 64,
     bankAccountName: t.bankAccountName ?? '',
+    bankAccountNameEn: t.bankAccountNameEn ?? '',
     bankAccountNumber: t.bankAccountNumber ?? '',
     bankName: t.bankName ?? '',
+    bankId: t.bankId ?? '',
     dueNotice: t.dueNotice ?? '',
     lateFeeNotice: t.lateFeeNotice ?? '',
     qrDataUrl: t.qrDataUrl ?? '',
     qrCaption: t.qrCaption ?? '',
+    promptPayId: t.promptPayId ?? '',
+    promptPayIdKind: t.promptPayIdKind ?? '',
+    slipVerifyEnabled: !!t.slipVerifyEnabled,
     items: (t.items ?? []).map((it) => ({
       id: it.id || newItemId(),
       label: it.label,
@@ -293,8 +324,11 @@ function toServer(t: BillTemplate): Omit<ServerBillTemplate, 'id' | 'ownerId' | 
     logoDataUrl: t.logoDataUrl,
     logoSize: t.logoSize,
     bankAccountName: t.bankAccountName,
+    bankAccountNameEn: t.bankAccountNameEn,
     bankAccountNumber: t.bankAccountNumber,
     bankName: t.bankName,
+    bankId: t.bankId,
+    slipVerifyEnabled: t.slipVerifyEnabled,
     dueNotice: t.dueNotice,
     lateFeeNotice: t.lateFeeNotice,
     qrDataUrl: t.qrDataUrl,

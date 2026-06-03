@@ -61,8 +61,8 @@ export function ReservationModal({ open, apartmentId, room, onClose, onIssued }:
         if (!alive) return
         if (!t) {
           modal.error({
-            title: 'ยังไม่มีเทมเพลตใบจอง',
-            content: 'กรุณาตั้งค่าเทมเพลตใบจองก่อนสร้างใบจอง',
+            title: 'ยังไม่มีรูปแบบใบจอง',
+            content: 'กรุณาตั้งค่ารูปแบบใบจองก่อนสร้างใบจอง',
             okText: 'ตกลง',
           })
           onClose()
@@ -80,7 +80,7 @@ export function ReservationModal({ open, apartmentId, room, onClose, onIssued }:
         )
       })
       .catch(() => {
-        if (alive) void message.error('โหลดเทมเพลตใบจองไม่สำเร็จ')
+        if (alive) void message.error('โหลดรูปแบบใบจองไม่สำเร็จ')
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -298,7 +298,7 @@ export function ReservationModal({ open, apartmentId, room, onClose, onIssued }:
               ))}
               {items.length === 0 && (
                 <div className="py-2 text-center text-sm text-slate-400">
-                  ยังไม่มีรายการ — แก้ไขเทมเพลตเพื่อเพิ่ม
+                  ยังไม่มีรายการ — แก้ไขรูปแบบเพื่อเพิ่ม
                 </div>
               )}
             </div>

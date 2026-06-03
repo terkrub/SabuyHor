@@ -56,8 +56,10 @@ func (r *RoomLineLinkCodeRepository) Replace(
 	return err
 }
 
-// Consume looks up + atomically deletes a code so it's single-use. Returns
-// ErrNotFound if the code doesn't exist (or expired and was reaped).
+// Consume looks up + atomically deletes a code so it's single-use.
+// Returns ErrNotFound if the code doesn't exist. We no longer filter
+// by expires_at — codes are issued with a 100-year horizon and are
+// considered "valid until owner-rotated or tenant-consumed".
 func (r *RoomLineLinkCodeRepository) Consume(
 	ctx context.Context,
 	apartmentID bson.ObjectID,
@@ -67,7 +69,6 @@ func (r *RoomLineLinkCodeRepository) Consume(
 	err := r.coll.FindOneAndDelete(ctx, bson.M{
 		"apartment_id": apartmentID,
 		"code":         code,
-		"expires_at":   bson.M{"$gt": time.Now().UTC()},
 	}).Decode(&found)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil, ErrNotFound
@@ -78,8 +79,9 @@ func (r *RoomLineLinkCodeRepository) Consume(
 	return &found, nil
 }
 
-// GetActiveByRoom returns the active code for a room (for displaying it back
-// to the owner) or (nil, nil) if none.
+// GetActiveByRoom returns the current code for a room (for displaying
+// it back to the owner) or (nil, nil) if none. No expires_at filter —
+// see comment on Consume above.
 func (r *RoomLineLinkCodeRepository) GetActiveByRoom(
 	ctx context.Context,
 	ownerID, apartmentID, roomID bson.ObjectID,
@@ -89,7 +91,6 @@ func (r *RoomLineLinkCodeRepository) GetActiveByRoom(
 		"owner_id":     ownerID,
 		"apartment_id": apartmentID,
 		"room_id":      roomID,
-		"expires_at":   bson.M{"$gt": time.Now().UTC()},
 	}).Decode(&c)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil, nil
@@ -98,6 +99,25 @@ func (r *RoomLineLinkCodeRepository) GetActiveByRoom(
 		return nil, err
 	}
 	return &c, nil
+}
+
+// DeleteByRoom removes the active code (if any) for a single room.
+// Called when the room changes tenants — the old code shouldn't be
+// usable by the incoming tenant, who'll need a freshly-generated one.
+// Returns the number of codes deleted (0 or 1).
+func (r *RoomLineLinkCodeRepository) DeleteByRoom(
+	ctx context.Context,
+	ownerID, apartmentID, roomID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"room_id":      roomID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
 }
 
 func (r *RoomLineLinkCodeRepository) DeleteByApartment(

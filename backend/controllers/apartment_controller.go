@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,26 @@ type ApartmentController struct {
 	Rooms         *repositories.RoomRepository
 	Finance       *repositories.FinanceRepository
 	BillTemplates *repositories.BillTemplateRepository
+	// Members + Authz are populated in main.go after construction.
+	// Optional — when nil, List/Get fall back to owner-only behavior
+	// (pre-multi-user semantics).
+	Members *repositories.ApartmentMemberRepository
+	Authz   *helpers.ApartmentAuthz
+	// Full-cascade repositories. All optional — Delete logs and skips
+	// any nil entry. Wired in main.go. The list mirrors every
+	// apartment-scoped collection in the data model; missing one
+	// here leaves orphans on apartment delete.
+	Bills              *repositories.BillRepository
+	MoveInBills        *repositories.MoveInBillRepository
+	Reservations       *repositories.ReservationRepository
+	Meters             *repositories.MeterReadingRepository
+	MoveInTemplates    *repositories.MoveInTemplateRepository
+	ReservationTemplates *repositories.ReservationTemplateRepository
+	LineSettings       *repositories.ApartmentLineSettingsRepository
+	LineUsers          *repositories.ApartmentLineUserRepository
+	LineLinkCodes      *repositories.RoomLineLinkCodeRepository
+	BillAttachments    *repositories.BillAttachmentRepository
+	MoveOutRequests    *repositories.MoveOutRequestRepository
 }
 
 func NewApartmentController(
@@ -35,9 +56,12 @@ func NewApartmentController(
 	}
 }
 
-// List returns only apartments owned by the authenticated user.
+// List returns apartments the user can access — apartments they own
+// AND apartments they're a member of. Each item carries `myRole` so
+// the frontend can gate owner-only UI. Falls back to owner-only when
+// member-access plumbing isn't wired (backward compat).
 func (c *ApartmentController) List(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
@@ -45,16 +69,52 @@ func (c *ApartmentController) List(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	items, err := c.Apartments.ListByOwner(ctx, ownerID)
+	var items []models.Apartment
+	memberRoleByApartment := map[bson.ObjectID]models.ApartmentRole{}
+
+	if c.Members != nil {
+		// Multi-user path: union of owned + member-of. We list MEMBER
+		// rows (not just IDs) in one query so we get the role for
+		// each membership in the same pass — kills the previous N+1
+		// where each apartment id triggered a separate role lookup.
+		myMemberships, listErr := c.Members.ListRolesForUser(ctx, requesterID)
+		if listErr != nil {
+			// Log but don't fail — partial result (just owned
+			// apartments) is better than a 500 for an arguably
+			// non-critical membership read.
+			log.Printf("warning: load memberships for user=%s failed: %v",
+				requesterID.Hex(), listErr)
+		}
+		memberApartmentIDs := make([]bson.ObjectID, 0, len(myMemberships))
+		for _, m := range myMemberships {
+			memberApartmentIDs = append(memberApartmentIDs, m.ApartmentID)
+			memberRoleByApartment[m.ApartmentID] = m.Role
+		}
+		items, err = c.Apartments.ListAccessible(ctx, requesterID, memberApartmentIDs)
+	} else {
+		items, err = c.Apartments.ListByOwner(ctx, requesterID)
+	}
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดรายการหอพักไม่สำเร็จ", "list_failed")
 		return
 	}
+
+	// Stamp myRole on each row.
+	for i := range items {
+		if items[i].OwnerID == requesterID {
+			items[i].MyRole = models.RoleOwner
+		} else if role, ok := memberRoleByApartment[items[i].ID]; ok {
+			items[i].MyRole = role
+		}
+	}
+
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// Get returns one apartment when the requester is owner OR member.
+// Sets MyRole on the response so the frontend can gate UI.
 func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
@@ -67,15 +127,34 @@ func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	a, err := c.Apartments.GetOwned(ctx, ownerID, id)
+	// Multi-user path goes through the chokepoint helper, which returns
+	// the apartment + the requester's role.
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, id)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return
+			}
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return
+		}
+		decision.Apartment.MyRole = decision.Role
+		helpers.WriteJSON(w, http.StatusOK, decision.Apartment)
+		return
+	}
+
+	// Legacy owner-only path.
+	a, err := c.Apartments.GetOwned(ctx, requesterID, id)
 	if errors.Is(err, repositories.ErrNotFound) {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
 		return
 	}
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลหอพักไม่สำเร็จ", "get_failed")
 		return
 	}
+	a.MyRole = models.RoleOwner
 	helpers.WriteJSON(w, http.StatusOK, a)
 }
 
@@ -151,11 +230,16 @@ func (c *ApartmentController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError, "สร้างหอพักไม่สำเร็จ", "create_failed")
 		return
 	}
+	// Stamp myRole = owner — the creator is always the founder. Without
+	// this, a freshly-created apartment's response lacks myRole and the
+	// frontend renders it as if the user had no role (hides every
+	// owner-only button until the next /apartments fetch).
+	a.MyRole = models.RoleOwner
 	helpers.WriteJSON(w, http.StatusCreated, a)
 }
 
 func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
@@ -175,17 +259,40 @@ func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Load the existing record so we can validate cross-field invariants
-	// (available_rooms <= total_rooms) regardless of which fields the client
-	// chose to send in the patch.
-	current, err := c.Apartments.GetOwned(ctx, ownerID, id)
-	if errors.Is(err, repositories.ErrNotFound) {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
-		return
-	}
-	if err != nil {
-		helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลหอพักไม่สำเร็จ", "get_failed")
-		return
+	// Authz chokepoint: Owner or CoOwner can edit apartment metadata.
+	// Manager cannot — they have operational access but the apartment's
+	// name/address/rates are above their pay grade. Falls back to the
+	// legacy owner-only path when Authz isn't wired (shouldn't happen
+	// in prod but keeps the controller safe in isolation tests).
+	var current *models.Apartment
+	var ownerID bson.ObjectID
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, id)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return
+			}
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return
+		}
+		if !helpers.CanEditApartmentMeta(decision) {
+			helpers.WriteError(w, http.StatusForbidden, "คุณไม่มีสิทธิ์แก้ไขข้อมูลหอพัก", "forbidden")
+			return
+		}
+		current = decision.Apartment
+		ownerID = decision.OwnerUserID
+	} else {
+		current, err = c.Apartments.GetOwned(ctx, requesterID, id)
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+			return
+		}
+		if err != nil {
+			helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลหอพักไม่สำเร็จ", "get_failed")
+			return
+		}
+		ownerID = requesterID
 	}
 
 	set := bson.M{}
@@ -273,11 +380,35 @@ func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
 		_ = c.BillTemplates.UpdateRentPrice(ctx, ownerID, id, float64(*req.MonthlyRate))
 	}
 
+	// Stamp myRole on the response so the frontend doesn't have to
+	// re-fetch /apartments/{id} after an edit to refresh its
+	// permission gates.
+	a.MyRole = c.resolveRoleForResponse(requesterID, ownerID, id, ctx)
 	helpers.WriteJSON(w, http.StatusOK, a)
 }
 
+// resolveRoleForResponse computes the requester's effective role for an
+// apartment using cached state — used to stamp MyRole on responses that
+// follow a write (Update). The chokepoint helper has the canonical
+// logic; this is just a thin wrapper that handles the "I just updated
+// this" case where requester == owner.
+func (c *ApartmentController) resolveRoleForResponse(
+	requesterID, ownerID, apartmentID bson.ObjectID,
+	ctx context.Context,
+) models.ApartmentRole {
+	if requesterID == ownerID {
+		return models.RoleOwner
+	}
+	if c.Members != nil {
+		if m, _ := c.Members.GetByApartmentAndUser(ctx, apartmentID, requesterID); m != nil {
+			return m.Role
+		}
+	}
+	return ""
+}
+
 func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
@@ -290,21 +421,48 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	// Verify ownership up-front so we can't delete rooms of an apartment
-	// that doesn't exist or belongs to someone else.
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, id); err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
-			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
+	// Delete apartment is OWNER-ONLY — even CoOwners cannot wipe out
+	// the apartment they help run. Authz chokepoint enforces this; the
+	// legacy path falls through to GetOwned which only matches owners
+	// anyway.
+	var ownerID bson.ObjectID
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, id)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return
+			}
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
 			return
 		}
-		helpers.WriteError(w, http.StatusInternalServerError, "ลบหอพักไม่สำเร็จ", "delete_failed")
-		return
+		if !helpers.CanDeleteApartment(decision) {
+			helpers.WriteError(w, http.StatusForbidden, "เฉพาะเจ้าของหอเท่านั้นที่ลบหอพักได้", "forbidden")
+			return
+		}
+		ownerID = decision.OwnerUserID
+	} else {
+		if _, err := c.Apartments.GetOwned(ctx, requesterID, id); err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return
+			}
+			helpers.WriteError(w, http.StatusInternalServerError, "ลบหอพักไม่สำเร็จ", "delete_failed")
+			return
+		}
+		ownerID = requesterID
 	}
 
-	// Cascade: remove child rooms and finance entries first so the apartment
-	// never ends up half-deleted. Every delete below is scoped by owner_id,
-	// so a compromised client cannot wipe someone else's data even if they
-	// managed to guess an apartment id.
+	// Full cascade: every apartment-scoped collection in the data model
+	// gets its rows removed before we delete the apartment doc itself.
+	// Two failure-mode tiers:
+	//   - Rooms + Finance: hard-fail (return 500). These are core
+	//     records the user definitely doesn't want partially-deleted.
+	//   - Everything else: best-effort. Log a warning and continue;
+	//     orphan rows are residue, not a correctness issue (the
+	//     apartment they reference is gone). Failing the request would
+	//     leave the apartment AND its rooms deleted with a confusing
+	//     500 — worse UX than leaving some orphans behind for cleanup.
 	if _, err := c.Rooms.DeleteByApartment(ctx, ownerID, id); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "ลบห้องในหอพักไม่สำเร็จ", "delete_failed")
 		return
@@ -312,6 +470,53 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	if _, err := c.Finance.DeleteByApartment(ctx, ownerID, id); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "ลบรายการการเงินไม่สำเร็จ", "delete_failed")
 		return
+	}
+
+	// Best-effort sub-cascades — each repo is optional, each failure
+	// logs but does not fail the parent delete.
+	bestEffort := func(name string, fn func() error) {
+		if err := fn(); err != nil {
+			log.Printf("warning: cascade-delete %s apartment=%s err=%v", name, id.Hex(), err)
+		}
+	}
+	if c.Members != nil {
+		bestEffort("apartment_members", func() error { _, err := c.Members.DeleteByApartment(ctx, id); return err })
+	}
+	if c.Bills != nil {
+		bestEffort("bills", func() error { _, err := c.Bills.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.MoveInBills != nil {
+		bestEffort("move_in_bills", func() error { _, err := c.MoveInBills.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.Reservations != nil {
+		bestEffort("reservations", func() error { _, err := c.Reservations.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.Meters != nil {
+		bestEffort("meter_readings", func() error { _, err := c.Meters.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.BillTemplates != nil {
+		bestEffort("bill_templates", func() error { _, err := c.BillTemplates.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.MoveInTemplates != nil {
+		bestEffort("move_in_templates", func() error { _, err := c.MoveInTemplates.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.ReservationTemplates != nil {
+		bestEffort("reservation_templates", func() error { _, err := c.ReservationTemplates.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LineSettings != nil {
+		bestEffort("line_settings", func() error { _, err := c.LineSettings.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LineUsers != nil {
+		bestEffort("line_users", func() error { _, err := c.LineUsers.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LineLinkCodes != nil {
+		bestEffort("line_link_codes", func() error { _, err := c.LineLinkCodes.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.BillAttachments != nil {
+		bestEffort("bill_attachments", func() error { _, err := c.BillAttachments.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.MoveOutRequests != nil {
+		bestEffort("move_out_requests", func() error { _, err := c.MoveOutRequests.DeleteByApartment(ctx, id); return err })
 	}
 
 	if err := c.Apartments.DeleteOwned(ctx, ownerID, id); err != nil {

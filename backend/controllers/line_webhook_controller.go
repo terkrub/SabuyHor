@@ -42,6 +42,10 @@ type LineWebhookController struct {
 	// the webhook keeps its original "please type a 6-digit code" reply for
 	// free-text messages.
 	AI *LineAIHandler
+	// SlipVerifier is optional. When wired, inbound images with a QR
+	// code kick off EasySlip verification + bill-match-and-mark-paid.
+	// nil falls back to the simple "ack and pause AI" path.
+	SlipVerifier *SlipVerifier
 }
 
 func NewLineWebhookController(
@@ -50,13 +54,15 @@ func NewLineWebhookController(
 	codes *repositories.RoomLineLinkCodeRepository,
 	events *repositories.LineWebhookEventRepository,
 	ai *LineAIHandler,
+	slipVerifier *SlipVerifier,
 ) *LineWebhookController {
 	return &LineWebhookController{
-		Settings: settings,
-		Users:    users,
-		Codes:    codes,
-		Events:   events,
-		AI:       ai,
+		Settings:     settings,
+		Users:        users,
+		Codes:        codes,
+		Events:       events,
+		AI:           ai,
+		SlipVerifier: slipVerifier,
 	}
 }
 
@@ -215,7 +221,7 @@ func (c *LineWebhookController) handleMessage(
 			user.AIPausedUntil != nil && user.AIPausedUntil.After(time.Now()) {
 			return
 		}
-		go c.runImageQRDetect(settings.ApartmentID, ev.Source.UserID, ev.Message.ID, settings.ChannelAccessToken)
+		go c.runImageQRDetect(settings.OwnerID, settings.ApartmentID, ev.Source.UserID, ev.Message.ID, settings.ChannelAccessToken)
 		return
 	}
 
@@ -289,16 +295,23 @@ func (c *LineWebhookController) runAIReply(
 }
 
 // runImageQRDetect downloads an inbound LINE image and scans it locally
-// for a QR code. Replies via Push when one is found; silent otherwise so
-// stickers/selfies/non-payment images don't get a bot ack.
+// for a QR code. When a QR is found AND the tenant is room-linked:
 //
-// Phase 2 (EasySlip verification) hooks in here once a QR is detected —
-// the decoded payload is the input EasySlip expects.
+//  1. Pauses the AI for this user for 15 minutes so the bot stops
+//     replying to any follow-up text ("ห้อง 101 ค่าน้ำ", "แบ่งจ่ายสองเดือน").
+//     The owner takes over in OA Manager.
+//  2. Hands off to SlipVerifier (if wired) which calls EasySlip,
+//     verifies receiver, matches against unpaid bills, and pushes the
+//     appropriate ack message based on the outcome. Falls back to a
+//     generic ack when SlipVerifier isn't wired.
+//
+// Unlinked tenants: silently drop. They haven't completed onboarding;
+// the owner has no room to credit the payment to anyway.
 func (c *LineWebhookController) runImageQRDetect(
-	apartmentID bson.ObjectID,
+	ownerID, apartmentID bson.ObjectID,
 	lineUserID, messageID, accessToken string,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	client := helpers.NewLineClient(accessToken)
@@ -322,9 +335,48 @@ func (c *LineWebhookController) runImageQRDetect(
 		return
 	}
 
-	// Phase 1 ack. Phase 2 will replace this with EasySlip verification
-	// + automatic bill-status update.
-	reply := "ขอบคุณค่ะ ได้รับสลิปแล้ว 🧾\nระบบกำลังตรวจสอบรายการให้ค่ะ"
+	// Gate on room-link: unlinked tenants have nothing for the owner to
+	// credit the payment to. Skip the whole flow.
+	user, err := c.Users.Get(ctx, apartmentID, lineUserID)
+	if err != nil || user == nil || user.RoomID == nil {
+		log.Printf("slip from unlinked user — skipping apartment=%s line=%s",
+			apartmentID.Hex(), lineUserID)
+		return
+	}
+
+	// Pause AI for 15 min so the bot doesn't try to chat with the
+	// tenant's follow-up text. Owner handles via OA Manager (or the
+	// SlipVerifier auto-pay path settles things in seconds).
+	until := time.Now().Add(15 * time.Minute)
+	if _, err := c.Users.SetAIPause(ctx, apartmentID, lineUserID, until); err != nil {
+		log.Printf("slip pause-ai error apartment=%s line=%s: %v",
+			apartmentID.Hex(), lineUserID, err)
+	}
+
+	// Hand off to the verifier only when (a) it's wired (EasySlip key
+	// configured) AND (b) this apartment has opted in to the paid
+	// auto-verify feature. The verifier owns the LINE ack from here.
+	if c.SlipVerifier != nil && c.SlipVerifier.FeatureEnabled(ctx, ownerID, apartmentID) {
+		_, err := c.SlipVerifier.NewSlipReceived(ctx, SlipIntake{
+			OwnerID:     ownerID,
+			ApartmentID: apartmentID,
+			RoomID:      *user.RoomID,
+			LineUserID:  lineUserID,
+			MessageID:   messageID,
+			QRPayload:   payload,
+			AccessToken: accessToken,
+		})
+		if err != nil {
+			log.Printf("slip intake error apartment=%s line=%s: %v",
+				apartmentID.Hex(), lineUserID, err)
+		}
+		return
+	}
+
+	// Auto-verify is OFF (or EasySlip not configured): just ack the
+	// slip + the AI pause we already set lets the owner handle it
+	// manually in OA Manager.
+	reply := "ขอบคุณค่ะ ได้รับสลิปแล้ว 🧾\nเจ้าของหอจะตรวจสอบและตอบกลับเร็วๆ นี้นะคะ"
 	if err := client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)}); err != nil {
 		log.Printf("image ack push error apartment=%s line=%s: %v",
 			apartmentID.Hex(), lineUserID, err)

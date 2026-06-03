@@ -25,13 +25,17 @@ type BillTemplateSnapshot struct {
 	ContactLine       string `bson:"contact_line"        json:"contactLine"`
 	LogoDataURL       string `bson:"logo_data_url"       json:"logoDataUrl"`
 	LogoSize          int    `bson:"logo_size"           json:"logoSize"`
-	BankAccountName   string `bson:"bank_account_name"   json:"bankAccountName"`
-	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`
-	BankName          string `bson:"bank_name"           json:"bankName"`
-	DueNotice         string `bson:"due_notice"          json:"dueNotice"`
-	LateFeeNotice     string `bson:"late_fee_notice"     json:"lateFeeNotice"`
-	QrDataURL         string `bson:"qr_data_url"         json:"qrDataUrl"`
-	QrCaption         string `bson:"qr_caption"          json:"qrCaption"`
+	BankAccountName   string `bson:"bank_account_name"            json:"bankAccountName"`
+	BankAccountNameEn string `bson:"bank_account_name_en,omitempty" json:"bankAccountNameEn,omitempty"`
+	BankAccountNumber string `bson:"bank_account_number"          json:"bankAccountNumber"`
+	BankName          string `bson:"bank_name"                    json:"bankName"`
+	BankID            string `bson:"bank_id,omitempty"            json:"bankId,omitempty"`
+	DueNotice         string `bson:"due_notice"                   json:"dueNotice"`
+	LateFeeNotice     string `bson:"late_fee_notice"              json:"lateFeeNotice"`
+	QrDataURL         string `bson:"qr_data_url"                  json:"qrDataUrl"`
+	QrCaption         string `bson:"qr_caption"                   json:"qrCaption"`
+	PromptPayID       string `bson:"prompt_pay_id,omitempty"      json:"promptPayId,omitempty"`
+	PromptPayIDKind   string `bson:"prompt_pay_id_kind,omitempty" json:"promptPayIdKind,omitempty"`
 }
 
 // Bill is a persisted, fully-calculated invoice for a single room in a single
@@ -61,6 +65,9 @@ type Bill struct {
 
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
+	// CreatedByUserID is the actor — distinct from OwnerID. See
+	// FinanceEntry.CreatedByUserID for the full rationale.
+	CreatedByUserID bson.ObjectID `bson:"created_by_user_id,omitempty" json:"createdByUserId,omitempty"`
 }
 
 // CreateBillRequest is the payload for POST /apartments/{apartmentId}/bills.

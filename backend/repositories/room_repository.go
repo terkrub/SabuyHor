@@ -79,6 +79,23 @@ func (r *RoomRepository) ListByApartment(
 	return out, cur.Err()
 }
 
+// GetByIDUnscoped fetches a room by _id without owner-scoping. Used
+// by controllers that operate on /rooms/{id} (no apartmentID in path):
+// they need to read the room first to learn its apartment_id, then run
+// the authz chokepoint against that. Never call directly from a
+// handler without an authz check downstream.
+func (r *RoomRepository) GetByIDUnscoped(ctx context.Context, id bson.ObjectID) (*models.Room, error) {
+	var rm models.Room
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&rm)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rm, nil
+}
+
 func (r *RoomRepository) GetOwned(
 	ctx context.Context,
 	ownerID, id bson.ObjectID,

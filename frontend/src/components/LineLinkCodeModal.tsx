@@ -8,7 +8,6 @@ import {
   Space,
   Typography,
 } from 'antd'
-import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import {
   lineLinkCodesApi,
@@ -89,8 +88,7 @@ export function LineLinkCodeModal({ open, apartmentId, room, onClose }: Props) {
     ? `สวัสดีคุณ ${tenantName} 🏠\n\n` +
       `กรุณาเพิ่มเพื่อน LINE: ${officialId}\n` +
       (friendUrl ? `${friendUrl}\n\n` : '\n') +
-      `แล้วพิมพ์รหัสนี้ในแชท: ${code.code}\n` +
-      `(รหัสหมดอายุ: ${dayjs(code.expiresAt).format('DD/MM/YYYY HH:mm')})`
+      `แล้วพิมพ์รหัสนี้ในแชท: ${code.code}`
     : ''
 
   return (
@@ -130,7 +128,7 @@ export function LineLinkCodeModal({ open, apartmentId, room, onClose }: Props) {
               {code.code}
             </div>
             <Text type="secondary" className="text-xs">
-              หมดอายุ: {dayjs(code.expiresAt).format('DD/MM/YYYY HH:mm')}
+              ใช้ได้จนกว่าผู้เช่าจะพิมพ์ในแชท หรือคุณกด "สร้างรหัสใหม่"
             </Text>
           </div>
 

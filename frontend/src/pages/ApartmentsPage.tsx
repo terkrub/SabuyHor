@@ -12,6 +12,7 @@ import {
   PrinterOutlined,
   ThunderboltOutlined,
   ExperimentOutlined,
+  TeamOutlined,
 } from "@ant-design/icons";
 import {
   App as AntApp,
@@ -294,6 +295,14 @@ export function ApartmentsPage() {
                       ห้อง
                     </Button>
                   </Link>,
+                  <Link
+                    key="create-bill"
+                    to={`/apartments/${a.id}/bill-template?tab=generate`}
+                  >
+                    <Button type="text" icon={<PlusOutlined />}>
+                      สร้างบิล
+                    </Button>
+                  </Link>,
                   <Link key="finance" to={`/apartments/${a.id}/finance`}>
                     <Button type="text" icon={<DollarCircleOutlined />}>
                       การเงิน
@@ -318,7 +327,7 @@ export function ApartmentsPage() {
                         {
                           key: "bill-template",
                           icon: <PrinterOutlined />,
-                          label: "เทมเพลตบิลรายเดือน",
+                          label: "รูปแบบบิลรายเดือน",
                           onClick: () => {
                             navigate(`/apartments/${a.id}/bill-template`);
                           },
@@ -326,7 +335,7 @@ export function ApartmentsPage() {
                         {
                           key: "reservation-template",
                           icon: <FormOutlined />,
-                          label: "เทมเพลตใบจอง",
+                          label: "รูปแบบใบจอง",
                           onClick: () => {
                             navigate(`/apartments/${a.id}/reservation-template`);
                           },
@@ -334,7 +343,7 @@ export function ApartmentsPage() {
                         {
                           key: "move-in-template",
                           icon: <LoginOutlined />,
-                          label: "เทมเพลตบิลแรกเข้า",
+                          label: "รูปแบบบิลแรกเข้า",
                           onClick: () => {
                             navigate(`/apartments/${a.id}/move-in-template`);
                           },
@@ -354,20 +363,53 @@ export function ApartmentsPage() {
                             navigate(`/apartments/${a.id}/line-users`);
                           },
                         },
-                        { type: "divider" },
                         {
-                          key: "edit",
-                          icon: <EditOutlined />,
-                          label: "แก้ไขข้อมูลหอพัก",
-                          onClick: () => openEdit(a),
+                          key: "slip-test",
+                          label: <span><span className="mr-1 text-[#1677ff]">●</span>ทดสอบตรวจสอบสลิป</span>,
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/slip-test`);
+                          },
                         },
                         {
-                          key: "delete",
-                          icon: <DeleteOutlined />,
-                          label: "ลบหอพัก",
-                          danger: true,
-                          onClick: () => handleDelete(a),
+                          key: "members",
+                          icon: <TeamOutlined />,
+                          label: (
+                            <span>
+                              สมาชิก
+                              {a.myRole && a.myRole !== "owner" && (
+                                <span className="ml-1 text-xs text-slate-400">
+                                  ({a.myRole === "co_owner" ? "เจ้าของร่วม" : "ผู้จัดการ"})
+                                </span>
+                              )}
+                            </span>
+                          ),
+                          onClick: () => {
+                            navigate(`/apartments/${a.id}/members`);
+                          },
                         },
+                        { type: "divider" as const },
+                        // "แก้ไขข้อมูลหอพัก" — Owner + CoOwner only.
+                        // Missing myRole = unknown role = HIDE (safe
+                        // default: never show a destructive button
+                        // when we can't verify permission).
+                        ...((a.myRole === "owner" || a.myRole === "co_owner")
+                          ? [{
+                              key: "edit",
+                              icon: <EditOutlined />,
+                              label: "แก้ไขข้อมูลหอพัก",
+                              onClick: () => openEdit(a),
+                            }]
+                          : []),
+                        // "ลบหอพัก" — Owner ONLY. Missing myRole = HIDE.
+                        ...((a.myRole === "owner")
+                          ? [{
+                              key: "delete",
+                              icon: <DeleteOutlined />,
+                              label: "ลบหอพัก",
+                              danger: true,
+                              onClick: () => handleDelete(a),
+                            }]
+                          : []),
                       ],
                     }}
                   >

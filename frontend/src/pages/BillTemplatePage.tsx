@@ -22,17 +22,20 @@ import {
   Input,
   InputNumber,
   Row,
+  Select,
   Skeleton,
   Slider,
   Space,
+  Switch,
   Tabs,
   Tooltip,
   Typography,
   Upload,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { apartments, type Apartment } from '../lib/apartments'
+import { extractPromptPayFromDataUrl } from '../lib/promptpay'
 import {
   billTemplateApi,
   computeLineTotal,
@@ -48,6 +51,170 @@ import { BillPrintView } from '../components/BillPrintView'
 import { BillGeneratorPanel } from '../components/BillGeneratorPanel'
 
 const { Title, Paragraph, Text } = Typography
+
+// Thai bank codes used by EasySlip in `receiver.bank.id`. Listed roughly
+// in descending order of how often we'd expect Thai apartment owners to
+// receive transfers — common consumer banks first, then specialty banks.
+// Codes are the official Bank of Thailand 3-digit identifiers.
+type ThaiBank = { code: string; thai: string; english: string }
+const THAI_BANKS: ThaiBank[] = [
+  { code: '002', thai: 'ธนาคารกรุงเทพ', english: 'BBL' },
+  { code: '004', thai: 'ธนาคารกสิกรไทย', english: 'KBank' },
+  { code: '006', thai: 'ธนาคารกรุงไทย', english: 'KTB' },
+  { code: '011', thai: 'ทหารไทยธนชาต', english: 'TTB' },
+  { code: '014', thai: 'ธนาคารไทยพาณิชย์', english: 'SCB' },
+  { code: '025', thai: 'ธนาคารกรุงศรีอยุธยา', english: 'Krungsri' },
+  { code: '030', thai: 'ธนาคารออมสิน', english: 'GSB' },
+  { code: '022', thai: 'ซีไอเอ็มบีไทย', english: 'CIMB Thai' },
+  { code: '024', thai: 'ยูโอบี', english: 'UOB' },
+  { code: '029', thai: 'อาคารสงเคราะห์', english: 'GHB' },
+  { code: '034', thai: 'ธ.ก.ส.', english: 'BAAC' },
+  { code: '069', thai: 'เกียรตินาคินภัทร', english: 'KKP' },
+  { code: '070', thai: 'ไอซีบีซี (ไทย)', english: 'ICBC' },
+  { code: '067', thai: 'ทิสโก้', english: 'TISCO' },
+  { code: '073', thai: 'แลนด์ แอนด์ เฮ้าส์', english: 'LH Bank' },
+  { code: '098', thai: 'ธพว.', english: 'SME Bank' },
+  { code: '020', thai: 'สแตนดาร์ดชาร์เตอร์ด', english: 'SCBT' },
+  { code: '071', thai: 'ซิตี้แบงก์', english: 'Citibank' },
+]
+
+function promptPayKindLabel(kind: string | undefined): string {
+  switch (kind) {
+    case 'mobile':
+      return 'เบอร์โทร'
+    case 'national_id':
+      return 'เลขบัตรประชาชน'
+    case 'ewallet':
+      return 'e-Wallet'
+    default:
+      return 'PromptPay'
+  }
+}
+
+// SlipVerifyReadiness — master switch + checklist for the paid auto-
+// verify feature. The toggle is the primary control; the checklist
+// below it shows whether the data on this page is enough for the
+// feature to actually do something. Three visual states:
+//
+//   - OFF: gray, neutral wording — bot will still receive slips and let
+//     owner handle manually.
+//   - ON + missing pieces: amber warning, checklist shows what's left.
+//   - ON + complete: green confirmation.
+function SlipVerifyReadiness({
+  tpl,
+  onToggle,
+}: {
+  tpl: BillTemplate
+  onToggle: (next: boolean) => void
+}) {
+  const hasName = !!(tpl.bankAccountName.trim() || tpl.bankAccountNameEn.trim())
+  const hasBank = !!tpl.bankId
+  const hasAccount = !!tpl.bankAccountNumber.trim()
+  const hasPromptPay = !!tpl.promptPayId
+  // EasySlip's pairings need one identity + a name.
+  const dataReady = hasName && (hasPromptPay || (hasBank && hasAccount) || hasAccount)
+  const enabled = tpl.slipVerifyEnabled
+
+  const tone: 'success' | 'warning' | 'idle' = !enabled
+    ? 'idle'
+    : dataReady
+      ? 'success'
+      : 'warning'
+
+  const palette = {
+    success: {
+      bg: '#dcfce7',
+      border: '#16a34a',
+      title: 'พร้อมใช้งาน — ระบบจะตรวจสอบสลิปและมาร์คบิลให้อัตโนมัติ',
+    },
+    warning: {
+      bg: '#fef3c7',
+      border: '#d97706',
+      title: 'เปิดอยู่ แต่ข้อมูลยังไม่ครบ — กรอกข้อมูลด้านบนให้ครบก่อน',
+    },
+    idle: {
+      bg: '#f1f5f9',
+      border: '#94a3b8',
+      title: 'ปิดอยู่ — เจ้าของหอจะตรวจสอบสลิปเองในแชท LINE',
+    },
+  }[tone]
+
+  return (
+    <div
+      style={{
+        background: palette.bg,
+        borderLeft: `3px solid ${palette.border}`,
+        borderRadius: 6,
+        padding: '12px 14px',
+      }}
+    >
+      {/* Master switch row */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Text strong style={{ fontSize: 14 }}>
+            🔐 ตรวจสอบสลิปอัตโนมัติและมาร์คบิลให้
+          </Text>
+          <div>
+            <Text type="secondary" className="text-[11px]">
+              ฟีเจอร์เสริม (Premium)
+            </Text>
+          </div>
+        </div>
+        <Switch
+          checked={enabled}
+          onChange={onToggle}
+          checkedChildren="เปิด"
+          unCheckedChildren="ปิด"
+        />
+      </div>
+
+      <div
+        style={{
+          marginTop: 10,
+          padding: '8px 10px',
+          background: '#ffffff80',
+          borderRadius: 4,
+          fontSize: 12,
+        }}
+      >
+        <Text strong style={{ color: palette.border, display: 'block' }}>
+          {palette.title}
+        </Text>
+        {enabled && (
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+            <ChecklistItem ok={hasBank} label="ธนาคาร" />
+            <ChecklistItem ok={hasAccount} label="เลขบัญชี" />
+            <ChecklistItem ok={hasName} label="ชื่อบัญชี (ไทย/อังกฤษ อย่างน้อย 1)" />
+            <ChecklistItem ok={hasPromptPay} label="QR พร้อมเพย์" optional />
+          </div>
+        )}
+        {!enabled && (
+          <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+            เมื่อเปิดใช้งาน ระบบจะใช้ EasySlip ตรวจผู้รับเงินในสลิปกับข้อมูลด้านบน
+            และมาร์คบิลที่ยอดตรงกันให้อัตโนมัติ — รองรับการแบ่งจ่ายหลายบิลด้วย
+          </Text>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ChecklistItem({
+  ok,
+  label,
+  optional,
+}: {
+  ok: boolean
+  label: string
+  optional?: boolean
+}) {
+  return (
+    <span style={{ color: ok ? '#16a34a' : '#94a3b8' }}>
+      {ok ? '✓' : '○'} {label}
+      {optional && <span style={{ color: '#94a3b8' }}> (ทางเลือก)</span>}
+    </span>
+  )
+}
 
 const thb = new Intl.NumberFormat('th-TH', {
   style: 'decimal',
@@ -92,10 +259,17 @@ export function BillTemplatePage() {
   const navigate = useNavigate()
   const { message } = AntApp.useApp()
 
+  // `?tab=generate` lets external buttons (BillHistory / Apartments /
+  // Rooms) deep-link straight to the "สร้างบิล" tab so owners don't have
+  // to click into edit-config first. Default stays "edit" for the
+  // legacy in-card entry that comes from the More dropdown.
+  const [searchParams] = useSearchParams()
+  const initialTab = searchParams.get('tab') === 'generate' ? 'generate' : 'edit'
+
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<BillTemplate | null>(null)
   const [saving, setSaving] = useState(false)
-  const [activeTab, setActiveTab] = useState('edit')
+  const [activeTab, setActiveTab] = useState(initialTab)
   const initialRef = useRef<BillTemplate | null>(null)
   const [generatedBills, setGeneratedBills] = useState<GeneratedBill[] | null>(null)
 
@@ -193,7 +367,27 @@ export function BillTemplatePage() {
     try {
       const raw = await fileToDataUrl(file)
       const resized = await resizeImage(raw, maxW, maxH)
-      update({ [field]: resized })
+      // For QR uploads we ALSO decode the EMV TLV inside the QR
+      // immediately so the slip-verification panel can show the owner
+      // the auto-detected PromptPay ID without waiting for save. Decode
+      // is done from the resized data URL (300x300 is plenty of pixels
+      // for jsqr). Failures here are silent — the user can still save
+      // and let the server's own decoder run as a fallback.
+      if (field === 'qrDataUrl') {
+        const pp = await extractPromptPayFromDataUrl(resized).catch(() => null)
+        update({
+          qrDataUrl: resized,
+          promptPayId: pp?.value ?? '',
+          promptPayIdKind: pp?.kind ?? '',
+        })
+        if (pp) {
+          void message.success('อ่านเลขพร้อมเพย์จาก QR สำเร็จ')
+        } else {
+          void message.warning('อ่าน QR ไม่ออก — ตรวจสอบความคมชัดของรูป')
+        }
+      } else {
+        update({ [field]: resized })
+      }
     } catch {
       void message.error('อัปโหลดรูปไม่สำเร็จ')
     }
@@ -207,7 +401,7 @@ export function BillTemplatePage() {
       saveBillTemplate(apartmentId, saved)
       setTpl(saved)
       initialRef.current = saved
-      void message.success('บันทึกเทมเพลตเรียบร้อยแล้ว')
+      void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
     } finally {
@@ -393,26 +587,83 @@ export function BillTemplatePage() {
         </div>
       </Card>
 
-      {/* Bank & Payment */}
-      <Card size="small" title={<Text strong>🏦 ข้อมูลการชำระเงิน</Text>} className="border-sky-900/10">
-        <div className="space-y-3">
-          <Row gutter={12}>
-            <Col xs={24} sm={8}>
-              <Text type="secondary" className="text-xs">ชื่อบัญชี</Text>
-              <Input value={tpl.bankAccountName} onChange={(e) => update({ bankAccountName: e.target.value })} placeholder="ชื่อเจ้าของบัญชี" />
-            </Col>
-            <Col xs={24} sm={8}>
-              <Text type="secondary" className="text-xs">เลขบัญชี</Text>
-              <Input value={tpl.bankAccountNumber} onChange={(e) => update({ bankAccountNumber: e.target.value })} placeholder="xxx-x-xxxxx-x" />
-            </Col>
-            <Col xs={24} sm={8}>
-              <Text type="secondary" className="text-xs">ธนาคาร</Text>
-              <Input value={tpl.bankName} onChange={(e) => update({ bankName: e.target.value })} placeholder="ธนาคาร" />
-            </Col>
-          </Row>
+      {/* Bank & Payment — unified card. Owners fill in their receiving
+          account once; the same data drives both the bill display and
+          the automatic slip verification (EasySlip). A readiness
+          indicator at the bottom tells them at a glance whether
+          auto-verification will work. */}
+      <Card
+        size="small"
+        title={<Text strong>🏦 บัญชีรับเงิน</Text>}
+        className="border-sky-900/10"
+      >
+        <div className="space-y-4">
+          {/* Section 1: Account details */}
+          <div className="space-y-3">
+            <Row gutter={12}>
+              <Col xs={24} sm={12}>
+                <Text type="secondary" className="text-xs">ธนาคาร</Text>
+                <Select
+                  value={tpl.bankId || undefined}
+                  onChange={(v: string | undefined) => {
+                    const bank = THAI_BANKS.find((b) => b.code === v)
+                    update({
+                      bankId: v ?? '',
+                      // Keep bankName in sync so the printed bill still
+                      // shows the right name without owners filling two
+                      // fields. Empty when cleared.
+                      bankName: bank?.thai ?? '',
+                    })
+                  }}
+                  placeholder="เลือกธนาคารของบัญชี"
+                  style={{ width: '100%' }}
+                  allowClear
+                  showSearch
+                  optionFilterProp="label"
+                  options={THAI_BANKS.map((b) => ({
+                    value: b.code,
+                    label: `${b.thai} (${b.english}) — ${b.code}`,
+                  }))}
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <Text type="secondary" className="text-xs">เลขบัญชี</Text>
+                <Input
+                  value={tpl.bankAccountNumber}
+                  onChange={(e) => update({ bankAccountNumber: e.target.value })}
+                  placeholder="xxx-x-xxxxx-x"
+                />
+              </Col>
+            </Row>
+            <Row gutter={12}>
+              <Col xs={24} sm={12}>
+                <Text type="secondary" className="text-xs">ชื่อบัญชี (ภาษาไทย)</Text>
+                <Input
+                  value={tpl.bankAccountName}
+                  onChange={(e) => update({ bankAccountName: e.target.value })}
+                  placeholder="นายสมชาย ใจดี"
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <Text type="secondary" className="text-xs">
+                  ชื่อบัญชี (ภาษาอังกฤษ) <Text type="secondary" className="text-[10px]">— ไม่บังคับ</Text>
+                </Text>
+                <Input
+                  value={tpl.bankAccountNameEn}
+                  onChange={(e) => update({ bankAccountNameEn: e.target.value })}
+                  placeholder="MR. SOMCHAI JAIDEE"
+                />
+              </Col>
+            </Row>
+          </div>
+
           <Divider className="!my-2" />
-          <div>
-            <Text type="secondary" className="text-xs">QR Code พร้อมเพย์</Text>
+
+          {/* Section 2: QR for tenant scanning */}
+          <div className="space-y-2">
+            <Text type="secondary" className="text-xs">
+              QR Code สำหรับให้ผู้เช่าสแกนจ่าย (พร้อมเพย์)
+            </Text>
             <div className="flex flex-wrap items-center gap-3">
               {tpl.qrDataUrl && (
                 <img src={tpl.qrDataUrl} alt="QR" className="h-16 w-16 rounded border object-contain" />
@@ -422,17 +673,50 @@ export function BillTemplatePage() {
                 showUploadList={false}
                 beforeUpload={(file) => { void handleImageUpload(file as unknown as File, 'qrDataUrl', 300, 300); return false }}
               >
-                <Button icon={<UploadOutlined />} size="small">เลือกรูป QR</Button>
+                <Button icon={<UploadOutlined />} size="small">
+                  {tpl.qrDataUrl ? 'เปลี่ยนรูป QR' : 'เลือกรูป QR'}
+                </Button>
               </Upload>
               {tpl.qrDataUrl && (
-                <Button size="small" danger onClick={() => update({ qrDataUrl: '' })}>ลบ</Button>
+                <Button
+                  size="small"
+                  danger
+                  onClick={() =>
+                    update({ qrDataUrl: '', promptPayId: '', promptPayIdKind: '' })
+                  }
+                >
+                  ลบ
+                </Button>
               )}
             </div>
+            {tpl.qrDataUrl && (
+              <div className="text-xs">
+                {tpl.promptPayId ? (
+                  <Text type="success">
+                    ✓ อ่านพร้อมเพย์อัตโนมัติ: {promptPayKindLabel(tpl.promptPayIdKind)}{' '}
+                    <Text strong style={{ fontFamily: 'monospace' }}>{tpl.promptPayId}</Text>
+                  </Text>
+                ) : (
+                  <Text type="warning">
+                    ⚠ อ่าน QR ไม่ออก — รูปอาจเบลอหรือไม่ใช่ QR พร้อมเพย์
+                  </Text>
+                )}
+              </div>
+            )}
+            <Input
+              value={tpl.qrCaption}
+              onChange={(e) => update({ qrCaption: e.target.value })}
+              placeholder="คำอธิบายใต้ QR — เช่น สแกนจ่ายผ่านพร้อมเพย์"
+            />
           </div>
-          <div>
-            <Text type="secondary" className="text-xs">คำอธิบายใต้ QR</Text>
-            <Input value={tpl.qrCaption} onChange={(e) => update({ qrCaption: e.target.value })} placeholder="เช่น สแกนจ่ายผ่านพร้อมเพย์" />
-          </div>
+
+          <Divider className="!my-2" />
+
+          {/* Section 3: Auto-verification master switch + readiness */}
+          <SlipVerifyReadiness
+            tpl={tpl}
+            onToggle={(next) => update({ slipVerifyEnabled: next })}
+          />
         </div>
       </Card>
 
@@ -469,7 +753,7 @@ export function BillTemplatePage() {
           { title: <Link to="/">หน้าหลัก</Link> },
           { title: <Link to="/apartments">หอพักของฉัน</Link> },
           { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'เทมเพลตบิล' },
+          { title: 'รูปแบบบิล' },
         ]}
       />
 
@@ -479,7 +763,7 @@ export function BillTemplatePage() {
           <div>
             <Title level={3} className="!mb-0">
               <FormOutlined className="mr-2 text-[#1e5a8a]" />
-              เทมเพลตใบแจ้งหนี้
+              รูปแบบใบแจ้งหนี้
             </Title>
             <Paragraph className="!mb-0 text-sm text-slate-500">
               ปรับแต่งรูปแบบบิลของ {apartment?.name ?? '...'}

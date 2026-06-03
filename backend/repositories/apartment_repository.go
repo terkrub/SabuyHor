@@ -62,6 +62,61 @@ func (r *ApartmentRepository) ListByOwner(ctx context.Context, ownerID bson.Obje
 	return out, cur.Err()
 }
 
+// ListAccessible returns apartments the user can access — owned + ones
+// they're a member of. The membership IDs come from the member repo
+// (the apartments controller fans the fetch out). Sorted newest-first.
+// Returns an empty slice (not nil) when the user has no apartments.
+func (r *ApartmentRepository) ListAccessible(
+	ctx context.Context,
+	ownerID bson.ObjectID,
+	memberApartmentIDs []bson.ObjectID,
+) ([]models.Apartment, error) {
+	filter := bson.M{
+		"$or": []bson.M{
+			{"owner_id": ownerID},
+			{"_id": bson.M{"$in": memberApartmentIDs}},
+		},
+	}
+	// Skip the $in branch entirely when the user has no memberships —
+	// keeps the query plan simple.
+	if len(memberApartmentIDs) == 0 {
+		filter = bson.M{"owner_id": ownerID}
+	}
+	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}})
+	cur, err := r.coll.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.Apartment, 0)
+	for cur.Next(ctx) {
+		var a models.Apartment
+		if err := cur.Decode(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, cur.Err()
+}
+
+// GetByIDUnscoped fetches an apartment by _id without any ownership
+// filter. Used by the AuthorizeApartment chokepoint helper which
+// resolves owner-or-member access itself. Do NOT call this directly
+// from a controller — go through the authz helper so the membership
+// check isn't skipped.
+func (r *ApartmentRepository) GetByIDUnscoped(ctx context.Context, id bson.ObjectID) (*models.Apartment, error) {
+	var a models.Apartment
+	err := r.coll.FindOne(ctx, bson.M{"_id": id}).Decode(&a)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 // GetOwned returns an apartment only if it belongs to ownerID.
 func (r *ApartmentRepository) GetOwned(ctx context.Context, ownerID bson.ObjectID, id bson.ObjectID) (*models.Apartment, error) {
 	var a models.Apartment

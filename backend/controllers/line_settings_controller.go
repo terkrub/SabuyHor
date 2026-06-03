@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ type LineSettingsController struct {
 	Settings   *repositories.ApartmentLineSettingsRepository
 	Apartments *repositories.ApartmentRepository
 	BaseURL    string
+	// Authz is the multi-user chokepoint. When set, resolveApartment
+	// allows Owner / CoOwner / Manager access. Wired from main.go after
+	// construction. When nil, falls back to legacy owner-only.
+	Authz *helpers.ApartmentAuthz
 }
 
 func NewLineSettingsController(
@@ -132,9 +137,17 @@ func (c *LineSettingsController) Get(w http.ResponseWriter, r *http.Request) {
 // ─── PUT /apartments/{apartmentId}/line-settings ────────────────────────────
 // Empty/missing token or secret = "do not change" so the owner doesn't have
 // to re-paste them every time they edit other fields.
+//
+// Role gate: this endpoint can write the LINE channel access token /
+// channel secret — leaking those compromises the apartment's LINE OA.
+// Managers are excluded; only Owner + CoOwner may pass.
 func (c *LineSettingsController) Upsert(w http.ResponseWriter, r *http.Request) {
-	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	ownerID, apartmentID, decision, ok := c.resolveApartmentWithRole(w, r)
 	if !ok {
+		return
+	}
+	if !helpers.CanEditLineCredentials(decision) {
+		helpers.WriteError(w, http.StatusForbidden, "คุณไม่มีสิทธิ์แก้ไขข้อมูล LINE ของหอพัก", "forbidden")
 		return
 	}
 
@@ -188,9 +201,18 @@ func (c *LineSettingsController) Upsert(w http.ResponseWriter, r *http.Request) 
 
 // ─── POST /apartments/{apartmentId}/line-settings/test ──────────────────────
 // Calls /v2/bot/info to verify the credentials are valid and reachable.
+//
+// Role gate: although this is "read-only" in the LINE sense, it requires
+// being trusted with the channel access token to run, and the auto-fill
+// behaviour below writes back to settings. Owner + CoOwner only —
+// Managers can't even probe the credentials.
 func (c *LineSettingsController) Test(w http.ResponseWriter, r *http.Request) {
-	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	ownerID, apartmentID, decision, ok := c.resolveApartmentWithRole(w, r)
 	if !ok {
+		return
+	}
+	if !helpers.CanEditLineCredentials(decision) {
+		helpers.WriteError(w, http.StatusForbidden, "คุณไม่มีสิทธิ์แก้ไขข้อมูล LINE ของหอพัก", "forbidden")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -224,24 +246,71 @@ func (c *LineSettingsController) Test(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// resolveApartment is the controller's gateway to the authz chokepoint.
+// Returns the APARTMENT'S OWNER user ID (NOT the requester's) so all
+// downstream repo calls — which still filter by owner_id — match data
+// regardless of whether the requester is the founder or a member.
+//
+// Use this for read-only endpoints where the role doesn't matter. For
+// endpoints that need to gate on role (e.g. the LINE-credentials write
+// path), use resolveApartmentWithRole instead.
+//
+// When c.Authz is nil we fall back to legacy owner-only so the controller
+// still functions in isolation (e.g. tests).
 func (c *LineSettingsController) resolveApartment(
 	w http.ResponseWriter, r *http.Request,
 ) (bson.ObjectID, bson.ObjectID, bool) {
-	ownerID, err := helpers.CurrentUserID(r.Context())
+	ownerID, apartmentID, _, ok := c.resolveApartmentWithRole(w, r)
+	return ownerID, apartmentID, ok
+}
+
+// resolveApartmentWithRole is the same gateway as resolveApartment but
+// also surfaces the AuthDecision so handlers can gate on role (Owner /
+// CoOwner / Manager). The LINE-credentials write path uses this to
+// exclude Managers from touching the channel access token / secret.
+func (c *LineSettingsController) resolveApartmentWithRole(
+	w http.ResponseWriter, r *http.Request,
+) (bson.ObjectID, bson.ObjectID, *helpers.AuthDecision, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
 		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return bson.ObjectID{}, bson.ObjectID{}, false
+		return bson.ObjectID{}, bson.ObjectID{}, nil, false
 	}
 	apartmentID, ok := parseObjectIDPath(r, "apartmentId")
 	if !ok {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสหอพักไม่ถูกต้อง", "invalid_id")
-		return bson.ObjectID{}, bson.ObjectID{}, false
+		return bson.ObjectID{}, bson.ObjectID{}, nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID); err != nil {
-		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่ใช่เจ้าของ", "not_found")
-		return bson.ObjectID{}, bson.ObjectID{}, false
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+				return bson.ObjectID{}, bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error apartment=%s requester=%s: %v",
+				apartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, apartmentID, decision, true
 	}
-	return ownerID, apartmentID, true
+
+	// Legacy fallback — pre-multi-user single-owner semantics. We
+	// synthesise an Owner decision so role gates that expect a non-nil
+	// AuthDecision (e.g. CanEditLineCredentials) still pass for the
+	// founding owner.
+	if _, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID); err != nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+		return bson.ObjectID{}, bson.ObjectID{}, nil, false
+	}
+	legacyDecision := &helpers.AuthDecision{
+		OwnerUserID: requesterID,
+		Role:        models.RoleOwner,
+		IsOwner:     true,
+	}
+	return requesterID, apartmentID, legacyDecision, true
 }

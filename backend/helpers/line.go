@@ -216,6 +216,21 @@ func LineTextMessage(text string) LineMessage {
 	return LineMessage{"type": "text", "text": text}
 }
 
+// LineImageMessage builds an image-type bubble. Both URLs must be public
+// HTTPS, JPEG or PNG, ≤10 MB. Using the same URL for original + preview
+// is fine — LINE will show the thumbnail in the timeline and the full
+// image on tap.
+func LineImageMessage(originalURL, previewURL string) LineMessage {
+	if previewURL == "" {
+		previewURL = originalURL
+	}
+	return LineMessage{
+		"type":               "image",
+		"originalContentUrl": originalURL,
+		"previewImageUrl":    previewURL,
+	}
+}
+
 // RenderTemplate replaces `{key}` placeholders in tpl with values from vars.
 // Unknown placeholders are left as-is (so a typo like {tenent} stays visible
 // for the owner to spot in preview rather than silently disappearing).

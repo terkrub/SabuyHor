@@ -78,8 +78,8 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
         if (!alive) return
         if (!t) {
           modal.error({
-            title: 'ยังไม่มีเทมเพลตบิลแรกเข้า',
-            content: 'กรุณาตั้งค่าเทมเพลตบิลแรกเข้าก่อน',
+            title: 'ยังไม่มีรูปแบบบิลแรกเข้า',
+            content: 'กรุณาตั้งค่ารูปแบบบิลแรกเข้าก่อน',
             okText: 'ตกลง',
           })
           onClose()
@@ -98,7 +98,7 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
         )
       })
       .catch(() => {
-        if (alive) void message.error('โหลดเทมเพลตบิลแรกเข้าไม่สำเร็จ')
+        if (alive) void message.error('โหลดรูปแบบบิลแรกเข้าไม่สำเร็จ')
       })
       .finally(() => {
         if (alive) setLoading(false)

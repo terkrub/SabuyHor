@@ -57,6 +57,8 @@ func main() {
 	lineChatMessageRepo := repositories.NewLineChatMessageRepository(mongo.Database)
 	moveOutRequestRepo := repositories.NewMoveOutRequestRepository(mongo.Database)
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
+	slipVerificationRepo := repositories.NewSlipVerificationRepository(mongo.Database)
+	apartmentMemberRepo := repositories.NewApartmentMemberRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -115,19 +117,73 @@ func main() {
 	if err := billAttachmentRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_attachment indexes: %v", err)
 	}
+	if err := slipVerificationRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create slip_verification indexes: %v", err)
+	}
+	if err := apartmentMemberRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create apartment_member indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
+	// Chokepoint authz helper — single source of truth for "can this
+	// user touch this apartment?". Wired into every apartment-scoped
+	// controller below as Phase 2 lands.
+	apartmentAuthz := helpers.NewApartmentAuthz(apartmentRepo, apartmentMemberRepo)
+
 	apartmentCtrl := controllers.NewApartmentController(apartmentRepo, roomRepo, financeRepo, billTemplateRepo)
+	// Multi-user support: when these two are populated, List/Get return
+	// owned + member-of apartments and surface myRole on each row. Left
+	// nil during the legacy single-owner-only fallback path.
+	apartmentCtrl.Members = apartmentMemberRepo
+	apartmentCtrl.Authz = apartmentAuthz
+	// Full-cascade repos wired so apartment delete sweeps every child
+	// collection — no orphans left behind. All optional; missing ones
+	// log a warning during cascade and continue.
+	apartmentCtrl.Bills = billRepo
+	apartmentCtrl.MoveInBills = moveInBillRepo
+	apartmentCtrl.Reservations = reservationRepo
+	apartmentCtrl.Meters = meterReadingRepo
+	apartmentCtrl.MoveInTemplates = moveInTemplateRepo
+	apartmentCtrl.ReservationTemplates = reservationTemplateRepo
+	apartmentCtrl.LineSettings = lineSettingsRepo
+	apartmentCtrl.LineUsers = lineUserRepo
+	apartmentCtrl.LineLinkCodes = lineLinkCodeRepo
+	apartmentCtrl.BillAttachments = billAttachmentRepo
+	apartmentCtrl.MoveOutRequests = moveOutRequestRepo
+
+	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
 	roomCtrl := controllers.NewRoomController(roomRepo, apartmentRepo)
+	// Optional deps for the tenant-turnover sweep: when set, changing
+	// a room's tenant_name unlinks the old tenant's LINE binding and
+	// deletes the old 6-digit code.
+	roomCtrl.LineUsers = lineUserRepo
+	roomCtrl.LinkCodes = lineLinkCodeRepo
+	// Multi-user authz chokepoint — Members + CoOwners can act on rooms.
+	roomCtrl.Authz = apartmentAuthz
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can manage finance entries.
+	financeCtrl.Authz = apartmentAuthz
 	billTemplateCtrl := controllers.NewBillTemplateController(billTemplateRepo, apartmentRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can edit the bill template.
+	billTemplateCtrl.Authz = apartmentAuthz
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
+	billCtrl.Authz = apartmentAuthz
 	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can manage reservations.
+	reservationCtrl.Authz = apartmentAuthz
 	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can manage move-in
+	// templates and bills.
+	moveInBillCtrl.Authz = apartmentAuthz
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
+	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
+	// Multi-user authz chokepoint — Members + CoOwners can manage LINE
+	// users, broadcast, and send bills via LINE.
+	lineUserCtrl.Authz = apartmentAuthz
 
 	// Optional: wire up the LLM-powered LINE AI assistant. When
 	// LLM_API_KEY is unset the handler is nil and the webhook falls back
@@ -153,8 +209,31 @@ func main() {
 	}
 
 	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo, lineSettingsRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can list / approve.
+	moveOutRequestCtrl.Authz = apartmentAuthz
 
-	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler)
+	// Slip verifier — only wired when an EasySlip key is configured.
+	// Without one, image events fall back to the simple ack+pause path.
+	var slipVerifier *controllers.SlipVerifier
+	if cfg.EasySlipAPIKey != "" {
+		slipVerifier = &controllers.SlipVerifier{
+			EasySlip:      helpers.NewEasySlipClient(cfg.EasySlipAPIKey, cfg.EasySlipBaseURL),
+			Bills:         billRepo,
+			BillTemplates: billTemplateRepo,
+			Slips:         slipVerificationRepo,
+			Users:         lineUserRepo,
+			Settings:      lineSettingsRepo,
+		}
+		log.Printf("slip verifier enabled (base=%s)", cfg.EasySlipBaseURL)
+	}
+
+	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler, slipVerifier)
+	var slipTestCtrl *controllers.SlipTestController
+	if slipVerifier != nil {
+		slipTestCtrl = controllers.NewSlipTestController(slipVerifier)
+		// Multi-user authz chokepoint — all three roles can run a dry-run slip test.
+		slipTestCtrl.Authz = apartmentAuthz
+	}
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
@@ -174,7 +253,9 @@ func main() {
 		LineUser:       lineUserCtrl,
 		LineWebhook:    lineWebhookCtrl,
 		BillShare:      billShareCtrl,
-		BillAttachment: billAttachmentCtrl,
+		BillAttachment:  billAttachmentCtrl,
+		SlipTest:        slipTestCtrl,
+		ApartmentMember: apartmentMemberCtrl,
 		JWTSecret:      cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
@@ -191,6 +272,28 @@ func main() {
 			log.Fatalf("server: %v", err)
 		}
 	}()
+
+	// Slip-verification retry worker. Ticks every minute, lets the
+	// verifier pick up any pending rows whose next_attempt_at is due.
+	// Rows are bounded by deadline_at (created + 1h) so this can't
+	// loop forever on a stuck slip.
+	if slipVerifier != nil {
+		go func() {
+			ticker := time.NewTicker(1 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					tickCtx, c := context.WithTimeout(context.Background(), 45*time.Second)
+					slipVerifier.TickRetries(tickCtx)
+					c()
+				}
+			}
+		}()
+		log.Printf("slip retry worker started (1m interval, 10m retry, 1h deadline)")
+	}
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)

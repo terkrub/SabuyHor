@@ -49,6 +49,12 @@ const MoveOutRequestsPage = lazy(() =>
     default: m.MoveOutRequestsPage,
   })),
 )
+const SlipTestPage = lazy(() =>
+  import('./pages/SlipTestPage').then((m) => ({ default: m.SlipTestPage })),
+)
+const MembersPage = lazy(() =>
+  import('./pages/MembersPage').then((m) => ({ default: m.MembersPage })),
+)
 const PublicBillPage = lazy(() =>
   import('./pages/PublicBillPage').then((m) => ({ default: m.PublicBillPage })),
 )
@@ -153,6 +159,22 @@ function App() {
               element={
                 <ProtectedRoute>
                   <MoveOutRequestsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/slip-test"
+              element={
+                <ProtectedRoute>
+                  <SlipTestPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/apartments/:id/members"
+              element={
+                <ProtectedRoute>
+                  <MembersPage />
                 </ProtectedRoute>
               }
             />
