@@ -448,7 +448,15 @@ func (c *BillController) List(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดรายการบิลไม่สำเร็จ", "list_failed")
 		return
 	}
-	annotateBillsPenalty(bills)
+	// Single apartment fetch for the legacy-bill fallback: bills
+	// created before the penalty snapshot existed would otherwise
+	// render with no overdue indicator. Cost is one Mongo lookup
+	// per list call. Failures here are NOT fatal — we degrade to
+	// the snapshot-only path.
+	apt, _ := c.Apartments.GetOwned(ctx, ownerID, apartmentID)
+	for i := range bills {
+		annotateBillPenaltyWithApt(&bills[i], apt)
+	}
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bills": bills})
 }
 
@@ -463,11 +471,14 @@ func (c *BillController) Get(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
 		return
 	}
-	_, bill, ok := c.resolveBillAccess(w, r, id)
+	ownerID, bill, ok := c.resolveBillAccess(w, r, id)
 	if !ok {
 		return
 	}
-	annotateBillPenalty(bill)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	apt, _ := c.Apartments.GetOwned(ctx, ownerID, bill.ApartmentID)
+	annotateBillPenaltyWithApt(bill, apt)
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": bill})
 }
 
@@ -785,6 +796,37 @@ func buildMeterSnapshots(
 	return out
 }
 
+// resolveBillPenaltyTerms returns the effective due-date / penalty
+// settings for a bill, using the bill's own snapshot when present
+// and falling back to the apartment when the snapshot looks empty
+// (legacy bills predating the feature).
+//
+// Detection rule: "snapshot looks empty" = both PenaltyPerDay==0 AND
+// PenaltyEnabled==false. That collides only with "owner explicitly
+// set per-day=0 AND disabled" which is functionally identical to
+// "no penalty at all" — same behavior either way, so the collision
+// is harmless. Same for DueDate=="" → compute from apartment's DueDay.
+//
+// Why a fallback at all? The snapshot was added mid-flight. Bills
+// that pre-date it would otherwise show no overdue indicator
+// forever, the auto-reminder worker would skip them, and admins
+// couldn't waive a fine that doesn't exist on paper. The fallback
+// lets historical data behave consistently without a database
+// backfill.
+func resolveBillPenaltyTerms(b *models.Bill, apt *models.Apartment) (dueDate string, perDay float64, enabled bool) {
+	dueDate = b.DueDate
+	perDay = b.PenaltyPerDay
+	enabled = b.PenaltyEnabled
+	if perDay == 0 && !enabled && apt != nil {
+		perDay = apt.PenaltyPerDay
+		enabled = apt.PenaltyEnabled
+	}
+	if dueDate == "" && apt != nil {
+		dueDate = helpers.ComputeDueDate(b.Year, b.Month, apt.DueDay)
+	}
+	return
+}
+
 // annotateBillPenalty fills in the computed (non-persisted) penalty
 // fields on a bill before it's serialized to the client. Safe to call
 // with nil. Penalties only apply to PENDING bills — paid/void rows
@@ -792,7 +834,17 @@ func buildMeterSnapshots(
 // "9 days late, +900฿" badge on a bill the tenant has already settled.
 // Also fills in Residual so the frontend can render "ค้างชำระ X บาท"
 // for bills in partial-pay state without re-doing the math.
+//
+// Use annotateBillPenaltyWithApt when the apartment is available to
+// also handle legacy bills missing the snapshot.
 func annotateBillPenalty(b *models.Bill) {
+	annotateBillPenaltyWithApt(b, nil)
+}
+
+// annotateBillPenaltyWithApt is the apartment-aware variant. Passes
+// `apt` through to resolveBillPenaltyTerms so legacy bills inherit
+// current apartment settings instead of computing zero.
+func annotateBillPenaltyWithApt(b *models.Bill, apt *models.Apartment) {
 	if b == nil {
 		return
 	}
@@ -802,12 +854,24 @@ func annotateBillPenalty(b *models.Bill) {
 		b.Residual = 0
 		return
 	}
-	days, amount := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, time.Now())
+	dueDate, perDay, enabled := resolveBillPenaltyTerms(b, apt)
+	days, amount := helpers.ComputePenalty(dueDate, perDay, enabled, time.Now())
 	b.DaysOverdue = days
 	b.PenaltyAmount = amount
-	// Residual = expected - paid_amount. If expected_total is locked
-	// (partial-pay state), use it as-is; otherwise compute on the fly
-	// from grandTotal + currentPenalty.
+	// Backfill the response fields so the frontend's renderDueDateCell
+	// (which expects b.dueDate / b.penaltyPerDay to be populated) gets
+	// useful values for legacy bills too. These are response-only
+	// mutations — never persisted because we're operating on the
+	// in-memory slice the controller's about to JSON-encode.
+	if b.DueDate == "" {
+		b.DueDate = dueDate
+	}
+	if b.PenaltyPerDay == 0 {
+		b.PenaltyPerDay = perDay
+	}
+	if !b.PenaltyEnabled {
+		b.PenaltyEnabled = enabled
+	}
 	expected := b.ExpectedTotal
 	if expected == 0 {
 		expected = b.GrandTotal + amount

@@ -103,7 +103,13 @@ func (w *BillReminderWorker) sweepApartment(
 		if b.Status != models.BillStatusPending {
 			continue
 		}
-		days, penalty := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
+		// Legacy fallback: when the bill predates the penalty
+		// snapshot, use the apartment's current settings instead
+		// of computing zero. Matches the bill list / detail
+		// behavior — without this, legacy bills would silently
+		// skip the every-5-days ping.
+		dueDate, perDay, enabled := resolveBillPenaltyTerms(b, apt)
+		days, penalty := helpers.ComputePenalty(dueDate, perDay, enabled, now)
 		if days <= 0 || days%reminderIntervalDays != 0 {
 			continue
 		}
