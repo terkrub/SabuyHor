@@ -59,6 +59,7 @@ func main() {
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 	slipVerificationRepo := repositories.NewSlipVerificationRepository(mongo.Database)
 	apartmentMemberRepo := repositories.NewApartmentMemberRepository(mongo.Database)
+	billReminderRepo := repositories.NewBillReminderRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create user indexes: %v", err)
@@ -123,6 +124,9 @@ func main() {
 	if err := apartmentMemberRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create apartment_member indexes: %v", err)
 	}
+	if err := billReminderRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create bill_reminder indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
@@ -151,6 +155,7 @@ func main() {
 	apartmentCtrl.LineLinkCodes = lineLinkCodeRepo
 	apartmentCtrl.BillAttachments = billAttachmentRepo
 	apartmentCtrl.MoveOutRequests = moveOutRequestRepo
+	apartmentCtrl.BillReminders = billReminderRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
@@ -272,6 +277,40 @@ func main() {
 			log.Fatalf("server: %v", err)
 		}
 	}()
+
+	// Auto-reminder worker — pushes a LINE message to the tenant
+	// every 5 overdue days (day 5, 10, 15, …) for any pending bill.
+	// Ticks every minute but only does work between 09:00–21:00
+	// Bangkok time, with a unique (bill_id, day) dedup index so
+	// concurrent ticks can't double-send.
+	reminderWorker := &controllers.BillReminderWorker{
+		Apartments:   apartmentRepo,
+		Bills:        billRepo,
+		LineUsers:    lineUserRepo,
+		LineSettings: lineSettingsRepo,
+		Reminders:    billReminderRepo,
+	}
+	go func() {
+		// Stagger 30s after start so we don't race indexes-being-built.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			tickCtx, c := context.WithTimeout(context.Background(), 60*time.Second)
+			reminderWorker.Tick(tickCtx)
+			c()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	log.Printf("bill reminder worker started (15m interval, 09:00-21:00 Asia/Bangkok, every-5-days)")
 
 	// Slip-verification retry worker. Ticks every minute, lets the
 	// verifier pick up any pending rows whose next_attempt_at is due.

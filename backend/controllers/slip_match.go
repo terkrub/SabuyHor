@@ -1,0 +1,152 @@
+package controllers
+
+import (
+	"math"
+
+	"sabuyhor/backend/models"
+	"sabuyhor/backend/repositories"
+)
+
+// slipMatchAction enumerates the four outcomes of trying to apply a
+// slip amount to a single pending bill. Kept here next to the helper
+// so callers (live verifier + dry-run + future tooling) can share
+// the exact same decision tree.
+type slipMatchAction string
+
+const (
+	// slipMatchSkip — slip doesn't fit this bill at all. Caller
+	// should try the next bill or fall through to multi-bill
+	// matching. Wraps the case "slip is bigger than residual AND
+	// doesn't equal any special target."
+	slipMatchSkip slipMatchAction = "skip"
+
+	// slipMatchComplete — slip's amount equals residual exactly.
+	// Bill flips to paid; this is the standard "tenant paid in full"
+	// outcome and ALSO the "second slip finishing partial payment"
+	// outcome (they're mathematically the same).
+	//
+	// Note: there is intentionally NO auto-waive case here. A tenant
+	// who pays only grandTotal while a penalty is outstanding gets
+	// classified as PARTIAL — the system never silently forgives a
+	// fine. Waivers are an explicit admin action via
+	// PATCH /bills/{id}/waive-penalty.
+	slipMatchComplete slipMatchAction = "complete"
+
+	// slipMatchPartial — slip is positive and STRICTLY less than the
+	// residual. We credit it and leave the bill pending. expected_total
+	// gets locked on this path so the penalty stops growing during the
+	// partial-payment window.
+	slipMatchPartial slipMatchAction = "partial"
+)
+
+// slipMatchOutcome is the decision + the numbers needed to apply it.
+type slipMatchOutcome struct {
+	Action         slipMatchAction
+	AmountCredited float64                  // what to add to paid_amount
+	LockExpected   float64                  // what to lock into expected_total (0 = leave)
+	MarkPaid       bool                     // status → paid
+	Payment        repositories.BillPayment // ready to pass to bill repo
+}
+
+// effectiveExpectedTotal returns the target the slip must cover for
+// this bill, considering whether expected_total is locked from a
+// prior partial payment.
+func effectiveExpectedTotal(b *models.Bill, currentPenalty float64) float64 {
+	if b.ExpectedTotal > 0 {
+		return b.ExpectedTotal
+	}
+	return b.GrandTotal + currentPenalty
+}
+
+// effectiveResidual returns "how much more does the tenant owe on
+// this bill?" — what a single slip must equal to close the bill, or
+// what cumulative payments must reach.
+func effectiveResidual(b *models.Bill, currentPenalty float64) float64 {
+	return effectiveExpectedTotal(b, currentPenalty) - b.PaidAmount
+}
+
+// approxEq compares THB amounts with a 1-satang tolerance. Matches
+// the existing slip_verifier convention.
+func approxEq(a, b float64) bool {
+	return math.Abs(a-b) < 0.01
+}
+
+// decideSlipMatch is the pure decision: given a slip amount, a bill,
+// and the bill's current penalty, what should we do? No side effects.
+// Caller is responsible for any persistence.
+//
+// Decision order matters — we test the more-specific cases first so
+// a "complete" win doesn't get downgraded to "partial":
+//
+//  1. complete — slipAmount == residual (covers both "one full slip"
+//     including penalty AND "second slip finishing partial pay")
+//  2. partial  — 0 < slipAmount < residual (covers the "tenant paid
+//     only grandTotal while penalty was owed" case — they paid the
+//     base, the penalty becomes the residual, and a human admin
+//     decides whether to chase it or waive it)
+//  3. skip     — anything else (slip too big, zero, or NaN)
+func decideSlipMatch(
+	b *models.Bill, slipAmount, currentPenalty float64,
+) slipMatchOutcome {
+	if slipAmount <= 0 {
+		return slipMatchOutcome{Action: slipMatchSkip}
+	}
+	expected := effectiveExpectedTotal(b, currentPenalty)
+	residual := expected - b.PaidAmount
+
+	// Case 1 — exact residual. Most common path.
+	if approxEq(slipAmount, residual) {
+		return slipMatchOutcome{
+			Action:         slipMatchComplete,
+			AmountCredited: residual,
+			LockExpected:   expected,
+			MarkPaid:       true,
+			Payment: repositories.BillPayment{
+				AmountToCredit:    residual,
+				LockExpectedTotal: expected,
+				MarkPaid:          true,
+			},
+		}
+	}
+
+	// Case 2 — partial. Strictly less than residual. This is also
+	// where a tenant who paid only grandTotal (while a penalty was
+	// outstanding) lands — they paid less than expected, so the
+	// system records a partial credit and the late fee remains
+	// owed until an admin either collects it or waives it.
+	if slipAmount < residual-0.01 {
+		return slipMatchOutcome{
+			Action:         slipMatchPartial,
+			AmountCredited: slipAmount,
+			LockExpected:   expected,
+			MarkPaid:       false,
+			Payment: repositories.BillPayment{
+				AmountToCredit:    slipAmount,
+				LockExpectedTotal: expected,
+				MarkPaid:          false,
+			},
+		}
+	}
+
+	// Case 3 — slipAmount > residual + tolerance. Skip; let the
+	// caller try the next bill or multi-bill matching.
+	return slipMatchOutcome{Action: slipMatchSkip}
+}
+
+// annotateBillResidual fills in the computed Residual field before
+// serializing to JSON. Cheap pure function — frontend doesn't have
+// to re-derive what's left to pay.
+func annotateBillResidual(b *models.Bill, currentPenalty float64) {
+	if b == nil {
+		return
+	}
+	if b.Status != models.BillStatusPending {
+		b.Residual = 0
+		return
+	}
+	r := effectiveResidual(b, currentPenalty)
+	if r < 0 {
+		r = 0
+	}
+	b.Residual = r
+}

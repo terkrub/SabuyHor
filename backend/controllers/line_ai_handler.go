@@ -528,7 +528,11 @@ func (h *LineAIHandler) tenantTools(
 					}
 					lines = append(lines, row)
 				}
-				rows = append(rows, map[string]interface{}{
+				// Live penalty: surface days-overdue + monetary
+				// late fee so the AI can answer "บิลฉันค้างเกินมา
+				// กี่วันแล้ว?" naturally. Helper short-circuits for
+				// paid/void rows.
+				row := map[string]interface{}{
 					"billNumber": b.BillNumber,
 					"month":      b.Month,
 					"monthThai":  thaiMonthName(b.Month),
@@ -536,9 +540,21 @@ func (h *LineAIHandler) tenantTools(
 					"grandTotal": b.GrandTotal,
 					"status":     string(b.Status),
 					"billDate":   b.BillDate,
+					"dueDate":    b.DueDate,
 					"dueNotice":  b.TemplateSnapshot.DueNotice,
 					"lines":      lines,
-				})
+				}
+				if b.Status == models.BillStatusPending && b.DueDate != "" {
+					daysOverdue, penalty := helpers.ComputePenalty(
+						b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, time.Now(),
+					)
+					if daysOverdue > 0 {
+						row["daysOverdue"] = daysOverdue
+						row["penaltyAmount"] = penalty
+						row["totalWithPenalty"] = b.GrandTotal + penalty
+					}
+				}
+				rows = append(rows, row)
 			}
 			return map[string]interface{}{
 				"roomNumber": room.Number,

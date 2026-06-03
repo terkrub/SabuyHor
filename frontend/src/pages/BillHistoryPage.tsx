@@ -1,8 +1,10 @@
 import {
   ArrowLeftOutlined,
+  CalendarOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   DollarOutlined,
+  ExclamationCircleOutlined,
   EyeOutlined,
   FileTextOutlined,
   FormOutlined,
@@ -17,6 +19,7 @@ import {
   App as AntApp,
   Button,
   Card,
+  DatePicker,
   Divider,
   Dropdown,
   Empty,
@@ -29,6 +32,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -72,6 +76,31 @@ const BILL_STATUS: Record<BillStatus, { color: string; label: string; icon: Reac
   void: { color: 'red', label: 'ยกเลิก', icon: <CloseCircleOutlined /> },
 }
 
+/** Render the bill's status tag — replaces the plain BILL_STATUS lookup
+ *  when the bill is in a special sub-state worth surfacing:
+ *    - partial pay (status=pending, paidAmount > 0): "ชำระบางส่วน"
+ *    - penalty waived (status=paid, penaltyWaived): green tag + "ยกเว้นค่าปรับ"
+ *  Otherwise falls back to the plain status tag. */
+function renderBillStatusTag(b: Bill) {
+  const cfg = BILL_STATUS[b.status]
+  if (b.status === 'pending' && (b.paidAmount ?? 0) > 0) {
+    return (
+      <Tag icon={cfg.icon} color="gold">
+        ชำระบางส่วน
+      </Tag>
+    )
+  }
+  if (b.status === 'paid' && b.penaltyWaived) {
+    return (
+      <Space size={4} wrap>
+        <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+        <Tag color="purple" className="!text-[11px]">ยกเว้นค่าปรับ</Tag>
+      </Space>
+    )
+  }
+  return <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+}
+
 const RESERVATION_STATUS: Record<ReservationStatus, { color: string; label: string }> = {
   pending: { color: 'orange', label: 'รอย้ายเข้า' },
   converted: { color: 'green', label: 'ทำสัญญาแล้ว' },
@@ -84,6 +113,42 @@ function formatThaiDate(value?: string | null) {
   const d = dayjs(value)
   if (!d.isValid()) return '—'
   return `${d.format('DD/MM')}/${d.year() + 543}`
+}
+
+const thbNoDec = new Intl.NumberFormat('th-TH', {
+  style: 'decimal',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+})
+
+/** Render the bill's due-date cell. Adds a red "ค้าง N วัน" pill +
+ *  late-fee amount when the bill is overdue. Returns "—" when the
+ *  bill has no due date set (legacy data). */
+function renderDueDateCell(b: Bill) {
+  if (!b.dueDate) return <span className="text-slate-400">—</span>
+  const overdue = (b.daysOverdue ?? 0) > 0 && b.status === 'pending'
+  return (
+    <div className="flex flex-col gap-0.5">
+      <span className={overdue ? 'font-semibold text-red-600' : ''}>
+        {formatThaiDate(b.dueDate)}
+      </span>
+      {overdue && (
+        <Tooltip
+          title={`ค่าปรับ ${thbNoDec.format(b.penaltyAmount ?? 0)} บาท (${
+            b.daysOverdue
+          } วัน × ${thbNoDec.format(b.penaltyPerDay ?? 0)})`}
+        >
+          <Tag
+            icon={<ExclamationCircleOutlined />}
+            color="red"
+            className="!m-0 w-fit !text-[11px]"
+          >
+            ค้าง {b.daysOverdue} วัน +{thbNoDec.format(b.penaltyAmount ?? 0)} ฿
+          </Tag>
+        </Tooltip>
+      )}
+    </div>
+  )
 }
 
 export function BillHistoryPage() {
@@ -118,6 +183,12 @@ export function BillHistoryPage() {
   const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
   const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
   const [previewMoveIn, setPreviewMoveIn] = useState<MoveInBill | null>(null)
+
+  // Edit-due-date modal — owners/managers can override a single bill's
+  // due date here (e.g. when a tenant negotiates a late-payment extension).
+  const [dueDateEditing, setDueDateEditing] = useState<Bill | null>(null)
+  const [dueDateDraft, setDueDateDraft] = useState<string>('')
+  const [dueDateSaving, setDueDateSaving] = useState(false)
 
   // Monthly bills — filtered by year/month.
   const fetchBills = useCallback(async () => {
@@ -217,6 +288,7 @@ export function BillHistoryPage() {
       billNumber: bill.billNumber,
       lines: bill.lines,
       grandTotal: bill.grandTotal,
+      dueDate: bill.dueDate,
     }
   }
 
@@ -245,6 +317,68 @@ export function BillHistoryPage() {
       void message.success(`อัปเดตสถานะ ${bill.billNumber} สำเร็จ`)
     } catch {
       void message.error('อัปเดตสถานะไม่สำเร็จ')
+    }
+  }
+
+  async function handleWaivePenalty(bill: Bill) {
+    const penaltyLabel = thbNoDec.format(bill.penaltyAmount ?? 0)
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: 'ยืนยันยกเว้นค่าปรับ?',
+        content: (
+          <div className="space-y-1 text-sm">
+            <div>
+              บิล <Text strong>{bill.billNumber}</Text> · ห้อง{' '}
+              <Text strong>{bill.roomNumber}</Text>
+            </div>
+            {(bill.penaltyAmount ?? 0) > 0 && (
+              <div className="text-amber-700">
+                ค่าปรับ {penaltyLabel} บาท จะถูกยกเว้น
+              </div>
+            )}
+            <div className="text-xs text-slate-500">
+              หากผู้เช่าชำระเงินตรงยอด {thbNoDec.format(bill.grandTotal)} บาท แล้ว ระบบจะปิดบิลให้อัตโนมัติ
+            </div>
+          </div>
+        ),
+        okText: 'ยกเว้นค่าปรับ',
+        cancelText: 'ยกเลิก',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+    try {
+      const updated = await billsApi.waivePenalty(bill.id)
+      setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+      void message.success('ยกเว้นค่าปรับสำเร็จ')
+    } catch (err) {
+      const apiErr = err as { message?: string }
+      void message.error(apiErr.message ?? 'ยกเว้นค่าปรับไม่สำเร็จ')
+    }
+  }
+
+  function openDueDateEditor(bill: Bill) {
+    setDueDateEditing(bill)
+    setDueDateDraft(bill.dueDate || '')
+  }
+
+  async function handleSaveDueDate() {
+    if (!dueDateEditing || !dueDateDraft) {
+      setDueDateEditing(null)
+      return
+    }
+    setDueDateSaving(true)
+    try {
+      const updated = await billsApi.updateDueDate(dueDateEditing.id, dueDateDraft)
+      setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+      void message.success('ปรับวันครบกำหนดสำเร็จ')
+      setDueDateEditing(null)
+    } catch (err) {
+      const apiErr = err as { message?: string }
+      void message.error(apiErr.message ?? 'ปรับวันครบกำหนดไม่สำเร็จ')
+    } finally {
+      setDueDateSaving(false)
     }
   }
 
@@ -313,7 +447,6 @@ export function BillHistoryPage() {
     return (
       <div className="space-y-3">
         {list.map((b) => {
-          const cfg = BILL_STATUS[b.status]
           const kebab: Array<
             { key: string; label: string; danger?: boolean; onClick: () => void } | { type: 'divider' }
           > = []
@@ -339,6 +472,24 @@ export function BillHistoryPage() {
             })
           }
           if (b.status !== 'void') {
+            kebab.push({
+              key: 'edit-due-date',
+              label: 'ปรับวันครบกำหนด',
+              onClick: () => openDueDateEditor(b),
+            })
+          }
+          if (
+            b.status === 'pending' &&
+            (b.penaltyAmount ?? 0) > 0 &&
+            !b.penaltyWaived
+          ) {
+            kebab.push({
+              key: 'waive-penalty',
+              label: 'ยกเว้นค่าปรับล่าช้า',
+              onClick: () => handleWaivePenalty(b),
+            })
+          }
+          if (b.status !== 'void') {
             kebab.push({ type: 'divider' })
             kebab.push({
               key: 'void',
@@ -347,6 +498,7 @@ export function BillHistoryPage() {
               onClick: () => handleBillStatusChange(b, 'void'),
             })
           }
+          const overdue = (b.daysOverdue ?? 0) > 0 && b.status === 'pending'
           return (
             <Card
               key={b.id}
@@ -359,7 +511,7 @@ export function BillHistoryPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Text strong className="text-[#1e5a8a]">{b.billNumber}</Text>
                     <Tag color="blue">{b.roomNumber}</Tag>
-                    <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+                    {renderBillStatusTag(b)}
                   </div>
                   <div className="mt-1.5 truncate text-base text-slate-700">
                     {b.tenantName || <span className="text-slate-400">—</span>}
@@ -375,8 +527,29 @@ export function BillHistoryPage() {
               <dl className="grid grid-cols-[100px_1fr] gap-y-1.5 text-sm">
                 <dt className="text-slate-500">ประจำเดือน</dt>
                 <dd>{THAI_MONTHS[b.month]} {b.year + 543}</dd>
+                <dt className="text-slate-500">ครบกำหนด</dt>
+                <dd>{renderDueDateCell(b)}</dd>
                 <dt className="text-slate-500">ยอดรวม</dt>
-                <dd><Text strong>{thb.format(b.grandTotal)} ฿</Text></dd>
+                <dd>
+                  <Text strong>{thb.format(b.grandTotal)} ฿</Text>
+                  {overdue && (
+                    <span className="ml-2 text-xs text-red-600">
+                      +{thbNoDec.format(b.penaltyAmount ?? 0)} ปรับ
+                    </span>
+                  )}
+                </dd>
+                {b.status === 'pending' && (b.paidAmount ?? 0) > 0 && (
+                  <>
+                    <dt className="text-slate-500">ชำระแล้ว</dt>
+                    <dd className="text-green-700">{thb.format(b.paidAmount ?? 0)} ฿</dd>
+                    <dt className="text-slate-500">เหลือต้องจ่าย</dt>
+                    <dd>
+                      <Text strong className="text-amber-700">
+                        {thb.format(b.residual ?? 0)} ฿
+                      </Text>
+                    </dd>
+                  </>
+                )}
               </dl>
               <div className="mt-3 flex flex-col gap-2">
                 <Button
@@ -641,20 +814,44 @@ export function BillHistoryPage() {
       render: (_: unknown, r: Bill) => `${THAI_MONTHS[r.month]} ${r.year + 543}`,
     },
     {
+      title: 'ครบกำหนด',
+      width: 150,
+      render: (_: unknown, r: Bill) => renderDueDateCell(r),
+    },
+    {
       title: 'ยอดรวม',
       dataIndex: 'grandTotal',
       width: 130,
       align: 'right',
-      render: (v: number) => <Text strong>{thb.format(v)} ฿</Text>,
+      render: (v: number, r: Bill) => {
+        const overdue = (r.daysOverdue ?? 0) > 0 && r.status === 'pending'
+        if (!overdue) return <Text strong>{thb.format(v)} ฿</Text>
+        return (
+          <div className="flex flex-col items-end leading-tight">
+            <Text strong>{thb.format(v)} ฿</Text>
+            <span className="text-[11px] text-red-600">
+              +{thbNoDec.format(r.penaltyAmount ?? 0)} ปรับ
+            </span>
+          </div>
+        )
+      },
     },
     {
       title: 'สถานะ',
       dataIndex: 'status',
-      width: 130,
-      render: (s: BillStatus) => {
-        const cfg = BILL_STATUS[s]
-        return <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
-      },
+      width: 160,
+      render: (_: unknown, r: Bill) => (
+        <div className="flex flex-col gap-1">
+          {renderBillStatusTag(r)}
+          {r.status === 'pending' && (r.paidAmount ?? 0) > 0 && (
+            <div className="text-[11px] leading-tight text-slate-500">
+              ชำระแล้ว {thbNoDec.format(r.paidAmount ?? 0)} ฿
+              <br />
+              เหลือ {thbNoDec.format(r.residual ?? 0)} ฿
+            </div>
+          )}
+        </div>
+      ),
     },
     {
       title: 'จัดการ',
@@ -688,6 +885,28 @@ export function BillHistoryPage() {
           {record.status === 'paid' && (
             <Button size="small" icon={<SyncOutlined />} onClick={() => handleBillStatusChange(record, 'pending')}>ค้างชำระ</Button>
           )}
+          {record.status !== 'void' && (
+            <Tooltip title="ปรับวันครบกำหนด">
+              <Button
+                size="small"
+                icon={<CalendarOutlined />}
+                onClick={() => openDueDateEditor(record)}
+              />
+            </Tooltip>
+          )}
+          {record.status === 'pending' &&
+            (record.penaltyAmount ?? 0) > 0 &&
+            !record.penaltyWaived && (
+              <Tooltip title="ยกเว้นค่าปรับ">
+                <Button
+                  size="small"
+                  onClick={() => handleWaivePenalty(record)}
+                  style={{ borderColor: '#a855f7', color: '#a855f7' }}
+                >
+                  ยกเว้นปรับ
+                </Button>
+              </Tooltip>
+            )}
         </Space>
       ),
     },
@@ -1103,6 +1322,52 @@ export function BillHistoryPage() {
         bill={sendingBill}
         onClose={() => setSendingBill(null)}
       />
+
+      {/* Edit due-date — for admins to push a single bill's due date
+          forward (or back, as long as it doesn't predate the period). */}
+      <Modal
+        open={dueDateEditing !== null}
+        title={
+          dueDateEditing
+            ? `ปรับวันครบกำหนด — ${dueDateEditing.billNumber}`
+            : 'ปรับวันครบกำหนด'
+        }
+        okText="บันทึก"
+        cancelText="ยกเลิก"
+        onCancel={() => setDueDateEditing(null)}
+        onOk={handleSaveDueDate}
+        confirmLoading={dueDateSaving}
+        okButtonProps={{ disabled: !dueDateDraft }}
+        destroyOnClose
+      >
+        {dueDateEditing && (
+          <div className="space-y-3">
+            <div className="text-sm text-slate-600">
+              ห้อง <Text strong>{dueDateEditing.roomNumber}</Text> · งวด{' '}
+              {THAI_MONTHS[dueDateEditing.month]} {dueDateEditing.year + 543}
+            </div>
+            <DatePicker
+              className="!w-full"
+              value={dueDateDraft ? dayjs(dueDateDraft) : null}
+              onChange={(d) => setDueDateDraft(d ? d.format('YYYY-MM-DD') : '')}
+              format="DD/MM/YYYY"
+              placeholder="เลือกวันที่ครบกำหนด"
+              disabledDate={(d) =>
+                d.isBefore(
+                  dayjs(`${dueDateEditing.year}-${String(dueDateEditing.month).padStart(2, '0')}-01`),
+                  'day',
+                )
+              }
+            />
+            <div className="text-xs text-slate-500">
+              ค่าปรับ {thbNoDec.format(dueDateEditing.penaltyPerDay ?? 0)} บาท/วัน
+              {(dueDateEditing.penaltyEnabled ?? true)
+                ? ''
+                : ' (ปิดอยู่ — ไม่คิดค่าปรับ)'}
+            </div>
+          </div>
+        )}
+      </Modal>
     </>
   )
 }

@@ -86,6 +86,8 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
 	protected("GET /api/bills/{id}", deps.Bill.Get)
 	protected("PATCH /api/bills/{id}/status", deps.Bill.UpdateStatus)
+	protected("PATCH /api/bills/{id}/due-date", deps.Bill.UpdateDueDate)
+	protected("PATCH /api/bills/{id}/waive-penalty", deps.Bill.WaivePenalty)
 
 	// Reservation template + reservation records (deposit receipts).
 	protected("GET /api/apartments/{apartmentId}/reservation-template", deps.Reservation.GetTemplate)

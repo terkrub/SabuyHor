@@ -445,6 +445,10 @@ export type GeneratedBill = {
   billNumber: string
   lines: GeneratedBillLine[]
   grandTotal: number
+  /** Optional YYYY-MM-DD due date shown prominently above the QR
+   *  block. Bills predating this feature leave it undefined and the
+   *  print view falls back to the existing dueNotice line. */
+  dueDate?: string
 }
 
 // ─── Persisted Bills & Meter Readings ───────────────────────────────────────
@@ -483,6 +487,32 @@ export type Bill = {
   status: BillStatus
   financeEntryId?: string
   templateSnapshot: BillTemplateSnapshot
+  /** YYYY-MM-DD the bill falls due. Owner can override per-bill via
+   *  billsApi.updateDueDate; older bills predating the feature have
+   *  this empty and render an em-dash. */
+  dueDate?: string
+  /** Snapshot of the apartment's penalty terms at bill creation —
+   *  preserved on the bill so changing apartment defaults later
+   *  doesn't rewrite history. */
+  penaltyPerDay?: number
+  penaltyEnabled?: boolean
+  /** Computed server-side. Non-zero only when status==pending AND
+   *  current date > dueDate. Frontend trusts these; don't recompute. */
+  daysOverdue?: number
+  penaltyAmount?: number
+  /** Cumulative THB credited via slip verification. Stays 0 until a
+   *  slip lands; non-zero on a pending bill means partial payment. */
+  paidAmount?: number
+  /** Snapshot of grandTotal + penalty at the moment the first slip
+   *  arrived. Zero means "not yet locked" (no payment activity). */
+  expectedTotal?: number
+  /** True when the verifier accepted a slip equal to grandTotal
+   *  exactly while a penalty was outstanding — the late fee was
+   *  forgiven so the bill could close. */
+  penaltyWaived?: boolean
+  /** Computed server-side: what's still owed (expected - paid).
+   *  Zero on paid/void bills. */
+  residual?: number
   createdAt: string
   updatedAt: string
 }
@@ -558,6 +588,25 @@ export const billsApi = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     })
+    return res.bill
+  },
+
+  /** Override the due date on an existing bill. dueDate must be YYYY-MM-DD. */
+  async updateDueDate(id: string, dueDate: string): Promise<Bill> {
+    const res = await api<{ bill: Bill }>(`/bills/${id}/due-date`, {
+      method: 'PATCH',
+      body: JSON.stringify({ dueDate }),
+    })
+    return res.bill
+  },
+
+  /** Manually waive the late-fee on a bill. If paid_amount already
+   *  covers grandTotal the bill auto-closes server-side. */
+  async waivePenalty(id: string): Promise<Bill> {
+    const res = await api<{ bill: Bill; closed: boolean }>(
+      `/bills/${id}/waive-penalty`,
+      { method: 'PATCH' },
+    )
     return res.bill
   },
 }

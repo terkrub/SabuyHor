@@ -234,6 +234,13 @@ type BillUpdateContent struct {
 	Lines            []models.GeneratedBillLine
 	GrandTotal       float64
 	TemplateSnapshot models.BillTemplateSnapshot
+	// DueDate + penalty terms get refreshed on regenerate so a policy
+	// change at the apartment level propagates to in-flight pending
+	// bills. The controller decides whether to override an
+	// admin-edited DueDate or keep it.
+	DueDate        string
+	PenaltyPerDay  float64
+	PenaltyEnabled bool
 }
 
 // UpdateContent replaces the calculated parts of a bill in place.
@@ -256,6 +263,9 @@ func (r *BillRepository) UpdateContent(
 			"lines":             c.Lines,
 			"grand_total":       c.GrandTotal,
 			"template_snapshot": c.TemplateSnapshot,
+			"due_date":          c.DueDate,
+			"penalty_per_day":   c.PenaltyPerDay,
+			"penalty_enabled":   c.PenaltyEnabled,
 			"updated_at":        time.Now().UTC(),
 		}},
 		opts,
@@ -281,6 +291,160 @@ func (r *BillRepository) UpdateStatus(
 		bson.M{"_id": id, "owner_id": ownerID},
 		bson.M{"$set": bson.M{
 			"status":     status,
+			"updated_at": time.Now().UTC(),
+		}},
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+// BillPayment is the input to ApplyPayment — describes how a single
+// slip credit modifies a bill. Built by the slip verifier's per-bill
+// matcher.
+type BillPayment struct {
+	// AmountToCredit is added to paid_amount via $inc (atomic).
+	AmountToCredit float64
+	// LockExpectedTotal, when non-zero, sets expected_total IF
+	// currently zero. Passing 0 means "do not change."
+	LockExpectedTotal float64
+	// MarkPaid flips status to "paid" when the caller has already
+	// decided this credit fully covers the bill. Caller's math —
+	// repo just applies the requested mutation.
+	MarkPaid bool
+	// PenaltyWaived sets the flag the UI displays. True only when
+	// the caller chose the "forgiving" match path.
+	PenaltyWaived bool
+}
+
+// ApplyPayment credits an amount to a bill atomically and (optionally)
+// flips status. Returns the updated document. The $inc on paid_amount
+// is what makes concurrent slips arriving for the same bill safe —
+// two simultaneous calls land on different document versions instead
+// of clobbering each other.
+//
+// IMPORTANT: this is the ONLY way bills get paid_amount updated.
+// Don't poke paid_amount via UpdateOwned or you lose the atomic $inc.
+func (r *BillRepository) ApplyPayment(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	p BillPayment,
+) (*models.Bill, error) {
+	now := time.Now().UTC()
+	set := bson.M{"updated_at": now}
+	if p.MarkPaid {
+		set["status"] = models.BillStatusPaid
+	}
+	if p.PenaltyWaived {
+		set["penalty_waived"] = true
+	}
+
+	update := bson.M{"$set": set}
+	if p.AmountToCredit > 0 {
+		update["$inc"] = bson.M{"paid_amount": p.AmountToCredit}
+	}
+	// $min protects the locked target: first write wins, later writes
+	// can't lower it. expected_total stays whatever was set first.
+	if p.LockExpectedTotal > 0 {
+		update["$min"] = bson.M{"expected_total": p.LockExpectedTotal}
+		// $min only works if the field exists. Use a separate $setOnInsert-style
+		// pattern: if currently 0/missing, set to the new value via an extra
+		// upsert clause. Mongo lacks "$setIfZero", so do it in two stages with
+		// a conditional update is overkill — instead just rely on $max from 0:
+		// $max(field, x) sets field to x when field < x (including missing → 0).
+		delete(update, "$min")
+		update["$max"] = bson.M{"expected_total": p.LockExpectedTotal}
+	}
+
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.Bill
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		update,
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+// WaivePenalty drops the late-fee for a specific bill by locking
+// expected_total at grandTotal. Returns the updated bill plus a
+// `closed` flag that's true when the waiver brought paid_amount up
+// to (or past) the new expected_total — caller is expected to also
+// flip status and sync the finance entry in that case.
+//
+// Idempotent: calling on an already-waived bill is a no-op (the $max
+// on expected_total can't lower it below grandTotal once set).
+//
+// Why not also flip status here? Because the finance entry sync is
+// the controller's job and we want a single place that decides
+// "this bill is paid now." The repo just adjusts the numbers.
+func (r *BillRepository) WaivePenalty(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) (bill *models.Bill, closed bool, err error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.Bill
+	// $min ensures we LOWER expected_total to grandTotal if it was
+	// previously locked higher (i.e. tenant had partially paid and
+	// expected was locked to grandTotal+penalty). For bills that
+	// have never been locked, $min vs 0 would store 0 — guard with
+	// a conditional update via a two-stage upsert is overkill; the
+	// trick is to also send a $max from grandTotal in the same op,
+	// which forces expected_total to AT LEAST grandTotal.
+	//
+	// Net effect: expected_total becomes exactly grandTotal,
+	// regardless of prior state.
+	err = r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		[]bson.M{
+			// Aggregation-pipeline update: set expected_total to
+			// grandTotal unconditionally. This is the cleanest way
+			// to "reset" a locked field without juggling $min/$max.
+			{"$set": bson.M{
+				"expected_total": "$grand_total",
+				"penalty_waived": true,
+				"updated_at":     time.Now().UTC(),
+			}},
+		},
+		opts,
+	).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	closed = updated.PaidAmount+0.01 >= updated.GrandTotal
+	return &updated, closed, nil
+}
+
+// UpdateDueDate overrides the due date on a single bill. Used by the
+// admin "ปรับวันครบกำหนด" action after the bill has already been
+// created. Penalty terms (per_day / enabled) are NOT touched here —
+// only the date. Returns ErrNotFound if the bill doesn't exist for
+// this owner.
+func (r *BillRepository) UpdateDueDate(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	dueDate string,
+) (*models.Bill, error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var updated models.Bill
+	err := r.coll.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": bson.M{
+			"due_date":   dueDate,
 			"updated_at": time.Now().UTC(),
 		}},
 		opts,

@@ -19,6 +19,7 @@ import {
   Button,
   Card,
   Col,
+  Divider,
   Dropdown,
   Empty,
   Form,
@@ -29,6 +30,7 @@ import {
   Row,
   Skeleton,
   Space,
+  Switch,
   Tag,
   Typography,
 } from "antd";
@@ -50,6 +52,10 @@ type FormValues = {
   monthlyRate?: number;
   waterRate?: number;
   electricRate?: number;
+  dueDay?: number;
+  penaltyPerDay?: number;
+  penaltyEnabled?: boolean;
+  autoReminderEnabled?: boolean;
 };
 
 // totalRooms / availableRooms are NOT here — they're derived server-side
@@ -130,6 +136,13 @@ export function ApartmentsPage() {
       monthlyRate: a.monthlyRate,
       waterRate: a.waterRate,
       electricRate: a.electricRate,
+      // Defaults match the backend constants — show them so owners
+      // editing for the first time see "5" / "100" instead of an
+      // empty field even on legacy apartments without these fields.
+      dueDay: a.dueDay ?? 5,
+      penaltyPerDay: a.penaltyPerDay ?? 100,
+      penaltyEnabled: a.penaltyEnabled ?? true,
+      autoReminderEnabled: a.autoReminderEnabled ?? true,
     });
     setOpen(true);
   }
@@ -149,6 +162,10 @@ export function ApartmentsPage() {
         monthlyRate: values.monthlyRate ?? 0,
         waterRate: values.waterRate ?? 0,
         electricRate: values.electricRate ?? 0,
+        dueDay: values.dueDay ?? 5,
+        penaltyPerDay: values.penaltyPerDay ?? 100,
+        penaltyEnabled: values.penaltyEnabled ?? true,
+        autoReminderEnabled: values.autoReminderEnabled ?? true,
       };
       if (editing) {
         const updated = await apartments.update(editing.id, payload);
@@ -519,6 +536,10 @@ export function ApartmentsPage() {
             monthlyRate: 0,
             waterRate: 0,
             electricRate: 0,
+            dueDay: 5,
+            penaltyPerDay: 100,
+            penaltyEnabled: true,
+            autoReminderEnabled: true,
           }}
           preserve={false}
         >
@@ -596,6 +617,68 @@ export function ApartmentsPage() {
               </Form.Item>
             </Col>
           </Row>
+          <Divider className="!my-3 !text-xs !text-slate-500">
+            กำหนดชำระ &amp; ค่าปรับล่าช้า
+          </Divider>
+          <Row gutter={12}>
+            <Col xs={24} sm={8}>
+              <Form.Item
+                name="dueDay"
+                label="ครบกำหนดวันที่"
+                tooltip="วันของเดือนถัดไปที่ผู้เช่าต้องชำระ (1–28)"
+              >
+                <InputNumber
+                  min={1}
+                  max={28}
+                  step={1}
+                  className="!w-full"
+                  addonAfter="ของเดือน"
+                  placeholder="5"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={10}>
+              <Form.Item
+                name="penaltyPerDay"
+                label="ค่าปรับล่าช้า"
+                rules={[
+                  {
+                    type: "number",
+                    min: 0,
+                    message: "ค่าปรับต้องไม่ติดลบ",
+                  },
+                ]}
+              >
+                <InputNumber
+                  min={0}
+                  step={10}
+                  className="!w-full"
+                  addonAfter="บาท/วัน"
+                  placeholder="100"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={6}>
+              <Form.Item
+                name="penaltyEnabled"
+                label="เปิดใช้งาน"
+                valuePropName="checked"
+                tooltip="ปิดสวิตช์เมื่อต้องการระงับการคิดค่าปรับชั่วคราว"
+              >
+                <Switch checkedChildren="เปิด" unCheckedChildren="ปิด" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item
+            name="autoReminderEnabled"
+            label="แจ้งเตือนอัตโนมัติทาง LINE (ทุก 5 วันที่ค้างชำระ)"
+            valuePropName="checked"
+            tooltip="ส่งข้อความเตือนผู้เช่าที่ผูก LINE ไว้ทุก 5 วันที่บิลค้าง (วันที่ 5, 10, 15, …) ระหว่าง 9:00–21:00 น."
+            extra="ระบบจะส่งเฉพาะผู้เช่าที่เชื่อม LINE แล้ว และไม่ส่งซ้ำในวันเดียวกัน"
+          >
+            <Switch checkedChildren="เปิด" unCheckedChildren="ปิด" />
+          </Form.Item>
+
           <Form.Item name="description" label="รายละเอียด">
             <Input.TextArea
               rows={3}

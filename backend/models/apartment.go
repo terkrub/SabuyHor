@@ -21,9 +21,30 @@ type Apartment struct {
 	// WaterRate is THB per water unit (m³). May have decimals (e.g. 18.50).
 	WaterRate float64 `bson:"water_rate" json:"waterRate"`
 	// ElectricRate is THB per electric unit (kWh). May have decimals.
-	ElectricRate float64   `bson:"electric_rate" json:"electricRate"`
-	CreatedAt    time.Time `bson:"created_at" json:"createdAt"`
-	UpdatedAt    time.Time `bson:"updated_at" json:"updatedAt"`
+	ElectricRate float64 `bson:"electric_rate" json:"electricRate"`
+
+	// DueDay is the day-of-month (1–28) bills fall due on. The bill
+	// for period (year, month) falls due on DueDay of (year, month+1).
+	// Zero / unset means "use default 5".
+	DueDay int `bson:"due_day,omitempty" json:"dueDay,omitempty"`
+	// PenaltyPerDay is the late-fee in THB per overdue day. Zero
+	// disables the per-day penalty even if PenaltyEnabled is true.
+	PenaltyPerDay float64 `bson:"penalty_per_day,omitempty" json:"penaltyPerDay,omitempty"`
+	// PenaltyEnabled is the master switch. When false, ComputePenalty
+	// returns zero regardless of PenaltyPerDay — useful for apartments
+	// that prefer to handle late payments informally. Defaults to
+	// true on new apartments via the create controller.
+	PenaltyEnabled bool `bson:"penalty_enabled" json:"penaltyEnabled"`
+
+	// AutoReminderEnabled controls the background reminder worker.
+	// When true, the worker pushes a LINE reminder to the linked
+	// tenant every 5 overdue days (day 5, 10, 15, …) until the bill
+	// is paid or voided. Owner can pause without disabling penalties.
+	// Defaults to true on new apartments via the create controller.
+	AutoReminderEnabled bool `bson:"auto_reminder_enabled" json:"autoReminderEnabled"`
+
+	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
 
 	// MyRole is populated only when returning an apartment to the
 	// frontend — never persisted (note the `bson:"-"`). Frontend uses
@@ -42,10 +63,14 @@ type CreateApartmentRequest struct {
 	// AvailableRooms is optional. When nil, the controller defaults it to
 	// TotalRooms so a freshly created apartment starts fully vacant. The
 	// eventual Room model will keep this value in sync automatically.
-	AvailableRooms *int    `json:"availableRooms,omitempty"`
-	MonthlyRate    int64   `json:"monthlyRate"`
-	WaterRate      float64 `json:"waterRate"`
-	ElectricRate   float64 `json:"electricRate"`
+	AvailableRooms *int     `json:"availableRooms,omitempty"`
+	MonthlyRate    int64    `json:"monthlyRate"`
+	WaterRate      float64  `json:"waterRate"`
+	ElectricRate   float64  `json:"electricRate"`
+	DueDay              *int     `json:"dueDay,omitempty"`
+	PenaltyPerDay       *float64 `json:"penaltyPerDay,omitempty"`
+	PenaltyEnabled      *bool    `json:"penaltyEnabled,omitempty"`
+	AutoReminderEnabled *bool    `json:"autoReminderEnabled,omitempty"`
 }
 
 type UpdateApartmentRequest struct {
@@ -57,4 +82,8 @@ type UpdateApartmentRequest struct {
 	MonthlyRate    *int64   `json:"monthlyRate"`
 	WaterRate      *float64 `json:"waterRate"`
 	ElectricRate   *float64 `json:"electricRate"`
+	DueDay              *int     `json:"dueDay"`
+	PenaltyPerDay       *float64 `json:"penaltyPerDay"`
+	PenaltyEnabled      *bool    `json:"penaltyEnabled"`
+	AutoReminderEnabled *bool    `json:"autoReminderEnabled"`
 }

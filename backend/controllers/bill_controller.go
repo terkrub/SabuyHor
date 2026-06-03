@@ -157,12 +157,20 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	// 1. Fetch room details.
+	// 1. Fetch room details + apartment (for due-day / penalty terms).
 	room, err := c.Rooms.GetOwned(ctx, ownerID, roomOID)
 	if err != nil {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
 		return
 	}
+	apt, err := c.Apartments.GetOwned(ctx, ownerID, apartmentID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลหอพักไม่สำเร็จ", "apt_load_failed")
+		return
+	}
+	dueDate := helpers.ComputeDueDate(req.Year, req.Month, apt.DueDay)
+	penaltyPerDay := helpers.NormalizePenaltyPerDay(apt.PenaltyPerDay)
+	penaltyEnabled := apt.PenaltyEnabled
 	// Cross-apartment guard: ownerID is the apartment's PRINCIPAL user
 	// (per multi-user refactor), and the same principal can own
 	// multiple apartments. Without this check, a Manager scoped to
@@ -302,6 +310,15 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	// finance entry linkage, and bill_attachments stay valid. Meters
 	// get re-upserted below regardless of path (idempotent).
 	if existing != nil {
+		// Regenerate inherits NEW penalty terms but PRESERVES any
+		// admin-edited dueDate — owners often shift the due date by a
+		// few days for a specific room/period and don't want a casual
+		// regenerate to revert it. If the original bill had no due
+		// date (legacy data), backfill from the apartment now.
+		nextDueDate := existing.DueDate
+		if nextDueDate == "" {
+			nextDueDate = dueDate
+		}
 		updated, err := c.Bills.UpdateContent(ctx, ownerID, existing.ID, repositories.BillUpdateContent{
 			BillDate:         billDate,
 			BillNumber:       billNumber,
@@ -309,6 +326,9 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			Lines:            lines,
 			GrandTotal:       grandTotal,
 			TemplateSnapshot: snapshot,
+			DueDate:          nextDueDate,
+			PenaltyPerDay:    penaltyPerDay,
+			PenaltyEnabled:   penaltyEnabled,
 		})
 		if err != nil {
 			helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตบิลไม่สำเร็จ", "bill_update_failed")
@@ -331,6 +351,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
+		annotateBillPenalty(updated)
 		helpers.WriteJSON(w, http.StatusOK, map[string]any{
 			"bill":           updated,
 			"financeEntryId": existing.FinanceEntryID,
@@ -354,6 +375,9 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		GrandTotal:       grandTotal,
 		Status:           models.BillStatusPending,
 		TemplateSnapshot: snapshot,
+		DueDate:          dueDate,
+		PenaltyPerDay:    penaltyPerDay,
+		PenaltyEnabled:   penaltyEnabled,
 	}
 
 	// 7. Save bill.
@@ -400,6 +424,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		bill.FinanceEntryID = &finEntry.ID
 	}
 
+	annotateBillPenalty(bill)
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{
 		"bill":           bill,
 		"financeEntryId": finEntry.ID,
@@ -423,6 +448,7 @@ func (c *BillController) List(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดรายการบิลไม่สำเร็จ", "list_failed")
 		return
 	}
+	annotateBillsPenalty(bills)
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bills": bills})
 }
 
@@ -441,6 +467,7 @@ func (c *BillController) Get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	annotateBillPenalty(bill)
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": bill})
 }
 
@@ -507,7 +534,124 @@ func (c *BillController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	annotateBillPenalty(updated)
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
+}
+
+// ─── PATCH /bills/{id}/due-date ─────────────────────────────────────────────
+// Lets an admin override the due date on a single bill after it's been
+// created. Useful when a tenant negotiates an extension, or when the
+// apartment-wide due-day setting was wrong when the bill was generated.
+//
+// Authz: any apartment role can flip this (operational action).
+// Validation: dueDate must be YYYY-MM-DD and must NOT predate the
+// first day of the bill's period — paying "due" before the period
+// even starts is nonsensical and almost certainly a typo.
+func (c *BillController) UpdateDueDate(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, bill, ok := c.resolveBillAccess(w, r, id)
+	if !ok {
+		return
+	}
+
+	var req models.UpdateBillDueDateRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	req.DueDate = strings.TrimSpace(req.DueDate)
+	parsed, err := time.Parse("2006-01-02", req.DueDate)
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"รูปแบบวันที่ไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)", "invalid_due_date")
+		return
+	}
+	periodStart := time.Date(bill.Year, time.Month(bill.Month), 1, 0, 0, 0, 0, time.UTC)
+	if parsed.Before(periodStart) {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"วันครบกำหนดต้องไม่ก่อนวันที่เริ่มของงวดบิล", "due_date_before_period")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	updated, err := c.Bills.UpdateDueDate(ctx, ownerID, id, req.DueDate)
+	if errors.Is(err, repositories.ErrNotFound) {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตวันครบกำหนดไม่สำเร็จ", "update_failed")
+		return
+	}
+	annotateBillPenalty(updated)
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
+}
+
+// ─── PATCH /bills/{id}/waive-penalty ────────────────────────────────────────
+// Manually waives the late-fee on a single bill. Equivalent to the
+// implicit waiver the slip verifier triggers when a tenant short-pays
+// — but driven by an explicit admin choice (e.g. "this tenant told me
+// they were in the hospital, drop the fine").
+//
+// Behavior:
+//   - Sets expected_total = grandTotal (penalty dropped from target)
+//   - Sets penalty_waived = true (UI shows the purple "ยกเว้นค่าปรับ" tag)
+//   - If paid_amount >= grandTotal (tenant already paid the base),
+//     flips status to paid AND syncs the linked finance entry.
+//
+// Authz: any apartment role (owner / co-owner / manager). This is an
+// operational action like marking paid — Managers handle day-to-day
+// concessions. Owner can still see + revert via the finance ledger.
+func (c *BillController) WaivePenalty(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, _, ok := c.resolveBillAccess(w, r, id)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	updated, closed, err := c.Bills.WaivePenalty(ctx, ownerID, id)
+	if errors.Is(err, repositories.ErrNotFound) {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+		return
+	}
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "ยกเว้นค่าปรับไม่สำเร็จ", "waive_failed")
+		return
+	}
+
+	// If the waiver brings paid_amount up to expected_total, the
+	// bill is effectively settled — flip status + sync finance.
+	// Otherwise the bill stays pending (residual reduced).
+	if closed && updated.Status == models.BillStatusPending {
+		paid, err := c.Bills.UpdateStatus(ctx, ownerID, updated.ID, models.BillStatusPaid)
+		if err == nil && paid != nil {
+			updated = paid
+			updated.PenaltyWaived = true // re-fetch overwrites; preserve flag
+		}
+		if updated.FinanceEntryID != nil {
+			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
+				"status": models.FinanceStatusPaid,
+			})
+		}
+	}
+
+	annotateBillPenalty(updated)
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{
+		"bill":   updated,
+		"closed": closed,
+	})
 }
 
 // resolveApartment is the controller's gateway to the authz chokepoint.
@@ -639,6 +783,48 @@ func buildMeterSnapshots(
 		})
 	}
 	return out
+}
+
+// annotateBillPenalty fills in the computed (non-persisted) penalty
+// fields on a bill before it's serialized to the client. Safe to call
+// with nil. Penalties only apply to PENDING bills — paid/void rows
+// always report zero overdue so the frontend doesn't show a stale
+// "9 days late, +900฿" badge on a bill the tenant has already settled.
+// Also fills in Residual so the frontend can render "ค้างชำระ X บาท"
+// for bills in partial-pay state without re-doing the math.
+func annotateBillPenalty(b *models.Bill) {
+	if b == nil {
+		return
+	}
+	if b.Status != models.BillStatusPending {
+		b.PenaltyAmount = 0
+		b.DaysOverdue = 0
+		b.Residual = 0
+		return
+	}
+	days, amount := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, time.Now())
+	b.DaysOverdue = days
+	b.PenaltyAmount = amount
+	// Residual = expected - paid_amount. If expected_total is locked
+	// (partial-pay state), use it as-is; otherwise compute on the fly
+	// from grandTotal + currentPenalty.
+	expected := b.ExpectedTotal
+	if expected == 0 {
+		expected = b.GrandTotal + amount
+	}
+	residual := expected - b.PaidAmount
+	if residual < 0 {
+		residual = 0
+	}
+	b.Residual = residual
+}
+
+// annotateBillsPenalty applies annotateBillPenalty to every bill in a
+// slice. Tiny convenience for the list handlers.
+func annotateBillsPenalty(bills []models.Bill) {
+	for i := range bills {
+		annotateBillPenalty(&bills[i])
+	}
 }
 
 // billFinanceDescription is the human-readable description copied onto

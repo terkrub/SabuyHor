@@ -17,6 +17,19 @@ const thb = new Intl.NumberFormat('th-TH', {
   maximumFractionDigits: 2,
 })
 
+/** Render YYYY-MM-DD as "DD เดือนไทย พ.ศ." for the print view's
+ *  prominent due-date line. Falls back to the raw string if parsing
+ *  fails so we never silently drop the field. */
+function formatDueDate(yyyyMmDd: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd)
+  if (!m) return yyyyMmDd
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  if (!year || !month || !day) return yyyyMmDd
+  return `${day} ${THAI_MONTHS[month - 1] ?? ''} ${year + 543}`.trim()
+}
+
 type Props = {
   bills: GeneratedBill[]
   onBack?: () => void
@@ -380,8 +393,13 @@ export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
         </div>
 
         {/* ─── Notices ────────────────────────────────────── */}
-        {(bill.dueNotice || bill.lateFeeNotice) && (
+        {(bill.dueDate || bill.dueNotice || bill.lateFeeNotice) && (
           <div className="rounded-lg bg-red-50 px-4 py-3 text-xs text-red-700 sm:text-sm">
+            {bill.dueDate && (
+              <div className="mb-1 font-semibold">
+                📅 ครบกำหนดชำระ: {formatDueDate(bill.dueDate)}
+              </div>
+            )}
             {bill.dueNotice && (
               <div className="mb-1">
                 ⚠️ {bill.dueNotice}

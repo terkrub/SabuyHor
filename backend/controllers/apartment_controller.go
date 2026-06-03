@@ -40,6 +40,7 @@ type ApartmentController struct {
 	LineLinkCodes      *repositories.RoomLineLinkCodeRepository
 	BillAttachments    *repositories.BillAttachmentRepository
 	MoveOutRequests    *repositories.MoveOutRequestRepository
+	BillReminders      *repositories.BillReminderRepository
 }
 
 func NewApartmentController(
@@ -215,6 +216,26 @@ func (c *ApartmentController) Create(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// Due date / penalty defaults — sensible Thai apartment norms:
+	// pay by the 5th, 100฿/day late fee, feature on. Owners can
+	// override later via the apartment edit modal.
+	dueDay := helpers.DefaultDueDay
+	if req.DueDay != nil {
+		dueDay = helpers.NormalizeDueDay(*req.DueDay)
+	}
+	penaltyPerDay := helpers.DefaultPenaltyPerDay
+	if req.PenaltyPerDay != nil {
+		penaltyPerDay = helpers.NormalizePenaltyPerDay(*req.PenaltyPerDay)
+	}
+	penaltyEnabled := true
+	if req.PenaltyEnabled != nil {
+		penaltyEnabled = *req.PenaltyEnabled
+	}
+	autoReminderEnabled := true
+	if req.AutoReminderEnabled != nil {
+		autoReminderEnabled = *req.AutoReminderEnabled
+	}
+
 	a := &models.Apartment{
 		OwnerID:        ownerID,
 		Name:           req.Name,
@@ -225,6 +246,10 @@ func (c *ApartmentController) Create(w http.ResponseWriter, r *http.Request) {
 		MonthlyRate:    req.MonthlyRate,
 		WaterRate:      req.WaterRate,
 		ElectricRate:   req.ElectricRate,
+		DueDay:              dueDay,
+		PenaltyPerDay:       penaltyPerDay,
+		PenaltyEnabled:      penaltyEnabled,
+		AutoReminderEnabled: autoReminderEnabled,
 	}
 	if err := c.Apartments.Create(ctx, a); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "สร้างหอพักไม่สำเร็จ", "create_failed")
@@ -360,6 +385,18 @@ func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		set["electric_rate"] = *req.ElectricRate
+	}
+	if req.DueDay != nil {
+		set["due_day"] = helpers.NormalizeDueDay(*req.DueDay)
+	}
+	if req.PenaltyPerDay != nil {
+		set["penalty_per_day"] = helpers.NormalizePenaltyPerDay(*req.PenaltyPerDay)
+	}
+	if req.PenaltyEnabled != nil {
+		set["penalty_enabled"] = *req.PenaltyEnabled
+	}
+	if req.AutoReminderEnabled != nil {
+		set["auto_reminder_enabled"] = *req.AutoReminderEnabled
 	}
 
 	a, err := c.Apartments.UpdateOwned(ctx, ownerID, id, set)
@@ -517,6 +554,9 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.MoveOutRequests != nil {
 		bestEffort("move_out_requests", func() error { _, err := c.MoveOutRequests.DeleteByApartment(ctx, id); return err })
+	}
+	if c.BillReminders != nil {
+		bestEffort("bill_reminders", func() error { _, err := c.BillReminders.DeleteByApartment(ctx, id); return err })
 	}
 
 	if err := c.Apartments.DeleteOwned(ctx, ownerID, id); err != nil {

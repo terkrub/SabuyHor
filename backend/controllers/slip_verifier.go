@@ -91,10 +91,12 @@ type SlipDryRunResult struct {
 // were a real slip. `Strategy` describes how the match was decided so
 // the owner can sanity-check the logic.
 type SlipDryRunBillMatch struct {
-	RoomChecked   bool                       `json:"roomChecked"`
-	Strategy      string                     `json:"strategy"`            // "single" | "cumulative" | "none"
-	MatchedBills  []SlipDryRunMatchedBill    `json:"matchedBills"`
-	UnmatchedReason string                   `json:"unmatchedReason,omitempty"`
+	RoomChecked     bool                    `json:"roomChecked"`
+	Strategy        string                  `json:"strategy"` // "single" | "cumulative" | "partial" | "none"
+	MatchedBills    []SlipDryRunMatchedBill `json:"matchedBills"`
+	PartialCredit   float64                 `json:"partialCredit,omitempty"`
+	ResidualAfter   float64                 `json:"residualAfter,omitempty"`
+	UnmatchedReason string                  `json:"unmatchedReason,omitempty"`
 }
 
 type SlipDryRunMatchedBill struct {
@@ -104,6 +106,10 @@ type SlipDryRunMatchedBill struct {
 	Year       int     `json:"year"`
 	GrandTotal float64 `json:"grandTotal"`
 	Status     string  `json:"status"`
+	// PenaltyAmount is the live penalty at dry-run time so the
+	// owner can sanity-check the expected total.
+	PenaltyAmount float64 `json:"penaltyAmount,omitempty"`
+	ExpectedTotal float64 `json:"expectedTotal,omitempty"`
 }
 
 // DryRun replays the entire pipeline (QR decode → EasySlip → receiver
@@ -182,53 +188,88 @@ func (s *SlipVerifier) DryRun(
 		oldest[len(pending)-1-i] = b
 	}
 
-	const eps = 0.01
-	approxEq := func(a, b float64) bool {
-		diff := a - b
-		if diff < 0 {
-			diff = -diff
-		}
-		return diff < eps
+	// Mirror the live decision tree from matchAndApply. Penalty is
+	// snapshot at dry-run time so the result reflects "what would
+	// happen RIGHT NOW if this slip arrived".
+	now := time.Now()
+	penaltyByID := make(map[bson.ObjectID]float64, len(oldest))
+	for _, b := range oldest {
+		_, p := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
+		penaltyByID[b.ID] = p
 	}
 
-	// Single-bill match.
-	for _, b := range oldest {
-		if approxEq(b.GrandTotal, out.Amount) {
+	// Strategies 1+2 — single-bill complete / forgiving. Walk oldest
+	// first; the first non-skip / non-partial outcome wins.
+	var partialPick *models.Bill
+	var partialOutcome slipMatchOutcome
+	for i := range oldest {
+		b := oldest[i]
+		outcome := decideSlipMatch(&b, out.Amount, penaltyByID[b.ID])
+		switch outcome.Action {
+		case slipMatchComplete:
 			out.BillMatch.Strategy = "single"
-			out.BillMatch.MatchedBills = []SlipDryRunMatchedBill{toMatched(b)}
+			out.BillMatch.MatchedBills = []SlipDryRunMatchedBill{toMatched(b, penaltyByID[b.ID])}
 			return out, nil
+		case slipMatchPartial:
+			if partialPick == nil {
+				picked := b
+				partialPick = &picked
+				partialOutcome = outcome
+			}
 		}
 	}
-	// Cumulative-sum match (oldest N).
+
+	// Strategy 3 — cumulative sum-of-residuals (multi-bill). Skips
+	// bills already in partial-pay state so the math stays clean.
 	sum := 0.0
 	for i, b := range oldest {
-		sum += b.GrandTotal
+		if b.PaidAmount > 0 {
+			sum = 0
+			continue
+		}
+		residual := effectiveResidual(&b, penaltyByID[b.ID])
+		sum += residual
 		if approxEq(sum, out.Amount) {
 			out.BillMatch.Strategy = "cumulative"
 			matched := make([]SlipDryRunMatchedBill, i+1)
 			for j := 0; j <= i; j++ {
-				matched[j] = toMatched(oldest[j])
+				matched[j] = toMatched(oldest[j], penaltyByID[oldest[j].ID])
 			}
 			out.BillMatch.MatchedBills = matched
 			return out, nil
 		}
-		if sum > out.Amount+eps {
+		if sum > out.Amount+0.01 {
 			break
 		}
 	}
+
+	// Strategy 4 — partial-credit fallback. Same "last resort"
+	// ordering as the live matcher.
+	if partialPick != nil {
+		out.BillMatch.Strategy = "partial"
+		out.BillMatch.PartialCredit = partialOutcome.AmountCredited
+		expected := effectiveExpectedTotal(partialPick, penaltyByID[partialPick.ID])
+		out.BillMatch.ResidualAfter = expected - partialPick.PaidAmount - partialOutcome.AmountCredited
+		out.BillMatch.MatchedBills = []SlipDryRunMatchedBill{toMatched(*partialPick, penaltyByID[partialPick.ID])}
+		return out, nil
+	}
+
 	out.BillMatch.Strategy = "none"
 	out.BillMatch.UnmatchedReason = "amount_no_match"
 	return out, nil
 }
 
-func toMatched(b models.Bill) SlipDryRunMatchedBill {
+func toMatched(b models.Bill, currentPenalty float64) SlipDryRunMatchedBill {
+	expected := effectiveExpectedTotal(&b, currentPenalty)
 	return SlipDryRunMatchedBill{
-		ID:         b.ID.Hex(),
-		BillNumber: b.BillNumber,
-		Month:      b.Month,
-		Year:       b.Year,
-		GrandTotal: b.GrandTotal,
-		Status:     string(b.Status),
+		ID:            b.ID.Hex(),
+		BillNumber:    b.BillNumber,
+		Month:         b.Month,
+		Year:          b.Year,
+		GrandTotal:    b.GrandTotal,
+		Status:        string(b.Status),
+		PenaltyAmount: currentPenalty,
+		ExpectedTotal: expected,
 	}
 }
 
@@ -355,29 +396,44 @@ func (s *SlipVerifier) tryVerify(
 		return
 	}
 
-	// Split-pay aware bill matching.
-	paid, err := s.matchAndMarkPaid(ctx, row.OwnerID, row.RoomID, row.Amount)
+	// Multi-strategy bill matching (full / forgiving / partial / multi).
+	result, err := s.matchAndApply(ctx, row.OwnerID, row.RoomID, row.Amount, time.Now())
 	if err != nil {
 		log.Printf("slip match-pay error apartment=%s slip=%s: %v",
 			row.ApartmentID.Hex(), row.ID.Hex(), err)
 	}
-	if len(paid) == 0 {
-		row.Status = models.SlipVerifiedUnmatched
-		row.VerifyReason = "amount_no_match"
+
+	// Three terminal outcomes:
+	//   1. fully closed one-or-more bills → SlipVerifiedPaid
+	//   2. partial credit on one bill     → SlipVerifiedPaid (the
+	//      slip itself succeeded; the bill just isn't done yet)
+	//   3. nothing matched                → SlipVerifiedUnmatched
+	if result != nil && len(result.PaidBillIDs) > 0 {
+		row.Status = models.SlipVerifiedPaid
+		row.PaidBillIDs = result.PaidBillIDs
+		row.VerifyReason = fmt.Sprintf("matched_%d_bills", len(result.PaidBillIDs))
 		s.persistFinal(ctx, row)
 		s.pushAck(ctx, accessToken, row.LineUserID,
-			fmt.Sprintf("ได้รับสลิปแล้วค่ะ ✅ ยอด %s บาท\n"+
-				"แต่ยอดไม่ตรงกับบิลที่ค้างอยู่ เจ้าของหอจะตรวจสอบและอัปเดตให้นะคะ",
-				formatBaht(row.Amount)))
+			s.buildPaidMessage(row.Amount, len(result.PaidBillIDs)))
+		return
+	}
+	if result != nil && result.PartialBillID != nil {
+		row.Status = models.SlipVerifiedPaid
+		row.PaidBillIDs = []bson.ObjectID{*result.PartialBillID}
+		row.VerifyReason = "partial_credit"
+		s.persistFinal(ctx, row)
+		s.pushAck(ctx, accessToken, row.LineUserID,
+			s.buildPartialMessage(result.CreditedAmount, result.ResidualAfter))
 		return
 	}
 
-	row.Status = models.SlipVerifiedPaid
-	row.PaidBillIDs = paid
-	row.VerifyReason = fmt.Sprintf("matched_%d_bills", len(paid))
+	row.Status = models.SlipVerifiedUnmatched
+	row.VerifyReason = "amount_no_match"
 	s.persistFinal(ctx, row)
 	s.pushAck(ctx, accessToken, row.LineUserID,
-		s.buildPaidMessage(row.Amount, len(paid)))
+		fmt.Sprintf("ได้รับสลิปแล้วค่ะ ✅ ยอด %s บาท\n"+
+			"แต่ยอดไม่ตรงกับบิลที่ค้างอยู่ เจ้าของหอจะตรวจสอบและอัปเดตให้นะคะ",
+			formatBaht(row.Amount)))
 }
 
 // handleVerifyError decides whether to retry (transient: slip_not_found,
@@ -465,79 +521,178 @@ func (s *SlipVerifier) expectedReceiver(
 	return cfg, configured
 }
 
-// matchAndMarkPaid finds the unpaid bills whose amounts add up to
-// `amount` exactly (with a tiny float tolerance) and marks them paid.
-// Search order:
+// slipMatchResult is the outcome from matchAndApply — what happened
+// to the slip plus context for the ack message + persistence.
+type slipMatchResult struct {
+	// PaidBillIDs lists bills the slip closed (status → paid).
+	PaidBillIDs []bson.ObjectID
+	// PartialBillID is set when the slip was credited as a partial
+	// payment toward one bill (NOT closed). The CreditedAmount went
+	// into that bill's paid_amount; ResidualAfter is what's left.
+	// A tenant paying grandTotal while a penalty is outstanding
+	// lands here — the system never silently waives the fee.
+	PartialBillID *bson.ObjectID
+	CreditedAmount float64
+	ResidualAfter  float64
+}
+
+// matchAndApply applies a slip amount against the room's pending
+// bills using the multi-strategy decision tree from slip_match.go.
 //
-//  1. Exact single-bill match (oldest first if duplicates)
-//  2. Sum of the K oldest unpaid bills (K=1..N) — handles "tenant paid
-//     for multiple back-rent months in one transfer"
-//  3. Otherwise no match
+// Search order, stopping on the FIRST single-bill hit:
+//   1. Single-bill exact-residual (covers full pay + 2nd-slip-completes)
+//   2. Single-bill forgiving (grandTotal-only when penalty outstanding)
+//   3. Multi-bill sum-of-residuals (cumulative split-pay)
+//   4. Single-bill partial — slip < residual on the oldest pending
+//   5. No match — returns empty result
 //
-// Returns the IDs of bills marked paid (empty when no match).
-func (s *SlipVerifier) matchAndMarkPaid(
+// Multi-bill matching uses each bill's "effective residual" which
+// equals (grandTotal + currentPenalty) when no prior payment has
+// landed, or the locked expected_total - paid_amount when one has.
+// We deliberately do NOT try forgiving variants across multiple
+// bills — too many combinations, too easy to silently waive money.
+//
+// Returns slipMatchResult + error. An empty result with nil error
+// means "no match" (caller writes unmatched status + sad ack).
+func (s *SlipVerifier) matchAndApply(
 	ctx context.Context,
 	ownerID, roomID bson.ObjectID,
 	amount float64,
-) ([]bson.ObjectID, error) {
+	now time.Time,
+) (*slipMatchResult, error) {
 	if amount <= 0 {
-		return nil, nil
+		return &slipMatchResult{}, nil
 	}
 	pending, err := s.Bills.ListByRoom(ctx, ownerID, roomID, "pending", 24)
 	if err != nil {
 		return nil, err
 	}
 	if len(pending) == 0 {
-		return nil, nil
+		return &slipMatchResult{}, nil
 	}
-	// Pending list is sorted newest first by ListByRoom — reverse so
-	// we credit oldest first (FIFO is the fair default).
+	// ListByRoom returns newest first; reverse to oldest-first for FIFO.
 	oldest := make([]models.Bill, len(pending))
 	for i, b := range pending {
 		oldest[len(pending)-1-i] = b
 	}
 
-	const eps = 0.01 // 1-satang tolerance for float compare
-	approxEq := func(a, b float64) bool { return math.Abs(a-b) < eps }
-
-	// 1. Single-bill exact match.
+	// Pre-compute current penalty per bill so we don't recompute
+	// inside the decision loop. Captures a single "now" snapshot.
+	penaltyByID := make(map[bson.ObjectID]float64, len(oldest))
 	for _, b := range oldest {
-		if approxEq(b.GrandTotal, amount) {
-			return s.markBillsPaid(ctx, ownerID, []models.Bill{b})
+		_, p := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
+		penaltyByID[b.ID] = p
+	}
+
+	// Single-bill matches share decideSlipMatch — walk the bills
+	// and apply the FIRST non-skip outcome. Subtlety: partial is
+	// a LAST resort. If a younger bill closes exactly while the
+	// oldest would only see a partial, prefer closing the younger
+	// one. We collect partial candidates and only fall back if no
+	// "complete" / multi-bill match is found.
+	type candidate struct {
+		bill    models.Bill
+		outcome slipMatchOutcome
+	}
+	var partialPick *candidate
+	for _, b := range oldest {
+		out := decideSlipMatch(&b, amount, penaltyByID[b.ID])
+		switch out.Action {
+		case slipMatchComplete:
+			// First "complete" wins. Apply and return.
+			updated, err := s.Bills.ApplyPayment(ctx, ownerID, b.ID, out.Payment)
+			if err != nil {
+				return nil, fmt.Errorf("apply payment bill=%s: %w", b.ID.Hex(), err)
+			}
+			return &slipMatchResult{
+				PaidBillIDs: []bson.ObjectID{updated.ID},
+			}, nil
+		case slipMatchPartial:
+			// Hold onto the OLDEST partial — only fall back to this
+			// after multi-bill matching fails. We're walking oldest
+			// first, so the first partial we see is the right one.
+			if partialPick == nil {
+				picked := b
+				picked.PaidAmount = b.PaidAmount // value copy already
+				outCopy := out
+				partialPick = &candidate{bill: picked, outcome: outCopy}
+			}
 		}
 	}
-	// 2. Cumulative-sum match (oldest N).
+
+	// Strategy 3 — multi-bill cumulative sum-of-residuals. Tenant
+	// paid for two bills with one slip. Only meaningful for bills
+	// with NO prior partial payment (otherwise the math gets weird;
+	// owner can mop those up manually).
 	sum := 0.0
 	for i, b := range oldest {
-		sum += b.GrandTotal
+		if b.PaidAmount > 0 {
+			// Skip bills already in partial-pay state for multi-bill
+			// matching — keeps the strategy honest.
+			sum = 0
+			continue
+		}
+		residual := effectiveResidual(&b, penaltyByID[b.ID])
+		sum += residual
 		if approxEq(sum, amount) {
-			return s.markBillsPaid(ctx, ownerID, oldest[:i+1])
+			// Mark every bill in this prefix paid using its own
+			// residual + expected.
+			paidIDs := make([]bson.ObjectID, 0, i+1)
+			for j := 0; j <= i; j++ {
+				bb := oldest[j]
+				expected := effectiveExpectedTotal(&bb, penaltyByID[bb.ID])
+				updated, err := s.Bills.ApplyPayment(ctx, ownerID, bb.ID,
+					repositories.BillPayment{
+						AmountToCredit:    expected - bb.PaidAmount,
+						LockExpectedTotal: expected,
+						MarkPaid:          true,
+					})
+				if err != nil {
+					return nil, fmt.Errorf("apply payment (cumulative) bill=%s: %w", bb.ID.Hex(), err)
+				}
+				paidIDs = append(paidIDs, updated.ID)
+			}
+			return &slipMatchResult{PaidBillIDs: paidIDs}, nil
 		}
-		if sum > amount+eps {
-			break // overshot — no clean match
+		if sum > amount+0.01 {
+			break // overshot — no clean cumulative match
 		}
 	}
-	return nil, nil
-}
 
-func (s *SlipVerifier) markBillsPaid(
-	ctx context.Context,
-	ownerID bson.ObjectID,
-	bills []models.Bill,
-) ([]bson.ObjectID, error) {
-	ids := make([]bson.ObjectID, 0, len(bills))
-	for _, b := range bills {
-		if _, err := s.Bills.UpdateStatus(ctx, ownerID, b.ID, models.BillStatusPaid); err != nil {
-			return ids, fmt.Errorf("mark paid bill=%s: %w", b.ID.Hex(), err)
+	// Strategy 4 (fallback) — apply slip as a partial credit if we
+	// found one earlier. This is intentionally LAST: we'd rather
+	// close a bill outright than start a partial-pay state when an
+	// alternative exists.
+	if partialPick != nil {
+		updated, err := s.Bills.ApplyPayment(ctx, ownerID, partialPick.bill.ID, partialPick.outcome.Payment)
+		if err != nil {
+			return nil, fmt.Errorf("apply partial payment bill=%s: %w", partialPick.bill.ID.Hex(), err)
 		}
-		ids = append(ids, b.ID)
+		residual := effectiveExpectedTotal(updated, penaltyByID[updated.ID]) - updated.PaidAmount
+		if residual < 0 {
+			residual = 0
+		}
+		id := updated.ID
+		return &slipMatchResult{
+			PartialBillID:  &id,
+			CreditedAmount: partialPick.outcome.AmountCredited,
+			ResidualAfter:  residual,
+		}, nil
 	}
-	return ids, nil
+
+	return &slipMatchResult{}, nil
 }
 
 // buildPaidMessage tailors the "you're paid up" ack to how many bills
 // got cleared. One-bill is the common case; multi-bill is the split-pay
 // reverse direction (one slip clearing several months at once).
+//
+// Note: there's no "penalty waived" variant here. The system never
+// auto-waives — when a tenant short-pays, the slip lands as PARTIAL
+// instead and they see the residual to settle. Admin-initiated
+// waivers happen via the BillController.WaivePenalty route, which
+// doesn't push a tenant message at all (the next bill view shows
+// the new state).
 func (s *SlipVerifier) buildPaidMessage(amount float64, billCount int) string {
 	if billCount == 1 {
 		return fmt.Sprintf(
@@ -547,6 +702,17 @@ func (s *SlipVerifier) buildPaidMessage(amount float64, billCount int) string {
 	return fmt.Sprintf(
 		"ยืนยันยอด %s บาทสำเร็จ ✅\nระบบอัปเดต %d บิลเป็นชำระแล้วเรียบร้อยค่ะ ขอบคุณมากนะคะ 🙏",
 		formatBaht(amount), billCount)
+}
+
+// buildPartialMessage acknowledges a slip that didn't fully cover a
+// bill. Tells the tenant what was credited and how much remains so
+// they can send the next slip for exactly the right amount.
+func (s *SlipVerifier) buildPartialMessage(credited, residual float64) string {
+	return fmt.Sprintf(
+		"ได้รับยอด %s บาทแล้วค่ะ ✅\n"+
+			"ยังเหลือต้องชำระอีก %s บาท\n"+
+			"กรุณาโอนยอดที่เหลือเพื่อปิดบิลค่ะ 🙏",
+		formatBaht(credited), formatBaht(residual))
 }
 
 // pushAck sends a single text reply via LINE Push. Best-effort —

@@ -15,6 +15,17 @@ export type Apartment = {
   monthlyRate: number
   waterRate: number
   electricRate: number
+  /** Day-of-month (1–28) when bills fall due. Server clamps out-of-
+   *  range values; missing/zero means "use default 5". */
+  dueDay?: number
+  /** Late-fee in THB per overdue day. 0 disables the per-day penalty. */
+  penaltyPerDay?: number
+  /** Master switch — when false, no late fee is applied even if
+   *  penaltyPerDay > 0. */
+  penaltyEnabled?: boolean
+  /** Auto-reminder worker toggle. When true (default), tenants get
+   *  a LINE message every 5 overdue days while a bill is pending. */
+  autoReminderEnabled?: boolean
   createdAt: string
   updatedAt: string
   /** Server-stamped role of the requesting user for this apartment.
@@ -60,6 +71,10 @@ export type CreateApartmentInput = {
   monthlyRate?: number
   waterRate?: number
   electricRate?: number
+  dueDay?: number
+  penaltyPerDay?: number
+  penaltyEnabled?: boolean
+  autoReminderEnabled?: boolean
 }
 
 export type UpdateApartmentInput = Partial<CreateApartmentInput>

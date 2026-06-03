@@ -34,7 +34,7 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { apartments, type Apartment } from '../lib/apartments'
+import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
 import { extractPromptPayFromDataUrl } from '../lib/promptpay'
 import {
   billTemplateApi,
@@ -273,6 +273,21 @@ export function BillTemplatePage() {
   const initialRef = useRef<BillTemplate | null>(null)
   const [generatedBills, setGeneratedBills] = useState<GeneratedBill[] | null>(null)
 
+  // Apartment-level penalty settings. Source of truth is the apartment
+  // doc — we mirror them here so owners can edit them right next to
+  // the bill template they already think of as "bill behavior." On save,
+  // these get sent via apartments.update() in parallel with the template
+  // save. The reference snapshot is for detecting when nothing changed
+  // (so we skip the extra PUT).
+  type PenaltySettings = {
+    dueDay: number
+    penaltyPerDay: number
+    penaltyEnabled: boolean
+    autoReminderEnabled: boolean
+  }
+  const [penalty, setPenalty] = useState<PenaltySettings | null>(null)
+  const penaltyRef = useRef<PenaltySettings | null>(null)
+
   // Load apartment + template
   useEffect(() => {
     if (!apartmentId) return
@@ -286,6 +301,14 @@ export function BillTemplatePage() {
         ])
         if (!alive) return
         setApartment(ap)
+        const initialPenalty: PenaltySettings = {
+          dueDay: ap.dueDay ?? 5,
+          penaltyPerDay: ap.penaltyPerDay ?? 100,
+          penaltyEnabled: ap.penaltyEnabled ?? true,
+          autoReminderEnabled: ap.autoReminderEnabled ?? true,
+        }
+        setPenalty(initialPenalty)
+        penaltyRef.current = initialPenalty
         const rates: ApartmentRates = {
           waterRate: ap.waterRate,
           electricRate: ap.electricRate,
@@ -397,10 +420,45 @@ export function BillTemplatePage() {
     if (!tpl || !apartmentId) return
     setSaving(true)
     try {
-      const saved = await billTemplateApi.save(apartmentId, tpl)
+      // Two saves can race independently:
+      //   1. Bill template (always required when this page is open)
+      //   2. Apartment penalty settings (only when the owner actually
+      //      changed one — saves a needless PUT + 403 risk for Managers
+      //      who don't have edit-apartment-meta permission).
+      const penaltyChanged =
+        penalty &&
+        penaltyRef.current &&
+        (penalty.dueDay !== penaltyRef.current.dueDay ||
+          penalty.penaltyPerDay !== penaltyRef.current.penaltyPerDay ||
+          penalty.penaltyEnabled !== penaltyRef.current.penaltyEnabled ||
+          penalty.autoReminderEnabled !== penaltyRef.current.autoReminderEnabled)
+
+      const [saved, updatedApt] = await Promise.all([
+        billTemplateApi.save(apartmentId, tpl),
+        penaltyChanged
+          ? apartments.update(apartmentId, {
+              dueDay: penalty.dueDay,
+              penaltyPerDay: penalty.penaltyPerDay,
+              penaltyEnabled: penalty.penaltyEnabled,
+              autoReminderEnabled: penalty.autoReminderEnabled,
+            })
+          : Promise.resolve(null),
+      ])
       saveBillTemplate(apartmentId, saved)
       setTpl(saved)
       initialRef.current = saved
+      if (updatedApt) {
+        setApartment(updatedApt)
+        const next: PenaltySettings = {
+          dueDay: updatedApt.dueDay ?? penalty!.dueDay,
+          penaltyPerDay: updatedApt.penaltyPerDay ?? penalty!.penaltyPerDay,
+          penaltyEnabled: updatedApt.penaltyEnabled ?? penalty!.penaltyEnabled,
+          autoReminderEnabled:
+            updatedApt.autoReminderEnabled ?? penalty!.autoReminderEnabled,
+        }
+        setPenalty(next)
+        penaltyRef.current = next
+      }
       void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
@@ -733,6 +791,114 @@ export function BillTemplatePage() {
           </div>
         </div>
       </Card>
+
+      {/* Penalty & due-date — mirrors ApartmentsPage edit modal. Only
+          Owner / CoOwner can change these (Manager sees them read-only
+          banner). Save here fires PUT /apartments alongside the
+          template save. */}
+      {penalty && (
+        <Card
+          size="small"
+          title={<Text strong>📅 กำหนดชำระ &amp; ค่าปรับล่าช้า</Text>}
+          className="border-sky-900/10"
+          extra={
+            <Text type="secondary" className="!text-xs">
+              บังคับใช้กับบิลใหม่ที่สร้างต่อจากนี้
+            </Text>
+          }
+        >
+          {apartmentRole.canEditPrivileged(apartment) ? (
+            <div className="space-y-3">
+              <Row gutter={12}>
+                <Col xs={24} sm={8}>
+                  <Text type="secondary" className="text-xs">
+                    ครบกำหนดวันที่
+                  </Text>
+                  <InputNumber
+                    min={1}
+                    max={28}
+                    step={1}
+                    value={penalty.dueDay}
+                    onChange={(v) =>
+                      setPenalty({ ...penalty, dueDay: typeof v === 'number' ? v : 5 })
+                    }
+                    className="!w-full"
+                    addonAfter="ของเดือน"
+                  />
+                </Col>
+                <Col xs={24} sm={10}>
+                  <Text type="secondary" className="text-xs">
+                    ค่าปรับล่าช้า
+                  </Text>
+                  <InputNumber
+                    min={0}
+                    step={10}
+                    value={penalty.penaltyPerDay}
+                    onChange={(v) =>
+                      setPenalty({
+                        ...penalty,
+                        penaltyPerDay: typeof v === 'number' ? v : 0,
+                      })
+                    }
+                    className="!w-full"
+                    addonAfter="บาท/วัน"
+                  />
+                </Col>
+                <Col xs={24} sm={6}>
+                  <Text type="secondary" className="text-xs">
+                    เปิดใช้งานค่าปรับ
+                  </Text>
+                  <div>
+                    <Switch
+                      checked={penalty.penaltyEnabled}
+                      onChange={(v) => setPenalty({ ...penalty, penaltyEnabled: v })}
+                      checkedChildren="เปิด"
+                      unCheckedChildren="ปิด"
+                    />
+                  </div>
+                </Col>
+              </Row>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <Text strong className="text-sm">
+                      แจ้งเตือนอัตโนมัติทาง LINE (ทุก 5 วันที่ค้างชำระ)
+                    </Text>
+                    <div className="text-[11px] text-slate-500">
+                      ส่งเฉพาะผู้เช่าที่เชื่อม LINE และไม่ส่งซ้ำในวันเดียวกัน · 09:00–21:00
+                    </div>
+                  </div>
+                  <Switch
+                    checked={penalty.autoReminderEnabled}
+                    onChange={(v) =>
+                      setPenalty({ ...penalty, autoReminderEnabled: v })
+                    }
+                    checkedChildren="เปิด"
+                    unCheckedChildren="ปิด"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
+              <div>
+                ครบกำหนด: วันที่ <Text strong>{penalty.dueDay}</Text> ของเดือน
+              </div>
+              <div>
+                ค่าปรับ:{' '}
+                <Text strong>{penalty.penaltyEnabled ? `${penalty.penaltyPerDay} บาท/วัน` : 'ปิดอยู่'}</Text>
+              </div>
+              <div>
+                แจ้งเตือนอัตโนมัติ:{' '}
+                <Text strong>{penalty.autoReminderEnabled ? 'เปิด' : 'ปิด'}</Text>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-400">
+                เฉพาะเจ้าของและเจ้าของร่วมเท่านั้นที่แก้ไขได้
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   )
 

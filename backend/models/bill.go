@@ -57,6 +57,50 @@ type Bill struct {
 	GrandTotal float64             `bson:"grand_total"  json:"grandTotal"`
 	Status     BillStatus          `bson:"status"       json:"status"`
 
+	// DueDate is the YYYY-MM-DD the bill falls due on. Computed at
+	// creation time from the apartment's due_day; admins can edit it
+	// per-bill afterward via PATCH /bills/{id}/due-date.
+	DueDate string `bson:"due_date,omitempty" json:"dueDate,omitempty"`
+	// PenaltyPerDay + PenaltyEnabled are snapshots from the apartment
+	// at creation time so a later policy change doesn't retroactively
+	// alter an old bill's late-fee terms.
+	PenaltyPerDay  float64 `bson:"penalty_per_day,omitempty" json:"penaltyPerDay,omitempty"`
+	PenaltyEnabled bool    `bson:"penalty_enabled,omitempty" json:"penaltyEnabled,omitempty"`
+
+	// PenaltyAmount and DaysOverdue are computed live (NEVER persisted
+	// — the bson:"-" makes that explicit). Controllers populate these
+	// fields before serializing the bill to JSON so the frontend can
+	// render the overdue badge without re-doing the math.
+	PenaltyAmount float64 `bson:"-" json:"penaltyAmount,omitempty"`
+	DaysOverdue   int     `bson:"-" json:"daysOverdue,omitempty"`
+
+	// PaidAmount is the cumulative THB credited against this bill via
+	// slip verification. Stays 0 until a slip lands, increments on
+	// each credit. Status flips to paid when PaidAmount >= ExpectedTotal.
+	PaidAmount float64 `bson:"paid_amount,omitempty" json:"paidAmount,omitempty"`
+	// ExpectedTotal locks the target the moment a payment first
+	// arrives (snapshot of GrandTotal + penalty at that instant). Two
+	// reasons it's locked:
+	//   1. Penalty keeps growing daily — without locking, a tenant
+	//      who paid base on day 5 would still owe an ever-growing
+	//      "penalty residual" as days pass.
+	//   2. The forgiving path needs to say "expected = grandTotal
+	//      only" once we decide to waive the fee.
+	// Zero means "not yet locked — compute from grandTotal + current
+	// penalty on the fly."
+	ExpectedTotal float64 `bson:"expected_total,omitempty" json:"expectedTotal,omitempty"`
+	// PenaltyWaived flips true when the verifier accepts a slip
+	// matching GrandTotal exactly while a penalty was outstanding.
+	// Surfaces in the UI so owners can see "penalty silently waived
+	// because tenant short-paid."
+	PenaltyWaived bool `bson:"penalty_waived,omitempty" json:"penaltyWaived,omitempty"`
+
+	// Residual is computed live (bson:"-") as ExpectedTotal -
+	// PaidAmount, or GrandTotal + PenaltyAmount - PaidAmount when
+	// ExpectedTotal isn't locked yet. Surfaced for the frontend
+	// "ค้างชำระ" badge.
+	Residual float64 `bson:"-" json:"residual,omitempty"`
+
 	// Two-way link with finance_entries for traceability.
 	FinanceEntryID *bson.ObjectID `bson:"finance_entry_id,omitempty" json:"financeEntryId,omitempty"`
 
@@ -83,4 +127,11 @@ type CreateBillRequest struct {
 // UpdateBillStatusRequest is the payload for PATCH /bills/{id}/status.
 type UpdateBillStatusRequest struct {
 	Status BillStatus `json:"status"`
+}
+
+// UpdateBillDueDateRequest is the payload for PATCH /bills/{id}/due-date.
+// dueDate must be in YYYY-MM-DD; the controller validates the format
+// and refuses obviously-wrong values (e.g. before the bill's period).
+type UpdateBillDueDateRequest struct {
+	DueDate string `json:"dueDate"`
 }

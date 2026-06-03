@@ -173,3 +173,31 @@ func (r *ApartmentRepository) DeleteOwned(ctx context.Context, ownerID, id bson.
 func (r *ApartmentRepository) CountByOwner(ctx context.Context, ownerID bson.ObjectID) (int64, error) {
 	return r.coll.CountDocuments(ctx, bson.M{"owner_id": ownerID})
 }
+
+// ListWithAutoReminder returns every apartment that has the auto-
+// reminder worker turned on. Used by the BillReminderWorker's daily
+// sweep — no owner scoping because the worker operates server-wide.
+// Returns rows whose flag is explicitly true OR missing (so legacy
+// apartments without the field still get reminders, matching the
+// "default true on create" semantics).
+func (r *ApartmentRepository) ListWithAutoReminder(ctx context.Context) ([]models.Apartment, error) {
+	filter := bson.M{"$or": []bson.M{
+		{"auto_reminder_enabled": true},
+		{"auto_reminder_enabled": bson.M{"$exists": false}},
+	}}
+	cur, err := r.coll.Find(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.Apartment, 0)
+	for cur.Next(ctx) {
+		var a models.Apartment
+		if err := cur.Decode(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, cur.Err()
+}
