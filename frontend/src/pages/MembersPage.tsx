@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CrownTwoTone,
   DeleteOutlined,
   EditOutlined,
@@ -11,7 +10,6 @@ import {
 import {
   App as AntApp,
   Alert,
-  Breadcrumb,
   Button,
   Card,
   Empty,
@@ -27,7 +25,7 @@ import {
   Typography,
 } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import {
   apartments,
   apartmentRole,
@@ -205,19 +203,6 @@ export function MembersPage() {
     <div style={{ minHeight: '100vh', background: '#f5f5f5', padding: isMobile ? 12 : 24 }}>
       <div style={{ maxWidth: 720, margin: '0 auto' }}>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Space wrap>
-            <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/apartments')}>
-              กลับ
-            </Button>
-            <Breadcrumb
-              items={[
-                { title: <Link to="/apartments">หอพัก</Link> },
-                { title: apartment.name },
-                { title: 'สมาชิก' },
-              ]}
-            />
-          </Space>
-
           <div>
             <Title level={3} style={{ marginBottom: 4 }}>
               <TeamOutlined style={{ color: '#1677ff', marginRight: 8 }} />

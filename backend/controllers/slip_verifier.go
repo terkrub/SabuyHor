@@ -51,6 +51,8 @@ type SlipIntake struct {
 	LineUserID  string
 	MessageID   string // LINE message ID — dedupes redelivery
 	QRPayload   string // already-decoded QR text from the slip image
+	ImageData   []byte // raw slip image bytes — kept for manual review
+	ImageMime   string // image MIME type ("image/jpeg", "image/png")
 	AccessToken string // channel token for pushing the ack
 }
 
@@ -307,6 +309,8 @@ func (s *SlipVerifier) NewSlipReceived(ctx context.Context, in SlipIntake) (bool
 		LineUserID:    in.LineUserID,
 		MessageID:     in.MessageID,
 		QRPayload:     in.QRPayload,
+		SlipImageData: in.ImageData,
+		SlipImageMime: in.ImageMime,
 		Status:        models.SlipPending,
 		LastAttemptAt: now,
 		NextAttemptAt: now.Add(slipRetryInterval),
@@ -393,6 +397,18 @@ func (s *SlipVerifier) tryVerify(
 		s.pushAck(ctx, accessToken, row.LineUserID,
 			"พบสลิป แต่ระบบตรวจสอบแล้วผู้รับเงินไม่ตรงกับบัญชีของหอ 🤔\n"+
 				"กรุณาตรวจสอบและติดต่อเจ้าของหอโดยตรงนะคะ")
+		return
+	}
+
+	// Duplicate guard: if this exact bank transaction was already credited by
+	// an earlier slip, never credit it again — one payment must not close two
+	// bills. Mark it duplicate and reassure the tenant it's already recorded.
+	if dup, derr := s.Slips.HasCreditedTransRef(ctx, row.OwnerID, row.ApartmentID, row.TransRef, row.ID); derr == nil && dup {
+		row.Status = models.SlipDuplicate
+		row.VerifyReason = "duplicate_trans_ref"
+		s.persistFinal(ctx, row)
+		s.pushAck(ctx, accessToken, row.LineUserID,
+			"สลิปนี้ได้รับและยืนยันยอดไปแล้วก่อนหน้านี้ค่ะ ✅\nไม่ต้องส่งซ้ำนะคะ ขอบคุณค่ะ 🙏")
 		return
 	}
 
@@ -490,6 +506,9 @@ func (s *SlipVerifier) persistFinal(ctx context.Context, row *models.SlipVerific
 		"paid_bill_ids":   row.PaidBillIDs,
 		"settled_at":      now,
 	}
+	// The image is retained for every terminal state (auto-paid included) so
+	// the owner can review the slip history under "ดำเนินการแล้ว". The 90-day
+	// TTL on the row sweeps the bytes eventually.
 	if err := s.Slips.UpdateAfterAttempt(ctx, row.ID, update); err != nil {
 		log.Printf("slip persist-final error id=%s: %v", row.ID.Hex(), err)
 	}

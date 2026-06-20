@@ -241,7 +241,7 @@ export function GenerateBillModal({
         itemOverrides,
       }
 
-      const bill = await billsApi.create(apartmentId, req)
+      const { bill } = await billsApi.create(apartmentId, req)
 
       // Convert persisted bill to GeneratedBill format for print view
       const generatedBill: GeneratedBill = {

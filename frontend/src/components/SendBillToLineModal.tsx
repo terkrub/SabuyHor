@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BillPrintView } from './BillPrintView'
 import { MoveInBillPrintView } from './MoveInBillPrintView'
+import { useApartmentCtx } from '../lib/layoutCtx'
 import { type Bill, type GeneratedBill } from '../lib/billTemplate'
 import { captureBill, type BillCapture } from '../lib/billCapture'
 import {
@@ -63,6 +64,7 @@ type Props = {
 // preview to owner with editable message → POST to backend.
 export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }: Props) {
   const { message } = AntApp.useApp()
+  const { reloadUser } = useApartmentCtx()
 
   const [settings, setSettings] = useState<LineSettings | null>(null)
   const [loading, setLoading] = useState(false)
@@ -167,6 +169,7 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
         await lineSendApi.sendMoveInBill(bill.data.id, payload)
       }
       void message.success('ส่งบิลทาง LINE สำเร็จ')
+      reloadUser() // sending deducts credits — refresh the header balance
       onSent?.()
       onClose()
     } catch (err: any) {

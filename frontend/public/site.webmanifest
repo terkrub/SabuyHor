@@ -1,0 +1,20 @@
+{
+  "name": "สบายหอ — ระบบจัดการหอพัก",
+  "short_name": "สบายหอ",
+  "description": "ระบบจัดการหอพักและอพาร์ทเม้นท์ออนไลน์ ออกบิล ส่งบิลผ่าน LINE ตรวจสลิปอัตโนมัติ",
+  "lang": "th",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a2540",
+  "theme_color": "#0e3052",
+  "icons": [
+    { "src": "/favicon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/favicon-512.png", "sizes": "512x512", "type": "image/png" },
+    {
+      "src": "/favicon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

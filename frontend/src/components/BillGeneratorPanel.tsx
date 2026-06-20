@@ -15,6 +15,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   App as AntApp,
   Button,
   Card,
@@ -31,6 +32,7 @@ import {
 } from 'antd'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useApartmentCtx } from '../lib/layoutCtx'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
   billsApi,
@@ -119,7 +121,14 @@ type Props = {
 }
 
 export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
-  const { message } = AntApp.useApp()
+  const { message, modal } = AntApp.useApp()
+  // Credit balance lives on the signed-in profile (apartment owner's pool).
+  // reloadUser refreshes it after a charge so the header pill + the gate here
+  // stay in sync. Creating a fresh bill for a room-month costs 1 credit;
+  // regenerating the same room-month is free.
+  const { user, reloadUser } = useApartmentCtx()
+  const credits = user.credits
+  const outOfCredits = credits <= 0
 
   const [roomList, setRoomList] = useState<Room[] | null>(null)
   const [month, setMonth] = useState<number>(dayjs().month() + 1)
@@ -130,6 +139,13 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const [generating, setGenerating] = useState<string | null>(null) // roomId being generated
   const [generatedRooms, setGeneratedRooms] = useState<Set<string>>(new Set())
   const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
+  // Room ids that already have a (non-void) bill for the selected period →
+  // those regenerate for FREE, so they don't count toward the credit cost.
+  // Keyed-load so a stale period's result is ignored.
+  const [billedState, setBilledState] = useState<{ key: string; ids: Set<string> }>({
+    key: '',
+    ids: new Set(),
+  })
 
   // Load rooms
   useEffect(() => {
@@ -214,6 +230,27 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     saveDraft(apartmentId, { month, year, timestamp: Date.now(), rooms: meterData })
   }, [apartmentId, month, year, meterData, roomList])
 
+  // Load which rooms already have a bill for the selected period so we can
+  // charge-cost the batch accurately (billed rooms regenerate free).
+  useEffect(() => {
+    if (!apartmentId) return
+    const key = `${apartmentId}:${year}:${month}`
+    let alive = true
+    billsApi
+      .list(apartmentId, year, month)
+      .then((bills) => {
+        if (!alive) return
+        const ids = new Set(bills.filter((b) => b.status !== 'void').map((b) => b.roomId))
+        setBilledState({ key, ids })
+      })
+      .catch(() => {
+        if (alive) setBilledState({ key, ids: new Set() })
+      })
+    return () => {
+      alive = false
+    }
+  }, [apartmentId, year, month])
+
   const updateMeter = useCallback(
     (roomId: string, field: keyof RoomMeterDraft, value: number) => {
       setMeterData((prev) => {
@@ -263,6 +300,18 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     setSelected(new Set())
   }, [])
 
+  // A room is free to (re)generate when it already has a bill this period
+  // (regenerate) or was just generated in this session.
+  const billedReady = billedState.key === `${apartmentId}:${year}:${month}`
+  const isFreeToRegen = (roomId: string) =>
+    generatedRooms.has(roomId) || (billedReady && billedState.ids.has(roomId))
+  // How many of the SELECTED rooms would actually be charged (1 credit each).
+  // Until the billed list loads, assume every selected room is chargeable
+  // (conservative, so we never under-state the cost).
+  const chargeableSelected = [...selected].filter((id) => !isFreeToRegen(id)).length
+  const afterBalance = credits - chargeableSelected
+  const notEnoughCredits = chargeableSelected > credits
+
   const yearOptions = useMemo(() => {
     const current = dayjs().year()
     return Array.from({ length: 6 }, (_, i) => current - 2 + i).map((y) => ({
@@ -284,7 +333,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     // Show loading or just fetch asynchronously and update. 
     // We wipe current data because the billing period changed.
     const freshData: Record<string, RoomMeterDraft> = {}
-    
+
     // Fetch all rooms in parallel for speed
     await Promise.all(
       roomList.map(async (room) => {
@@ -319,7 +368,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         }
       })
     )
-    
+
     setMeterData(freshData)
   }
 
@@ -354,8 +403,50 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     }, 0)
   }
 
-  async function handleGenerate(room: Room, previewOnly = false) {
-    if (!tpl) return null
+  function notifyOutOfCredits() {
+    modal.warning({
+      title: 'เครดิตไม่พอสำหรับออกบิล',
+      content:
+        'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต) ' +
+        'กรุณาเติมเครดิตก่อน แล้วลองอีกครั้ง',
+      okText: 'รับทราบ',
+    })
+  }
+
+  // The per-row preview/print buttons both PERSIST the bill (and charge 1
+  // credit if it's a new room-month), same as the batch button — so prompt for
+  // the credit cost first. Returns true to proceed. Free regenerates (already
+  // billed this period, or generated this session) skip the prompt; an empty
+  // balance shows the top-up notice instead.
+  async function confirmRoomCharge(room: Room): Promise<boolean> {
+    if (isFreeToRegen(room.id)) return true
+    if (outOfCredits) {
+      notifyOutOfCredits()
+      return false
+    }
+    return new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: `ออกบิลห้อง ${room.number} · ใช้ 1 เครดิต`,
+        content: (
+          <div className="text-sm text-slate-500">
+            เครดิตคงเหลือ{' '}
+            <strong className="text-slate-700">{credits.toLocaleString('th-TH')}</strong> → หลังหัก{' '}
+            <strong className="text-slate-700">{(credits - 1).toLocaleString('th-TH')}</strong>
+          </div>
+        ),
+        okText: 'ออกบิล',
+        cancelText: 'ยกเลิก',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+  }
+
+  async function handleGenerate(
+    room: Room,
+    previewOnly = false,
+  ): Promise<{ bill: GeneratedBill | null; charged: boolean; insufficient: boolean }> {
+    if (!tpl) return { bill: null, charged: false, insufficient: false }
     setGenerating(room.id)
     try {
       const m = meterData[room.id] ?? { waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0 }
@@ -390,7 +481,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         itemOverrides,
       }
 
-      const bill = await billsApi.create(apartmentId, req)
+      const { bill, creditCharged } = await billsApi.create(apartmentId, req)
 
       // Convert persisted Bill → GeneratedBill for print view. The `id`
       // is carried through so the batch-send-LINE action in BillPrintView
@@ -423,10 +514,15 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       if (!previewOnly) {
         setGeneratedRooms((prev) => new Set(prev).add(room.id))
       }
-      return generatedBill
-    } catch (err: any) {
-      void message.error(err.message ?? 'สร้างบิลไม่สำเร็จ')
-      return null
+      return { bill: generatedBill, charged: creditCharged, insufficient: false }
+    } catch (err) {
+      // Out of credits — caller decides how to surface it (and stops a batch).
+      const apiErr = err as { code?: string; message?: string }
+      if (apiErr.code === 'insufficient_credit') {
+        return { bill: null, charged: false, insufficient: true }
+      }
+      void message.error(apiErr.message ?? 'สร้างบิลไม่สำเร็จ')
+      return { bill: null, charged: false, insufficient: false }
     } finally {
       setGenerating(null)
     }
@@ -435,15 +531,67 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   async function handleGenerateSelected() {
     if (!roomList || !tpl) return
     const rooms = roomList.filter((r) => selected.has(r.id))
-    const bills: GeneratedBill[] = []
-    for (const room of rooms) {
-      const bill = await handleGenerate(room)
-      if (bill) bills.push(bill)
+    if (rooms.length === 0) return
+
+    // Guard: never start a batch we can't finish (the button is also disabled,
+    // this is the backstop).
+    if (notEnoughCredits) {
+      notifyOutOfCredits()
+      return
     }
+
+    const freeCount = rooms.length - chargeableSelected
+    const confirmed = await new Promise<boolean>((resolve) => {
+      modal.confirm({
+        title: `สร้างบิล ${rooms.length} ห้อง?`,
+        content: (
+          <div className="text-sm">
+            {chargeableSelected === 0 ? (
+              <div>ทุกห้องที่เลือกเคยออกบิลของเดือนนี้แล้ว — ออกซ้ำให้ฟรี ไม่หักเครดิต</div>
+            ) : (
+              <>
+                <div>
+                  จะหัก <strong>{chargeableSelected}</strong> เครดิต (1 เครดิต/ห้อง)
+                  {freeCount > 0 && (
+                    <span className="text-slate-500"> · {freeCount} ห้องออกซ้ำฟรี</span>
+                  )}
+                </div>
+                <div className="mt-1 text-slate-500">
+                  เครดิตคงเหลือ <strong>{credits.toLocaleString('th-TH')}</strong> → หลังหัก{' '}
+                  <strong className="text-slate-700">
+                    {afterBalance.toLocaleString('th-TH')}
+                  </strong>
+                </div>
+              </>
+            )}
+          </div>
+        ),
+        okText: 'สร้างบิล',
+        cancelText: 'ยกเลิก',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!confirmed) return
+
+    const bills: GeneratedBill[] = []
+    let anyCharged = false
+    let ranOut = false
+    for (const room of rooms) {
+      const res = await handleGenerate(room)
+      if (res.insufficient) {
+        ranOut = true
+        break
+      }
+      if (res.charged) anyCharged = true
+      if (res.bill) bills.push(res.bill)
+    }
+    if (anyCharged) reloadUser()
     if (bills.length > 0) {
       void message.success(`สร้างบิลสำเร็จ ${bills.length} ห้อง`)
       onGenerated(bills)
     }
+    if (ranOut) notifyOutOfCredits()
   }
 
   function handleClearDraft() {
@@ -476,6 +624,22 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
   return (
     <div className="space-y-4">
+      {/* Credit notice — only when low/empty so it doesn't nag at healthy balances. */}
+      {credits < 10 && (
+        <Alert
+          type={outOfCredits ? 'error' : 'warning'}
+          showIcon
+          message={
+            outOfCredits ? 'เครดิตหมด' : `เครดิตใกล้หมด — เหลือ ${credits.toLocaleString('th-TH')}`
+          }
+          description={
+            outOfCredits
+              ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่'
+              : 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)'
+          }
+        />
+      )}
+
       {/* Period & Controls */}
       <Card size="small" className="border-sky-900/10">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -505,7 +669,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       {/* All Rooms Table */}
       <div className="space-y-2">
         {/* Header */}
-        <div 
+        <div
           className="hidden rounded-t-xl bg-[#1e5a8a] px-4 py-2.5 text-xs font-medium text-white sm:grid sm:gap-2"
           style={{ gridTemplateColumns: '32px 2fr 1.5fr 1fr 1fr 1fr 1fr 110px' }}
         >
@@ -537,13 +701,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           return (
             <div
               key={room.id}
-              className={`rounded-lg border p-3 transition-all sm:grid sm:items-center sm:gap-2 sm:p-2 ${
-                isDone
+              className={`rounded-lg border p-3 transition-all sm:grid sm:items-center sm:gap-2 sm:p-2 ${isDone
                   ? 'border-emerald-200 bg-emerald-50/50'
                   : isSelected
                     ? 'border-sky-200 bg-sky-50/30'
                     : 'border-slate-200 bg-white'
-              } ${idx % 2 === 1 ? 'sm:bg-slate-50/40' : ''}`}
+                } ${idx % 2 === 1 ? 'sm:bg-slate-50/40' : ''}`}
               style={{ gridTemplateColumns: '32px 2fr 1.5fr 1fr 1fr 1fr 1fr 110px' }}
             >
               {/* Select checkbox */}
@@ -647,9 +810,13 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                     size="small"
                     icon={<EyeOutlined />}
                     loading={generating === room.id}
+                    disabled={outOfCredits && !isFreeToRegen(room.id)}
                     onClick={async () => {
-                      const bill = await handleGenerate(room, true)
-                      if (bill) setPreviewBill(bill)
+                      if (!(await confirmRoomCharge(room))) return
+                      const res = await handleGenerate(room, true)
+                      if (res.insufficient) return notifyOutOfCredits()
+                      if (res.charged) reloadUser()
+                      if (res.bill) setPreviewBill(res.bill)
                     }}
                     className="!px-0 !text-xs"
                     title="ดูตัวอย่าง"
@@ -659,9 +826,13 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                     size="small"
                     icon={<PrinterOutlined />}
                     loading={generating === room.id}
+                    disabled={outOfCredits && !isFreeToRegen(room.id)}
                     onClick={async () => {
-                      const bill = await handleGenerate(room)
-                      if (bill) onGenerated([bill])
+                      if (!(await confirmRoomCharge(room))) return
+                      const res = await handleGenerate(room)
+                      if (res.insufficient) return notifyOutOfCredits()
+                      if (res.charged) reloadUser()
+                      if (res.bill) onGenerated([res.bill])
                     }}
                     className="!px-0 !text-xs"
                     title="พิมพ์"
@@ -689,12 +860,24 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
             </div>
           </Col>
           <Col xs={24} sm={12} className="sm:text-right">
+            {notEnoughCredits && (
+              <div className="mb-1.5 text-xs text-rose-600">
+                ต้องใช้ {chargeableSelected.toLocaleString('th-TH')} เครดิต · มี{' '}
+                {credits.toLocaleString('th-TH')} — เติมเครดิตหรือเลือกห้องน้อยลง
+              </div>
+            )}
+            {!notEnoughCredits && chargeableSelected > 0 && (
+              <div className="mb-1.5 text-xs text-slate-500">
+                จะหัก {chargeableSelected.toLocaleString('th-TH')} เครดิต · คงเหลือหลังหัก{' '}
+                {afterBalance.toLocaleString('th-TH')}
+              </div>
+            )}
             <Button
               type="primary"
               size="large"
               icon={<PrinterOutlined />}
               onClick={handleGenerateSelected}
-              disabled={selected.size === 0}
+              disabled={selected.size === 0 || notEnoughCredits}
               loading={generating !== null}
             >
               สร้างบิลที่เลือก ({selected.size} ห้อง)
@@ -714,7 +897,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         closeIcon={null}
       >
         {previewBill && (
-          <BillPrintView bills={[previewBill]} onBack={() => setPreviewBill(null)} />
+          <BillPrintView
+            bills={[previewBill]}
+            onBack={() => setPreviewBill(null)}
+            creditPerBill={tpl?.slipVerifyEnabled ? 2 : 1}
+            onCreditsChanged={reloadUser}
+          />
         )}
       </Modal>
     </div>

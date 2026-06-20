@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CheckOutlined,
   CloseOutlined,
   HomeOutlined,
@@ -9,7 +8,6 @@ import {
 } from '@ant-design/icons'
 import {
   App as AntApp,
-  Breadcrumb,
   Button,
   Card,
   Empty,
@@ -24,8 +22,8 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apartments, type Apartment } from '../lib/apartments'
+import { useNavigate, useParams } from 'react-router-dom'
+import { apartments } from '../lib/apartments'
 import {
   formatThaiDate,
   moveOutRequestsApi,
@@ -44,14 +42,13 @@ const STATUS_TAG: Record<MoveOutRequestStatus, { color: string; label: string }>
   cancelled: { color: 'default', label: 'ยกเลิก' },
 }
 
-export function MoveOutRequestsPage() {
+export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const { id: apartmentId = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { message, modal } = AntApp.useApp()
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
 
-  const [apartment, setApartment] = useState<Apartment | null>(null)
   const [items, setItems] = useState<MoveOutRequest[] | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('pending')
 
@@ -72,9 +69,6 @@ export function MoveOutRequestsPage() {
     let alive = true
     apartments
       .get(apartmentId)
-      .then((a) => {
-        if (alive) setApartment(a)
-      })
       .catch((err: { status?: number; message?: string }) => {
         if (!alive) return
         if (err.status === 404) {
@@ -240,37 +234,18 @@ export function MoveOutRequestsPage() {
 
   return (
     <div className="space-y-6">
-      <Breadcrumb
-        items={[
-          { title: <Link to="/">หน้าหลัก</Link> },
-          { title: <Link to="/apartments">หอพักของฉัน</Link> },
-          {
-            title: (
-              <Link to={`/apartments/${apartmentId}/rooms`}>
-                {apartment?.name ?? '...'}
-              </Link>
-            ),
-          },
-          { title: 'คำขอย้ายออก' },
-        ]}
-      />
-
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
-          />
+        {!hideHeader && (
           <div>
             <Title level={3} className="!mb-1">
               <LogoutOutlined className="mr-2 text-rose-600" />
-              คำขอย้ายออก · {apartment?.name ?? '...'}
+              คำขอย้ายออก
             </Title>
             <Paragraph className="!mb-0 text-slate-600">
               คำขอที่ผู้เช่าส่งผ่าน LINE — ตรวจสอบแล้วอนุมัติหรือปฏิเสธ การอนุมัติจะอัปเดตวันย้ายออกของห้องโดยอัตโนมัติ
             </Paragraph>
           </div>
-        </div>
+        )}
         <Segmented<StatusFilter>
           value={statusFilter}
           onChange={(v) => setStatusFilter(v)}

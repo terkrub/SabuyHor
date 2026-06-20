@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   BellFilled,
   BellOutlined,
   DeleteOutlined,
@@ -20,7 +19,6 @@ import {
   App as AntApp,
   Alert,
   Badge,
-  Breadcrumb,
   Button,
   Card,
   Col,
@@ -29,7 +27,6 @@ import {
   Empty,
   Grid,
   Modal,
-  Popconfirm,
   Row,
   Skeleton,
   Space,
@@ -41,7 +38,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { LineLinkCodeModal } from '../components/LineLinkCodeModal'
 import { MoveInBillModal } from '../components/MoveInBillModal'
 import { ReservationModal } from '../components/ReservationModal'
@@ -379,108 +376,84 @@ export function RoomsPage() {
       title: 'จัดการ',
       key: 'actions',
       fixed: 'right',
-      width: 360,
+      width: 168,
       render: (_v, record) => {
         const s = statusOf(record)
-        return (
-          <Space size="small" wrap>
-            {s === 'vacant' && (
-              <>
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<FormOutlined />}
-                  onClick={() => setReservingRoom(record)}
-                >
-                  จองห้อง
-                </Button>
-                <Button
-                  size="small"
-                  icon={<LoginOutlined />}
-                  onClick={() => setMovingInRoom(record)}
-                >
-                  ให้เช่าทันที
-                </Button>
-              </>
-            )}
-            {s === 'reserved' && (
-              <>
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<LoginOutlined />}
-                  onClick={() => setMovingInRoom(record)}
-                >
-                  ออกบิลแรกเข้า
-                </Button>
-                <Button
-                  size="small"
-                  danger
-                  onClick={() => handleCancelReservation(record)}
-                >
-                  ยกเลิกจอง
-                </Button>
-              </>
-            )}
-            {(s === 'occupied' || s === 'occupiedQueued') && (
-              <>
-                {s === 'occupied' ? (
-                  <Button
-                    size="small"
-                    icon={<FormOutlined />}
-                    onClick={() => setReservingRoom(record)}
-                  >
-                    จองล่วงหน้า
-                  </Button>
-                ) : (
-                  <>
-                    <Button
-                      size="small"
-                      icon={<FormOutlined />}
-                      onClick={() => {
-                        const r = reservationsByRoom[record.id]
-                        if (r) setPreviewReservation(r)
-                      }}
-                    >
-                      ดูคิวจอง
-                    </Button>
-                    <Button
-                      size="small"
-                      danger
-                      onClick={() => handleCancelReservation(record)}
-                    >
-                      ยกเลิกจอง
-                    </Button>
-                  </>
-                )}
-              </>
-            )}
-            <Button
-              type="text"
-              size="small"
-              title="เชื่อม LINE"
-              onClick={() => setLineLinkRoom(record)}
-              style={{ color: '#06c755' }}
-            >
-              🔗
+        // One state-specific primary action stays visible; everything else
+        // moves into the ⋮ menu so this column never crowds the data.
+        const primary =
+          s === 'vacant' ? (
+            <Button size="small" type="primary" icon={<FormOutlined />} onClick={() => setReservingRoom(record)}>
+              จองห้อง
             </Button>
+          ) : s === 'reserved' ? (
+            <Button size="small" type="primary" icon={<LoginOutlined />} onClick={() => setMovingInRoom(record)}>
+              ออกบิลแรกเข้า
+            </Button>
+          ) : s === 'occupied' ? (
+            <Button size="small" icon={<FormOutlined />} onClick={() => setReservingRoom(record)}>
+              จองล่วงหน้า
+            </Button>
+          ) : (
             <Button
-              type="text"
               size="small"
-              icon={<EditOutlined />}
-              onClick={() => setEditing(record)}
-            />
-            <Popconfirm
-              title={`ลบห้อง ${record.number}?`}
-              description="ข้อมูลผู้เช่าจะถูกลบไปพร้อมกัน"
-              okText="ลบ"
-              cancelText="ยกเลิก"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => handleDelete(record)}
+              icon={<FormOutlined />}
+              onClick={() => {
+                const r = reservationsByRoom[record.id]
+                if (r) setPreviewReservation(r)
+              }}
             >
-              <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
-          </Space>
+              ดูคิวจอง
+            </Button>
+          )
+
+        const items: Array<
+          | { key: string; label: ReactNode; icon?: ReactNode; danger?: boolean; onClick: () => void }
+          | { type: 'divider' }
+        > = []
+        if (s === 'vacant' || s === 'occupied') {
+          items.push({
+            key: 'move-in-now',
+            icon: <LoginOutlined />,
+            label: 'ให้เช่าทันที (ไม่ออกบิล)',
+            onClick: () => setMovingInRoom(record),
+          })
+        }
+        if (s === 'reserved' || s === 'occupiedQueued') {
+          items.push({
+            key: 'cancel-reservation',
+            label: 'ยกเลิกจอง',
+            danger: true,
+            onClick: () => handleCancelReservation(record),
+          })
+        }
+        items.push({ type: 'divider' })
+        items.push({
+          key: 'line-link',
+          label: <span><span className="mr-2 text-[#06c755]">●</span>เชื่อม LINE</span>,
+          onClick: () => setLineLinkRoom(record),
+        })
+        items.push({
+          key: 'edit',
+          icon: <EditOutlined />,
+          label: 'แก้ไขข้อมูลห้อง',
+          onClick: () => setEditing(record),
+        })
+        items.push({
+          key: 'delete',
+          icon: <DeleteOutlined />,
+          label: 'ลบห้อง',
+          danger: true,
+          onClick: () => confirmDelete(record),
+        })
+
+        return (
+          <div className="flex flex-nowrap items-center justify-end gap-1">
+            {primary}
+            <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+              <Button type="text" size="small" icon={<MoreOutlined />} aria-label="ตัวเลือกเพิ่มเติม" />
+            </Dropdown>
+          </div>
         )
       },
     },
@@ -488,29 +461,16 @@ export function RoomsPage() {
 
   return (
     <div className="space-y-6">
-      <Breadcrumb
-        items={[
-          { title: <Link to="/">หน้าหลัก</Link> },
-          { title: <Link to="/apartments">หอพักของฉัน</Link> },
-          { title: apartment?.name ?? '...' },
-        ]}
-      />
-
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate('/apartments')}
-          />
-          <div>
-            <Title level={3} className="!mb-1">
-              <HomeOutlined className="mr-2 text-[#1e5a8a]" />
-              ห้องพัก · {apartment?.name ?? '...'}
-            </Title>
-            <div className="flex flex-wrap items-center gap-2">
-              <Paragraph className="!mb-0 text-slate-600">
-                จัดการรายชื่อห้องและผู้เช่าภายในหอพักของคุณ
-              </Paragraph>
+        <div>
+          <Title level={3} className="!mb-1">
+            <HomeOutlined className="mr-2 text-[#1e5a8a]" />
+            ห้องพัก
+          </Title>
+          <div className="flex flex-wrap items-center gap-2">
+            <Paragraph className="!mb-0 text-slate-600">
+              จัดการรายชื่อห้องและผู้เช่าภายในหอพักของคุณ
+            </Paragraph>
               {/* LINE bot health pill — click to navigate to settings.
                   Three states: green (live), amber (configured but
                   disabled), gray (not configured yet). Hidden until the
@@ -539,7 +499,6 @@ export function RoomsPage() {
               )}
             </div>
           </div>
-        </div>
         <Space wrap>
           {/* Tenant requests inbox — prominent bell with red badge when
               there are items to review. Always visible, both desktop and
@@ -1050,7 +1009,7 @@ export function RoomsPage() {
               pageSizeOptions: [10, 20, 50, 100],
               showTotal: (total) => `ทั้งหมด ${total} ห้อง`,
             }}
-            scroll={{ x: 1240 }}
+            scroll={{ x: 1040 }}
           />
         </Card>
       )}

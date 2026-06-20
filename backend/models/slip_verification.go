@@ -28,6 +28,17 @@ const (
 	// Could be invalid payload, slip from a non-supported bank, or
 	// EasySlip being unable to find the transaction.
 	SlipFailedFinal SlipVerificationStatus = "failed_final"
+	// SlipManuallyApproved — the owner reviewed the slip on the website and
+	// confirmed the payment, marking the chosen bill(s) paid by hand. The
+	// terminal state for a successful manual review.
+	SlipManuallyApproved SlipVerificationStatus = "manually_approved"
+	// SlipDismissed — the owner reviewed the slip and rejected it (invalid,
+	// duplicate, or not a real payment). No bills were marked paid.
+	SlipDismissed SlipVerificationStatus = "dismissed"
+	// SlipDuplicate — the slip's bank transaction reference was already
+	// credited by an earlier slip. Auto-detected; no bills are marked paid so
+	// one payment can never be counted twice.
+	SlipDuplicate SlipVerificationStatus = "duplicate"
 )
 
 // SlipVerification records every inbound slip image (or rather: every
@@ -54,12 +65,27 @@ type SlipVerification struct {
 	NextAttemptAt time.Time              `bson:"next_attempt_at"         json:"nextAttemptAt"`
 	DeadlineAt    time.Time              `bson:"deadline_at"             json:"deadlineAt"`
 
-	// PaidBillIDs lists bills auto-marked paid by this slip. Multiple
-	// when the tenant paid for several months at once (split-pay
-	// reverse: one slip clears N bills oldest-first).
+	// PaidBillIDs lists bills marked paid by this slip — auto-matched, or
+	// chosen by the owner during manual review. Multiple when the tenant
+	// paid for several months at once (split-pay reverse).
 	PaidBillIDs []bson.ObjectID `bson:"paid_bill_ids,omitempty" json:"paidBillIds,omitempty"`
+
+	// SlipImageData holds the raw slip image bytes so the owner can see the
+	// slip during review and in the resolved history. Captured at intake and
+	// retained for every state (auto-paid included) until the row's 90-day
+	// TTL sweeps it. Never serialized — streamed via the image endpoint.
+	SlipImageData []byte `bson:"slip_image_data,omitempty" json:"-"`
+	SlipImageMime string `bson:"slip_image_mime,omitempty" json:"-"`
+
+	// DecidedAt / DecisionNote record an owner's manual approve/reject.
+	DecidedAt    *time.Time `bson:"decided_at,omitempty"    json:"decidedAt,omitempty"`
+	DecisionNote string     `bson:"decision_note,omitempty" json:"decisionNote,omitempty"`
 
 	CreatedAt  time.Time  `bson:"created_at" json:"createdAt"`
 	UpdatedAt  time.Time  `bson:"updated_at" json:"updatedAt"`
 	SettledAt  *time.Time `bson:"settled_at,omitempty"  json:"settledAt,omitempty"`
+
+	// HasImage is computed at list time (not persisted) so the UI knows
+	// whether a slip thumbnail exists without shipping the bytes.
+	HasImage bool `bson:"-" json:"hasImage"`
 }

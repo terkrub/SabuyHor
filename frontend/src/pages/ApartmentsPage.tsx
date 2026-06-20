@@ -1,18 +1,12 @@
 import {
-  ApartmentOutlined,
+  ArrowRightOutlined,
   DeleteOutlined,
   DollarCircleOutlined,
   EditOutlined,
-  FormOutlined,
-  HistoryOutlined,
-  HomeOutlined,
-  LoginOutlined,
+  ExperimentOutlined,
   MoreOutlined,
   PlusOutlined,
-  PrinterOutlined,
   ThunderboltOutlined,
-  ExperimentOutlined,
-  TeamOutlined,
 } from "@ant-design/icons";
 import {
   App as AntApp,
@@ -35,13 +29,15 @@ import {
   Typography,
 } from "antd";
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   apartments,
   type Apartment,
   type CreateApartmentInput,
 } from "../lib/apartments";
 import { lineSettingsApi, type LineSettings } from "../lib/lineSettings";
+import { billTemplateApi } from "../lib/billTemplate";
+import { ApartmentLogo } from "../components/ApartmentLogo";
 
 const { Title, Paragraph } = Typography;
 
@@ -77,12 +73,15 @@ const thbUnit = new Intl.NumberFormat("th-TH", {
 });
 
 export function ApartmentsPage() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<Apartment[] | null>(null);
   // LINE bot status per apartment, fetched lazily after apartments load.
   // Missing entries render as a neutral dot rather than blocking the UI.
   const [lineByApt, setLineByApt] = useState<Record<string, LineSettings | undefined>>({});
+  // Apartment logos, fetched lazily from each apartment's bill template.
+  const [logoByApt, setLogoByApt] = useState<Record<string, string>>({});
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Apartment | null>(null);
   const [saving, setSaving] = useState(false);
@@ -108,6 +107,17 @@ export function ApartmentsPage() {
             .catch(() => {
               /* keep undefined → renders as neutral */
             });
+          // Logo lives on the bill template — fetch lazily so cards render
+          // immediately and the logo fills in. No logo → initials fallback.
+          billTemplateApi
+            .fetch(a.id)
+            .then((tpl) => {
+              if (!alive || !tpl?.logoDataUrl) return;
+              setLogoByApt((prev) => ({ ...prev, [a.id]: tpl.logoDataUrl }));
+            })
+            .catch(() => {
+              /* no logo → ApartmentLogo shows the initials tile */
+            });
         }
       })
       .catch(() => {
@@ -120,6 +130,24 @@ export function ApartmentsPage() {
       alive = false;
     };
   }, [message]);
+
+  // Deep links from the apartment switcher: ?create=1 opens the create modal,
+  // ?edit=<id> opens the edit modal for that apartment (once items load).
+  useEffect(() => {
+    const wantsCreate = searchParams.get("create") === "1";
+    const editId = searchParams.get("edit");
+    if (wantsCreate) {
+      openCreate();
+      searchParams.delete("create");
+      setSearchParams(searchParams, { replace: true });
+    } else if (editId && items) {
+      const target = items.find((x) => x.id === editId);
+      if (target) openEdit(target);
+      searchParams.delete("edit");
+      setSearchParams(searchParams, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, items]);
 
   function openCreate() {
     setEditing(null);
@@ -205,11 +233,11 @@ export function ApartmentsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <Title level={3} className="!mb-1">
+          <Title level={3} className="!mb-1 font-display">
             หอพักของฉัน
           </Title>
           <Paragraph className="!mb-0 text-slate-600">
-            ข้อมูลนี้มองเห็นได้เฉพาะบัญชีของคุณเท่านั้น
+            เลือกหอพักเพื่อเข้าจัดการ หรือเพิ่มหอพักใหม่
           </Paragraph>
         </div>
         <Button
@@ -258,10 +286,12 @@ export function ApartmentsPage() {
             return (
               <Card
                 key={a.id}
-                className="border-sky-900/10 shadow-sm transition-shadow hover:shadow-md"
+                hoverable
+                onClick={() => navigate(`/apartments/${a.id}`)}
+                className="cursor-pointer border-slate-200 shadow-sm transition-shadow hover:shadow-md"
                 title={
-                  <Space size={6}>
-                    <HomeOutlined className="text-[#1e5a8a]" />
+                  <Space size={8}>
+                    <ApartmentLogo name={a.name} logoUrl={logoByApt[a.id]} size={30} />
                     <span>{a.name}</span>
                     {/* LINE health dot — green/amber/gray. Tooltip explains
                         what each color means without needing a click. */}
@@ -306,135 +336,75 @@ export function ApartmentsPage() {
                       : `ว่าง ${a.availableRooms} ห้อง`}
                   </Tag>
                 }
-                actions={[
-                  <Link key="rooms" to={`/apartments/${a.id}/rooms`}>
-                    <Button type="text" icon={<ApartmentOutlined />}>
-                      ห้อง
-                    </Button>
-                  </Link>,
-                  <Link
-                    key="create-bill"
-                    to={`/apartments/${a.id}/bill-template?tab=generate`}
-                  >
-                    <Button type="text" icon={<PlusOutlined />}>
-                      สร้างบิล
-                    </Button>
-                  </Link>,
-                  <Link key="finance" to={`/apartments/${a.id}/finance`}>
-                    <Button type="text" icon={<DollarCircleOutlined />}>
-                      การเงิน
-                    </Button>
-                  </Link>,
-                  // Hub menu — exposes templates, LINE, history, edit/delete
-                  // so owners don't need to dig into rooms-page to find them.
-                  <Dropdown
-                    key="more"
-                    trigger={["click"]}
-                    menu={{
-                      items: [
-                        {
-                          key: "history",
-                          icon: <HistoryOutlined />,
-                          label: "ประวัติเอกสาร",
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/bills`);
-                          },
-                        },
-                        { type: "divider" },
-                        {
-                          key: "bill-template",
-                          icon: <PrinterOutlined />,
-                          label: "รูปแบบบิลรายเดือน",
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/bill-template`);
-                          },
-                        },
-                        {
-                          key: "reservation-template",
-                          icon: <FormOutlined />,
-                          label: "รูปแบบใบจอง",
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/reservation-template`);
-                          },
-                        },
-                        {
-                          key: "move-in-template",
-                          icon: <LoginOutlined />,
-                          label: "รูปแบบบิลแรกเข้า",
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/move-in-template`);
-                          },
-                        },
-                        { type: "divider" },
-                        {
-                          key: "line-settings",
-                          label: <span><span className="mr-1 text-[#06c755]">●</span>ตั้งค่า LINE</span>,
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/line-settings`);
-                          },
-                        },
-                        {
-                          key: "line-users",
-                          label: <span><span className="mr-1 text-[#06c755]">●</span>ผู้ใช้ LINE</span>,
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/line-users`);
-                          },
-                        },
-                        {
-                          key: "slip-test",
-                          label: <span><span className="mr-1 text-[#1677ff]">●</span>ทดสอบตรวจสอบสลิป</span>,
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/slip-test`);
-                          },
-                        },
-                        {
-                          key: "members",
-                          icon: <TeamOutlined />,
-                          label: (
-                            <span>
-                              สมาชิก
-                              {a.myRole && a.myRole !== "owner" && (
-                                <span className="ml-1 text-xs text-slate-400">
-                                  ({a.myRole === "co_owner" ? "เจ้าของร่วม" : "ผู้จัดการ"})
-                                </span>
-                              )}
-                            </span>
-                          ),
-                          onClick: () => {
-                            navigate(`/apartments/${a.id}/members`);
-                          },
-                        },
-                        { type: "divider" as const },
-                        // "แก้ไขข้อมูลหอพัก" — Owner + CoOwner only.
-                        // Missing myRole = unknown role = HIDE (safe
-                        // default: never show a destructive button
-                        // when we can't verify permission).
-                        ...((a.myRole === "owner" || a.myRole === "co_owner")
-                          ? [{
-                              key: "edit",
-                              icon: <EditOutlined />,
-                              label: "แก้ไขข้อมูลหอพัก",
-                              onClick: () => openEdit(a),
-                            }]
-                          : []),
-                        // "ลบหอพัก" — Owner ONLY. Missing myRole = HIDE.
-                        ...((a.myRole === "owner")
-                          ? [{
-                              key: "delete",
-                              icon: <DeleteOutlined />,
-                              label: "ลบหอพัก",
-                              danger: true,
-                              onClick: () => handleDelete(a),
-                            }]
-                          : []),
-                      ],
-                    }}
-                  >
-                    <Button type="text" icon={<MoreOutlined />}>
-                      เพิ่มเติม
-                    </Button>
-                  </Dropdown>,
-                ]}
+                actions={(() => {
+                  // The full section menu now lives inside the apartment
+                  // workspace — the card only needs "open" plus owner-level
+                  // edit/delete. stopPropagation keeps these off the card's
+                  // navigate-to-overview click.
+                  const acts = [
+                    <Button
+                      key="open"
+                      type="text"
+                      className="!font-medium !text-[#1e5a8a]"
+                      icon={<ArrowRightOutlined />}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/apartments/${a.id}`);
+                      }}
+                    >
+                      เปิดหอพัก
+                    </Button>,
+                  ];
+                  const menuItems = [
+                    // "แก้ไขข้อมูลหอพัก" — Owner + CoOwner only. Missing
+                    // myRole = unknown = HIDE (never expose privileged actions
+                    // when we can't verify the role).
+                    ...(a.myRole === "owner" || a.myRole === "co_owner"
+                      ? [{
+                          key: "edit",
+                          icon: <EditOutlined />,
+                          label: "แก้ไขข้อมูลหอพัก",
+                          onClick: () => openEdit(a),
+                        }]
+                      : []),
+                    // "ลบหอพัก" — Owner ONLY, now behind a confirm dialog.
+                    ...(a.myRole === "owner"
+                      ? [{
+                          key: "delete",
+                          icon: <DeleteOutlined />,
+                          label: "ลบหอพัก",
+                          danger: true,
+                          onClick: () =>
+                            modal.confirm({
+                              title: `ลบหอพัก “${a.name}” ?`,
+                              content:
+                                "ข้อมูลห้องและบิลที่เกี่ยวข้องจะถูกลบไปด้วย และไม่สามารถกู้คืนได้",
+                              okText: "ลบหอพัก",
+                              okButtonProps: { danger: true },
+                              cancelText: "ยกเลิก",
+                              onOk: () => handleDelete(a),
+                            }),
+                        }]
+                      : []),
+                  ];
+                  if (menuItems.length > 0) {
+                    acts.push(
+                      <Dropdown
+                        key="more"
+                        trigger={["click"]}
+                        menu={{ items: menuItems }}
+                      >
+                        <Button
+                          type="text"
+                          icon={<MoreOutlined />}
+                          aria-label="ตัวเลือกเพิ่มเติม"
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </Dropdown>,
+                    );
+                  }
+                  return acts;
+                })()}
               >
                 <div className="space-y-3">
                   <div>

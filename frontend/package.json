@@ -8,7 +8,9 @@
   },
   "scripts": {
     "dev": "node ./scripts/vite-with-supported-node.mjs",
-    "build": "tsc -b && node ./scripts/vite-with-supported-node.mjs build",
+    "build": "tsc -b && node ./scripts/vite-with-supported-node.mjs build && node ./scripts/prerender.mjs",
+    "build:nossg": "tsc -b && node ./scripts/vite-with-supported-node.mjs build",
+    "prerender": "node ./scripts/prerender.mjs",
     "lint": "eslint .",
     "preview": "node ./scripts/vite-with-supported-node.mjs preview"
   },
@@ -38,6 +40,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.5.0",
+    "puppeteer": "^25.1.0",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.59.0",
     "vite": "^8.0.10"

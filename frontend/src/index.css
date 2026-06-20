@@ -1,20 +1,285 @@
 @import 'tailwindcss';
 
+/* ─── SabuyHor design tokens ──────────────────────────────────────────────────
+   "Property control room" — a navy rail with a single gold accent, teal for
+   money, building on the existing brand navy/teal rather than replacing it. */
+:root {
+  --sbh-navy: #0e3052; /* sidebar rail */
+  --sbh-navy-deep: #0a2540; /* rail gradient foot */
+  --sbh-navy-700: #1e5a8a; /* interactive brand (existing) */
+  --sbh-navy-500: #2f7fb8;
+  --sbh-gold: #e9b949; /* the one accent: active nav, key moments */
+  --sbh-gold-deep: #c2901f;
+  --sbh-teal: #0f766e; /* money / positive */
+  --sbh-amber: #d97706; /* outstanding */
+  --sbh-rose: #e11d48; /* overdue */
+  --sbh-surface: #eef2f6; /* app background */
+  --sbh-card: #ffffff;
+  --sbh-border: #e2e8f0;
+  --sbh-ink: #0f172a;
+  --sbh-muted: #64748b;
+
+  --sbh-rail-w: 248px;
+
+  /* Landing "Daybreak Ledger" warm light tokens */
+  --sbh-porcelain: #f6f4ee;
+  --sbh-hairline-warm: #e7ddc9;
+
+  --font-display: 'IBM Plex Sans Thai', 'Noto Sans Thai', 'Inter', system-ui,
+    sans-serif;
+}
+
+/* ─── Landing page — "Daybreak Ledger" ─────────────────────────────────────────
+   A deep navy blueprint ground where the product floats as gold-lit glass,
+   threaded by a single gold ledger-line spine. All motion is gated behind
+   prefers-reduced-motion. */
+
+/* Eyebrow label with a leading gold tick that meets the ledger line. */
+.lp-eyebrow {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.lp-eyebrow::before {
+  content: '';
+  width: 22px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* The signature: one continuous gold ledger line (desktop left gutter). */
+.lp-spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: linear-gradient(180deg, var(--sbh-gold), var(--sbh-gold-deep));
+  box-shadow: 0 0 10px rgba(233, 185, 73, 0.45);
+  transform-origin: top center;
+  pointer-events: none;
+}
+
+/* Floating glass pill nav, with a "docked" state past the hero.
+   The pill is a LIGHTER steel-blue than the navy hero on purpose — a same-navy
+   glass over a navy ground blends to invisible, so we lift it with a brighter
+   surface, a crisp hairline border, and a drop shadow that reads as elevation. */
+.lp-nav {
+  background: rgba(28, 60, 96, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 12px 34px rgba(2, 12, 26, 0.5);
+  transition: background 0.3s ease, box-shadow 0.3s ease,
+    border-color 0.3s ease;
+}
+.lp-nav.is-docked {
+  background: rgba(9, 32, 56, 0.94);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 8px 26px rgba(2, 12, 26, 0.55);
+}
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
+  .lp-nav {
+    background: rgba(28, 60, 96, 0.96);
+  }
+}
+
+/* Faint architectural blueprint grid for navy sections. */
+.lp-grid {
+  background-image: linear-gradient(
+      rgba(255, 255, 255, 0.045) 1px,
+      transparent 1px
+    ),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 46px 46px;
+}
+
+/* Gold dotted "receipt" perforation along the top edge (tickets only). */
+.lp-perf::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 10px;
+  height: 3px;
+  background-image: radial-gradient(
+    circle,
+    var(--sbh-gold-deep) 1.5px,
+    transparent 2px
+  );
+  background-size: 11px 3px;
+  background-repeat: repeat-x;
+  background-position: left center;
+  opacity: 0.55;
+}
+
+/* Nav link gold underline wipe. */
+.lp-navlink {
+  position: relative;
+}
+.lp-navlink::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -7px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--sbh-gold);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.lp-navlink:hover::after {
+  transform: scaleX(1);
+}
+
+/* Soft gold glow under the primary CTA pill. */
+.lp-glow-gold {
+  box-shadow: 0 10px 28px rgba(233, 185, 73, 0.32);
+}
+
+/* Scroll-reveal + spine-draw — only when motion is welcome. */
+.lp-reveal {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lp-reveal {
+    opacity: 0;
+    transform: translateY(18px);
+    transition: opacity 0.6s ease, transform 0.6s ease;
+  }
+  .lp-reveal.in {
+    opacity: 1;
+    transform: none;
+  }
+  .lp-spine {
+    transform: scaleY(0);
+  }
+  .lp-spine.in {
+    transform: scaleY(1);
+    transition: transform 0.85s ease-out;
+  }
+  .lp-navlink::after {
+    transition: transform 0.2s ease;
+  }
+}
+
 body {
   margin: 0;
+  background: var(--sbh-surface);
+  font-family: 'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif;
 }
 
 #root {
   min-height: 100vh;
 }
 
+/* ─── Type helpers ──────────────────────────────────────────────────────────── */
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Tabular figures keep money columns aligned. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* AntD Statistic + Typography headings pick up the display face. */
+.ant-statistic-content-value,
+.ant-statistic-content,
+h1.ant-typography,
+h2.ant-typography,
+h3.ant-typography,
+.ant-typography h1,
+.ant-typography h2,
+.ant-typography h3 {
+  font-family: var(--font-display);
+}
+.ant-statistic-content-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─── Apartment workspace rail ──────────────────────────────────────────────── */
+.sbh-rail {
+  background: linear-gradient(
+    180deg,
+    var(--sbh-navy) 0%,
+    var(--sbh-navy-deep) 100%
+  );
+}
+
+/* Thin, unobtrusive scrollbar inside the dark rail. */
+.sbh-rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+.sbh-rail-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.sbh-rail-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+/* Rail nav item — gold active accent on the left edge. */
+.sbh-nav {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  color: #aebfd2;
+  font-size: 14px;
+  line-height: 1.2;
+  border-left: 3px solid transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.sbh-nav:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #eaf1f8;
+}
+.sbh-nav.active {
+  background: rgba(233, 185, 73, 0.14);
+  color: #ffffff;
+  border-left-color: var(--sbh-gold);
+}
+.sbh-nav .anticon {
+  font-size: 17px;
+}
+
+.sbh-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: #5f7c97;
+  padding: 0 16px;
+  margin: 14px 0 4px;
+}
+
+/* Keyboard focus stays visible on the dark rail and on light surfaces. */
+.sbh-nav:focus-visible,
+.sbh-focus:focus-visible {
+  outline: 2px solid var(--sbh-gold);
+  outline-offset: 2px;
+}
+
 /* ─── Print Styles ─────────────────────────────────────────────────────────── */
 @media print {
-  /* Hide everything except the bill */
+  /* Hide everything except the bill — sidebar rail included. */
   .no-print,
   header,
   footer,
   nav,
+  aside,
+  .sbh-rail,
   .ant-breadcrumb,
   .ant-tabs-nav,
   .ant-btn {
@@ -29,6 +294,12 @@ body {
 
   #root {
     min-height: auto;
+  }
+
+  /* Neutralise the workspace content padding/offset when printing. */
+  .sbh-content {
+    padding: 0 !important;
+    margin: 0 !important;
   }
 
   .bill-print-container {
@@ -88,4 +359,3 @@ body {
     margin-bottom: -10%;
   }
 }
-

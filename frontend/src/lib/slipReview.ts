@@ -1,0 +1,80 @@
+import { api, apiBlob } from './api'
+
+export type SlipReviewStatus =
+  | 'verified_paid'
+  | 'verified_unmatched'
+  | 'verified_wrong_receiver'
+  | 'failed_final'
+  | 'manually_approved'
+  | 'dismissed'
+  | 'duplicate'
+
+/** A room's pending bill, offered as an approve-picker option. Shape mirrors
+ *  the backend's SlipDryRunMatchedBill. */
+export type SlipPendingBill = {
+  id: string
+  billNumber: string
+  month: number
+  year: number
+  grandTotal: number
+  status: string
+  penaltyAmount?: number
+  expectedTotal?: number
+}
+
+export type SlipReviewItem = {
+  id: string
+  apartmentId: string
+  roomId: string
+  lineUserId: string
+  status: SlipReviewStatus
+  amount?: number
+  transRef?: string
+  receiverName?: string
+  verifyReason?: string
+  lastError?: string
+  paidBillIds?: string[]
+  decidedAt?: string
+  decisionNote?: string
+  createdAt: string
+  hasImage: boolean
+  roomNumber: string
+  tenantName: string
+  pendingBills: SlipPendingBill[]
+}
+
+export type SlipReviewFilter = 'pending' | 'resolved' | 'all'
+
+export const slipReviewApi = {
+  /** List slips needing review (or resolved) for an apartment. */
+  async list(
+    apartmentId: string,
+    status: SlipReviewFilter = 'pending',
+  ): Promise<SlipReviewItem[]> {
+    const data = await api<{ items: SlipReviewItem[] }>(
+      `/apartments/${apartmentId}/slip-reviews?status=${status}`,
+    )
+    return data.items ?? []
+  },
+
+  /** Fetch the stored slip image (auth-protected) as a Blob → object URL. */
+  fetchImage(apartmentId: string, id: string): Promise<Blob> {
+    return apiBlob(`/apartments/${apartmentId}/slip-reviews/${id}/image`)
+  },
+
+  /** Approve — mark the chosen bill(s) paid and notify the tenant. */
+  approve(id: string, billIds: string[]): Promise<{ slip: SlipReviewItem }> {
+    return api(`/slip-reviews/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ billIds }),
+    })
+  },
+
+  /** Reject — dismiss the slip (no bills touched) and notify the tenant. */
+  reject(id: string, note?: string): Promise<{ slip: SlipReviewItem }> {
+    return api(`/slip-reviews/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? '' }),
+    })
+  },
+}

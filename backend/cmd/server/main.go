@@ -24,6 +24,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	log.Printf("config: env=%s self-topup-allowed=%v (DEV_TOPUP_ENABLED=%q)",
+		cfg.Environment, cfg.AllowSelfTopup, os.Getenv("DEV_TOPUP_ENABLED"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -56,6 +58,7 @@ func main() {
 	lineWebhookEventRepo := repositories.NewLineWebhookEventRepository(mongo.Database)
 	lineChatMessageRepo := repositories.NewLineChatMessageRepository(mongo.Database)
 	moveOutRequestRepo := repositories.NewMoveOutRequestRepository(mongo.Database)
+	dueDateRequestRepo := repositories.NewDueDateChangeRequestRepository(mongo.Database)
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 	slipVerificationRepo := repositories.NewSlipVerificationRepository(mongo.Database)
 	apartmentMemberRepo := repositories.NewApartmentMemberRepository(mongo.Database)
@@ -115,6 +118,9 @@ func main() {
 	if err := moveOutRequestRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_out_request indexes: %v", err)
 	}
+	if err := dueDateRequestRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create due_date_change_request indexes: %v", err)
+	}
 	if err := billAttachmentRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_attachment indexes: %v", err)
 	}
@@ -159,6 +165,28 @@ func main() {
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
+	creditsCtrl.AllowSelfTopup = cfg.AllowSelfTopup
+
+	// Slip-verified credit top-up — packages + receiving account live in the
+	// topup_config collection (seeded once, then operator-editable). Verifies
+	// via the same EasySlip pipeline as rental slips.
+	topupConfigRepo := repositories.NewTopupConfigRepository(mongo.Database)
+	if err := topupConfigRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create topup_config indexes: %v", err)
+	}
+	if err := topupConfigRepo.EnsureSeed(ctx); err != nil {
+		log.Printf("warning: cannot seed topup_config: %v", err)
+	}
+	var topupEasySlip *helpers.EasySlipClient
+	if cfg.EasySlipAPIKey != "" {
+		topupEasySlip = helpers.NewEasySlipClient(cfg.EasySlipAPIKey, cfg.EasySlipBaseURL)
+	}
+	topupCtrl := &controllers.TopupController{
+		Accounts:  userRepo,
+		CreditsTx: creditsTxRepo,
+		Config:    topupConfigRepo,
+		EasySlip:  topupEasySlip,
+	}
 	roomCtrl := controllers.NewRoomController(roomRepo, apartmentRepo)
 	// Optional deps for the tenant-turnover sweep: when set, changing
 	// a room's tenant_name unlinks the old tenant's LINE binding and
@@ -176,6 +204,9 @@ func main() {
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
 	billCtrl.Authz = apartmentAuthz
+	// Credit charge on fresh bill creation (1 credit per room-month, owner's pool).
+	billCtrl.Users = userRepo
+	billCtrl.CreditsTx = creditsTxRepo
 	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage reservations.
 	reservationCtrl.Authz = apartmentAuthz
@@ -189,6 +220,10 @@ func main() {
 	// Multi-user authz chokepoint — Members + CoOwners can manage LINE
 	// users, broadcast, and send bills via LINE.
 	lineUserCtrl.Authz = apartmentAuthz
+	// Credit charge on sending a bill to LINE (1 credit, or 2 with slip auto-verify).
+	lineUserCtrl.Templates = billTemplateRepo
+	lineUserCtrl.Accounts = userRepo
+	lineUserCtrl.CreditsTx = creditsTxRepo
 
 	// Optional: wire up the LLM-powered LINE AI assistant. When
 	// LLM_API_KEY is unset the handler is nil and the webhook falls back
@@ -205,10 +240,11 @@ func main() {
 			Rooms:        roomRepo,
 			Bills:        billRepo,
 			Apartments:   apartmentRepo,
-			Memory:       lineChatMessageRepo,
-			MoveOuts:     moveOutRequestRepo,
-			LineSettings: lineSettingsRepo,
-			BillTemplate: billTemplateRepo,
+			Memory:          lineChatMessageRepo,
+			MoveOuts:        moveOutRequestRepo,
+			DueDateRequests: dueDateRequestRepo,
+			LineSettings:    lineSettingsRepo,
+			BillTemplate:    billTemplateRepo,
 		}
 		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
@@ -216,6 +252,11 @@ func main() {
 	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo, lineSettingsRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can list / approve.
 	moveOutRequestCtrl.Authz = apartmentAuthz
+
+	// Due-date change requests — approving rewrites the bill's due date.
+	dueDateRequestCtrl := controllers.NewDueDateChangeRequestController(
+		dueDateRequestRepo, apartmentRepo, billRepo, lineSettingsRepo)
+	dueDateRequestCtrl.Authz = apartmentAuthz
 
 	// Slip verifier — only wired when an EasySlip key is configured.
 	// Without one, image events fall back to the simple ack+pause path.
@@ -239,6 +280,13 @@ func main() {
 		// Multi-user authz chokepoint — all three roles can run a dry-run slip test.
 		slipTestCtrl.Authz = apartmentAuthz
 	}
+	// Manual slip-approval queue — works on the stored slip_verifications
+	// regardless of whether EasySlip is configured (the list is just empty
+	// when auto-verify never ran). Members + CoOwners can review.
+	slipReviewCtrl := controllers.NewSlipReviewController(
+		slipVerificationRepo, billRepo, financeRepo, roomRepo, lineSettingsRepo, apartmentRepo)
+	slipReviewCtrl.Authz = apartmentAuthz
+
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
@@ -247,6 +295,7 @@ func main() {
 		Auth:           authCtrl,
 		Apartment:      apartmentCtrl,
 		Credits:        creditsCtrl,
+		Topup:          topupCtrl,
 		Room:           roomCtrl,
 		Finance:        financeCtrl,
 		BillTemplate:   billTemplateCtrl,
@@ -254,12 +303,14 @@ func main() {
 		Reservation:    reservationCtrl,
 		MoveInBill:     moveInBillCtrl,
 		MoveOutRequest: moveOutRequestCtrl,
+		DueDateRequest: dueDateRequestCtrl,
 		LineSettings:   lineSettingsCtrl,
 		LineUser:       lineUserCtrl,
 		LineWebhook:    lineWebhookCtrl,
 		BillShare:      billShareCtrl,
 		BillAttachment:  billAttachmentCtrl,
 		SlipTest:        slipTestCtrl,
+		SlipReview:      slipReviewCtrl,
 		ApartmentMember: apartmentMemberCtrl,
 		JWTSecret:      cfg.JWTSecret,
 	})

@@ -47,3 +47,17 @@ export async function api<T>(
 
   return (data as T) ?? (undefined as unknown as T)
 }
+
+/** Fetch a binary endpoint (e.g. a stored slip image) with the bearer token
+ *  and return it as a Blob. Use URL.createObjectURL on the result for <img>. */
+export async function apiBlob(path: string): Promise<Blob> {
+  const headers = new Headers()
+  const token = authStorage.getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch(`${API_BASE}${path}`, { headers })
+  if (!res.ok) {
+    const err: ApiError = { status: res.status, message: 'โหลดรูปภาพไม่สำเร็จ' }
+    throw err
+  }
+  return res.blob()
+}

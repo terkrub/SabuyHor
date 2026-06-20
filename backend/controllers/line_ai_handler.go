@@ -35,6 +35,9 @@ type LineAIHandler struct {
 	// MoveOuts is the write target for `create_move_out_request`. nil
 	// disables that tool.
 	MoveOuts *repositories.MoveOutRequestRepository
+	// DueDateRequests is the write target for `request_due_date_change`
+	// (move this month's bill due date). nil disables that tool.
+	DueDateRequests *repositories.DueDateChangeRequestRepository
 	// LineSettings — used to look up the apartment's channel access token
 	// + owner LINE user ID when pushing owner notifications (e.g. when a
 	// tenant submits a new move-out request). Optional; nil skips push.
@@ -116,6 +119,7 @@ func (h *LineAIHandler) Handle(
 1. บิลค่าเช่า/ค่าน้ำค่าไฟของห้องนี้ — ใช้ฟังก์ชัน get_my_bills
 2. ข้อมูลห้องของผู้เช่าคนนี้ (ค่าเช่า, มัดจำ, วันเข้าพัก, คีย์การ์ด, รหัสประตู ฯลฯ) — ใช้ฟังก์ชัน get_my_room_info
 3. รับคำขอ "ย้ายออก" จากผู้เช่า — ใช้ฟังก์ชัน create_move_out_request (ต้องมีการยืนยันก่อนเสมอ)
+3.1 รับคำขอ "เลื่อนวันครบกำหนดชำระ" ของบิลเดือนปัจจุบัน (เพื่อเลี่ยงค่าปรับ) — ใช้ฟังก์ชัน request_due_date_change (ต้องยืนยันก่อน)
 4. ดูรายการคำขอที่ผู้เช่าเคยส่ง พร้อมสถานะ — ใช้ฟังก์ชัน get_my_requests
 5. ยกเลิกคำขอที่ยัง "รออนุมัติ" — ใช้ฟังก์ชัน cancel_my_request (ต้องมีการยืนยันก่อนเสมอ)
 6. โอนสายให้เจ้าของหอตอบเอง — ใช้ฟังก์ชัน request_human_admin (เมื่อผู้เช่าขอคุยกับคนจริง)
@@ -150,7 +154,7 @@ func (h *LineAIHandler) Handle(
 4. รหัสสำรอง (รหัสประตู) และที่อยู่หอพักเต็ม — บอกเฉพาะเมื่อผู้เช่าถามถึงสิ่งนั้นโดยตรง (เช่น "รหัสประตูอะไร", "ขอที่อยู่หอพัก") ห้ามใส่ในคำตอบทั่วไป
 5. ถ้าวันย้ายออกอยู่ก่อนวันเข้าพัก แสดงว่ายังไม่ได้กำหนด — ตอบว่า "ยังไม่ได้กำหนด" หรือเลี่ยงที่จะเอ่ยถึง
 6. หากผู้เช่าถามเรื่องอื่นที่ต้องดำเนินการ (แจ้งซ่อม, ขอคืนเงิน, เปลี่ยนแปลงข้อมูลส่วนตัว, ร้องเรียน) ตอบว่า:
-   "เรื่องนี้ต้องติดต่อเจ้าของหอโดยตรงนะคะ ตอนนี้ฉันช่วยดูได้แค่เรื่องบิล ข้อมูลห้อง และรับคำขอย้ายออกเท่านั้น 🙏"
+   "เรื่องนี้ต้องติดต่อเจ้าของหอโดยตรงนะคะ ตอนนี้ฉันช่วยดูได้แค่เรื่องบิล ข้อมูลห้อง รับคำขอย้ายออก และขอเลื่อนวันชำระเท่านั้น 🙏"
 
 ขั้นตอนการแจ้งย้ายออก (สำคัญมาก — ต้องทำตามนี้เป๊ะๆ):
 
@@ -173,6 +177,16 @@ func (h *LineAIHandler) Handle(
 📌 ฟังก์ชันอื่นที่บันทึกข้อมูล (cancel_my_request) ก็ต้องขอยืนยันแบบเดียวกันเสมอ — และต้องเรียกฟังก์ชันจริงหลังยืนยัน
 
 หลักการสำคัญ: "บันทึกแล้วค่ะ" คือคำตอบหลังเรียกฟังก์ชันสำเร็จเท่านั้น ไม่ใช่คำตอบแทนการเรียกฟังก์ชัน
+
+ขั้นตอนการขอเลื่อนวันครบกำหนดชำระ (request_due_date_change) — สำคัญ:
+- ⚡ ใช้ได้เฉพาะบิล "เดือนปัจจุบัน" เท่านั้น — ระบบหาบิลเดือนนี้ให้เอง ไม่ต้องถามว่าบิลเดือนไหน และห้ามรับคำขอเลื่อนบิลเดือนก่อนๆ
+- ⛔ ครั้งที่ 1 (ผู้เช่าขอเลื่อนวันชำระพร้อมวันใหม่): ห้ามเรียกฟังก์ชัน — สรุปและถามยืนยัน เช่น
+  "ขอยืนยันเลื่อนวันครบกำหนดบิลเดือนนี้เป็น 15 มิถุนายน 2569 นะคะ ถ้าถูกต้องพิมพ์ 'ยืนยัน'"
+- ✅ ครั้งที่ 2 (ผู้เช่ายืนยัน): YOU MUST CALL request_due_date_change({"requested_date":"2026-06-15","reason":"..."}) — ต้องเรียกฟังก์ชันจริง
+- หลัง status="saved" บอกว่าส่งคำขอให้เจ้าของหอแล้ว เมื่ออนุมัติบิลจะเลื่อนวันครบกำหนดให้อัตโนมัติและไม่คิดค่าปรับถึงวันใหม่
+- ถ้า error no_current_bill: บอกว่าเดือนนี้ยังไม่มีบิลค้างชำระ จึงเลื่อนไม่ได้ (รองรับเฉพาะบิลเดือนปัจจุบัน)
+- ถ้าผู้เช่าขอเลื่อนแต่ไม่ระบุวันใหม่ → ถามวันใหม่ก่อน "ขอทราบวันที่ต้องการเลื่อนเป็นด้วยค่ะ"
+- วันที่ใช้รูปแบบ ISO YYYY-MM-DD ปี ค.ศ. (แปลงเองเหมือน create_move_out_request)
 
 ขั้นตอนการโอนสายให้เจ้าของหอ (handoff):
 - เมื่อผู้เช่าใช้วลีเหล่านี้ — "ขอคุยกับเจ้าของ", "ขอคุยกับคน", "ขอคุยกับคนจริง", "ขอแอดมิน",
@@ -680,10 +694,10 @@ func (h *LineAIHandler) tenantTools(
 			// Duplicate-pending guard. Don't let one tenant flood the inbox.
 			if existing, _ := h.MoveOuts.GetPendingByRoom(ctx, roomID); existing != nil {
 				return map[string]interface{}{
-					"status":         "already_pending",
-					"existingDate":   existing.RequestedDate,
-					"createdAt":      existing.CreatedAt.Format("2006-01-02 15:04"),
-					"hint":           "มีคำขอย้ายออกที่รอเจ้าของหออนุมัติอยู่แล้ว ไม่ต้องบันทึกซ้ำ",
+					"status":       "already_pending",
+					"existingDate": existing.RequestedDate,
+					"createdAt":    existing.CreatedAt.Format("2006-01-02 15:04"),
+					"hint":         "มีคำขอย้ายออกที่รอเจ้าของหออนุมัติอยู่แล้ว ไม่ต้องบันทึกซ้ำ",
 				}, nil
 			}
 
@@ -711,11 +725,11 @@ func (h *LineAIHandler) tenantTools(
 			go h.notifyOwnerOfNewMoveOut(apartmentID, saved, parsed)
 
 			return map[string]interface{}{
-				"status":          "saved",
-				"requestId":       saved.ID.Hex(),
-				"requestedDate":   rawDate,
+				"status":            "saved",
+				"requestId":         saved.ID.Hex(),
+				"requestedDate":     rawDate,
 				"requestedDateThai": formatThaiDateFromTime(parsed),
-				"nextStep":        "เจ้าของหอจะได้รับการแจ้งและตรวจสอบ — ผู้เช่าจะได้รับการยืนยันเมื่ออนุมัติแล้ว",
+				"nextStep":          "เจ้าของหอจะได้รับการแจ้งและตรวจสอบ — ผู้เช่าจะได้รับการยืนยันเมื่ออนุมัติแล้ว",
 			}, nil
 		}
 
@@ -736,8 +750,8 @@ func (h *LineAIHandler) tenantTools(
 				"properties": map[string]interface{}{
 					"type_filter": map[string]interface{}{
 						"type":        "string",
-						"enum":        []string{"all", "move_out"},
-						"description": "กรองตามประเภทคำขอ. ค่าเริ่มต้น all (อนาคตจะมี maintenance ด้วย)",
+						"enum":        []string{"all", "move_out", "due_date_change"},
+						"description": "กรองตามประเภทคำขอ: move_out (ย้ายออก) หรือ due_date_change (เลื่อนวันชำระ). ค่าเริ่มต้น all",
 					},
 					"status_filter": map[string]interface{}{
 						"type":        "string",
@@ -770,15 +784,15 @@ func (h *LineAIHandler) tenantTools(
 				}
 				for _, mo := range moves {
 					row := map[string]interface{}{
-						"requestId":      mo.ID.Hex(),
-						"type":           "move_out",
-						"typeLabel":      "คำขอย้ายออก",
-						"status":         string(mo.Status),
-						"summary":        "ขอย้ายออก " + mo.RequestedDate,
-						"requestedDate":  mo.RequestedDate,
-						"createdAtISO":   mo.CreatedAt.Format("2006-01-02 15:04"),
-						"reason":         mo.Reason,
-						"canCancel":      mo.Status == models.MoveOutPending,
+						"requestId":     mo.ID.Hex(),
+						"type":          "move_out",
+						"typeLabel":     "คำขอย้ายออก",
+						"status":        string(mo.Status),
+						"summary":       "ขอย้ายออก " + mo.RequestedDate,
+						"requestedDate": mo.RequestedDate,
+						"createdAtISO":  mo.CreatedAt.Format("2006-01-02 15:04"),
+						"reason":        mo.Reason,
+						"canCancel":     mo.Status == models.MoveOutPending,
 					}
 					if mo.OwnerNote != "" {
 						row["ownerNote"] = mo.OwnerNote
@@ -786,6 +800,35 @@ func (h *LineAIHandler) tenantTools(
 					if t, perr := time.Parse("2006-01-02", mo.RequestedDate); perr == nil {
 						row["requestedDateThai"] = formatThaiDateFromTime(t)
 						row["summary"] = "ขอย้ายออกวันที่ " + formatThaiDateFromTime(t)
+					}
+					items = append(items, row)
+				}
+			}
+
+			// Due-date change requests.
+			if h.DueDateRequests != nil && (typeFilter == "" || typeFilter == "all" || typeFilter == "due_date_change") {
+				reqs, derr := h.DueDateRequests.ListByLineUser(ctx, apartmentID, lineUserID, statusFilter, limit)
+				if derr != nil {
+					return nil, fmt.Errorf("query due_date_change failed: %w", derr)
+				}
+				for _, dd := range reqs {
+					row := map[string]interface{}{
+						"requestId":     dd.ID.Hex(),
+						"type":          "due_date_change",
+						"typeLabel":     "คำขอเลื่อนวันชำระ",
+						"status":        string(dd.Status),
+						"summary":       "ขอเลื่อนวันชำระเป็น " + dd.RequestedDate,
+						"requestedDate": dd.RequestedDate,
+						"createdAtISO":  dd.CreatedAt.Format("2006-01-02 15:04"),
+						"reason":        dd.Reason,
+						"canCancel":     dd.Status == models.DueDateChangePending,
+					}
+					if dd.OwnerNote != "" {
+						row["ownerNote"] = dd.OwnerNote
+					}
+					if t, perr := time.Parse("2006-01-02", dd.RequestedDate); perr == nil {
+						row["requestedDateThai"] = formatThaiDateFromTime(t)
+						row["summary"] = "ขอเลื่อนวันชำระเป็น " + formatThaiDateFromTime(t)
 					}
 					items = append(items, row)
 				}
@@ -817,8 +860,8 @@ func (h *LineAIHandler) tenantTools(
 				"properties": map[string]interface{}{
 					"type": map[string]interface{}{
 						"type":        "string",
-						"enum":        []string{"move_out"},
-						"description": "ประเภทคำขอที่จะยกเลิก. ปัจจุบันรองรับเฉพาะ move_out (อนาคตจะมี maintenance)",
+						"enum":        []string{"move_out", "due_date_change"},
+						"description": "ประเภทคำขอที่จะยกเลิก: move_out (ย้ายออก) หรือ due_date_change (เลื่อนวันชำระ)",
 					},
 					"request_id": map[string]interface{}{
 						"type":        "string",
@@ -862,9 +905,9 @@ func (h *LineAIHandler) tenantTools(
 			log.Printf("ai handoff requested: apartment=%s line=%s reason=%q until=%s",
 				apartmentID.Hex(), lineUserID, reason, until.Format(time.RFC3339))
 			return map[string]interface{}{
-				"status":   "paused",
-				"untilISO": until.Format(time.RFC3339),
-				"hours":    4,
+				"status":    "paused",
+				"untilISO":  until.Format(time.RFC3339),
+				"hours":     4,
 				"replyHint": "บอกผู้เช่าว่าเปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้ว AI จะหยุดตอบ 4 ชั่วโมง และเจ้าของจะติดต่อกลับเร็วๆ นี้",
 			}, nil
 		}
@@ -931,12 +974,153 @@ func (h *LineAIHandler) tenantTools(
 					"requestedDate": updated.RequestedDate,
 				}, nil
 
+			case "due_date_change":
+				if h.DueDateRequests == nil {
+					return map[string]interface{}{"error": "unsupported_type", "hint": "ระบบยังไม่รองรับการยกเลิกคำขอเลื่อนวันชำระ"}, nil
+				}
+				var ddRequestID bson.ObjectID
+				if requestIDStr != "" {
+					if oid, err := bson.ObjectIDFromHex(requestIDStr); err == nil {
+						ddRequestID = oid
+					} else {
+						requestIDStr = ""
+					}
+				}
+				if requestIDStr == "" {
+					existing, err := h.DueDateRequests.GetPendingByRoom(ctx, roomID)
+					if err != nil {
+						return nil, fmt.Errorf("lookup pending failed: %w", err)
+					}
+					if existing == nil || existing.LineUserID != lineUserID {
+						return map[string]interface{}{"error": "no_pending_request", "hint": "ตอนนี้ไม่มีคำขอเลื่อนวันชำระของคุณที่รออนุมัติ"}, nil
+					}
+					ddRequestID = existing.ID
+				}
+				ddUpdated, ddErr := h.DueDateRequests.CancelByTenant(ctx, apartmentID, ddRequestID, lineUserID)
+				if ddErr != nil {
+					return map[string]interface{}{"error": "cannot_cancel", "hint": "คำขอนี้ไม่สามารถยกเลิกได้ — อาจถูกตัดสินใจไปแล้วหรือไม่ใช่ของคุณ"}, nil
+				}
+				return map[string]interface{}{
+					"status":        "cancelled",
+					"requestId":     ddUpdated.ID.Hex(),
+					"type":          "due_date_change",
+					"requestedDate": ddUpdated.RequestedDate,
+				}, nil
+
 			default:
 				return map[string]interface{}{
 					"error": "unsupported_type",
 					"hint":  "ประเภทคำขอนี้ยังไม่รองรับการยกเลิก",
 				}, nil
 			}
+		}
+	}
+
+	// ─── Due-date change request (gated write tool) ───────────────────────
+	//
+	// Tenant asks to move THIS month's bill due date to dodge the late fee.
+	// Current-month only — the AI never touches previous months' bills.
+	if h.DueDateRequests != nil {
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "request_due_date_change",
+			Description: "บันทึกคำขอ 'เลื่อนวันครบกำหนดชำระ' ของบิลเดือนปัจจุบัน เพื่อเลี่ยงค่าปรับล่าช้า. " +
+				"⚠️ เรียกเฉพาะหลังผู้เช่ายืนยันแล้วเท่านั้น (พิมพ์ 'ยืนยัน'/'ใช่'/'ตกลง'). " +
+				"requested_date ต้องเป็นรูปแบบ ISO YYYY-MM-DD ปี ค.ศ. (เช่น '2026-06-15') และเป็นวันในอนาคต. " +
+				"ระบบจะหาบิลเดือนปัจจุบันของห้องนี้ให้เอง รองรับเฉพาะบิลเดือนปัจจุบันที่ยังไม่ชำระเท่านั้น — ไม่ต้องถามว่าบิลเดือนไหน",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"requested_date": map[string]interface{}{
+						"type":        "string",
+						"description": "วันครบกำหนดใหม่ที่ผู้เช่าขอ รูปแบบ ISO YYYY-MM-DD ปี ค.ศ. เช่น 2026-06-15",
+					},
+					"reason": map[string]interface{}{
+						"type":        "string",
+						"description": "เหตุผลที่ขอเลื่อน (ออปชั่น) เช่น 'เงินเดือนออกวันที่ 10'",
+					},
+				},
+				"required": []string{"requested_date"},
+			},
+		})
+
+		handlers["request_due_date_change"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			rawDate, _ := args["requested_date"].(string)
+			rawDate = strings.TrimSpace(rawDate)
+			if rawDate == "" {
+				return map[string]interface{}{"error": "missing_date", "hint": "ขอวันครบกำหนดใหม่รูปแบบ YYYY-MM-DD จากผู้เช่า"}, nil
+			}
+			parsed, err := time.Parse("2006-01-02", rawDate)
+			if err != nil {
+				return map[string]interface{}{"error": "invalid_date_format", "hint": "ต้องเป็นรูปแบบ YYYY-MM-DD ปี ค.ศ. เช่น 2026-06-15"}, nil
+			}
+			today := time.Now().UTC().Truncate(24 * time.Hour)
+			if parsed.Before(today) {
+				return map[string]interface{}{"error": "date_in_past", "hint": "วันครบกำหนดใหม่ต้องเป็นวันในอนาคต — ขอผู้เช่าระบุวันใหม่"}, nil
+			}
+
+			// Current-month pending bill only. Older bills are never touched.
+			var bill *models.Bill
+			if h.Bills != nil {
+				pend, lerr := h.Bills.ListByRoom(ctx, ownerID, roomID, "pending", 24)
+				if lerr != nil {
+					return nil, fmt.Errorf("lookup bills failed: %w", lerr)
+				}
+				now := time.Now()
+				ny, nm := now.Year(), int(now.Month())
+				for i := range pend {
+					if pend[i].Year == ny && pend[i].Month == nm {
+						b := pend[i]
+						bill = &b
+						break
+					}
+				}
+			}
+			if bill == nil {
+				return map[string]interface{}{
+					"error": "no_current_bill",
+					"hint":  "เดือนนี้ยังไม่มีบิลค้างชำระของห้องนี้ — ระบบเลื่อนได้เฉพาะบิลเดือนปัจจุบันที่ยังไม่ชำระเท่านั้น",
+				}, nil
+			}
+
+			if existing, _ := h.DueDateRequests.GetPendingByRoom(ctx, roomID); existing != nil {
+				return map[string]interface{}{
+					"status":       "already_pending",
+					"existingDate": existing.RequestedDate,
+					"hint":         "มีคำขอเลื่อนวันชำระที่รอเจ้าของหออนุมัติอยู่แล้ว ไม่ต้องบันทึกซ้ำ",
+				}, nil
+			}
+
+			reason, _ := args["reason"].(string)
+			req := &models.DueDateChangeRequest{
+				OwnerID:        ownerID,
+				ApartmentID:    apartmentID,
+				RoomID:         roomID,
+				RoomNumber:     room.Number,
+				TenantName:     room.TenantName,
+				TenantPhone:    room.TenantPhone,
+				LineUserID:     lineUserID,
+				Source:         "line_ai",
+				BillID:         bill.ID,
+				BillNumber:     bill.BillNumber,
+				BillMonth:      bill.Month,
+				BillYear:       bill.Year,
+				CurrentDueDate: bill.DueDate,
+				RequestedDate:  rawDate,
+				Reason:         strings.TrimSpace(reason),
+			}
+			saved, err := h.DueDateRequests.Create(ctx, req)
+			if err != nil {
+				return nil, fmt.Errorf("save failed: %w", err)
+			}
+			return map[string]interface{}{
+				"status":            "saved",
+				"requestId":         saved.ID.Hex(),
+				"billMonthThai":     fmt.Sprintf("%s %d", thaiMonthName(bill.Month), bill.Year+543),
+				"currentDueDate":    bill.DueDate,
+				"requestedDate":     rawDate,
+				"requestedDateThai": formatThaiDateFromTime(parsed),
+				"nextStep":          "เจ้าของหอจะได้รับการแจ้งและพิจารณา — เมื่ออนุมัติแล้วบิลจะเลื่อนวันครบกำหนดให้อัตโนมัติ",
+			}, nil
 		}
 	}
 

@@ -22,6 +22,18 @@ func NewBillRepository(db *mongo.Database) *BillRepository {
 
 // EnsureIndexes creates indexes for common access patterns.
 func (r *BillRepository) EnsureIndexes(ctx context.Context) error {
+	// Backfill `active` on bills predating the field so the unique partial
+	// index below covers existing data too (active = status != void).
+	// Idempotent: after the first run the filter matches nothing. Runs before
+	// the index so the index sees the backfilled values. Safe & additive —
+	// nothing reads `active` except the index.
+	_, _ = r.coll.UpdateMany(ctx,
+		bson.M{"active": bson.M{"$exists": false}},
+		mongo.Pipeline{{{Key: "$set", Value: bson.M{
+			"active": bson.M{"$ne": bson.A{"$status", string(models.BillStatusVoid)}},
+		}}}},
+	)
+
 	_, err := r.coll.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys: bson.D{
@@ -41,6 +53,23 @@ func (r *BillRepository) EnsureIndexes(ctx context.Context) error {
 			},
 			Options: options.Index().SetName("owner_room_period"),
 		},
+		// Uniqueness backstop: at most one LIVE (non-void) bill per
+		// (owner, room, year, month). Partial filter on `active: true` so
+		// voided bills leave the key space and a re-create is allowed.
+		// MongoDB partial filters don't support $ne/$in, which is exactly why
+		// we derive the boolean `active` instead of filtering on status.
+		{
+			Keys: bson.D{
+				{Key: "owner_id", Value: 1},
+				{Key: "room_id", Value: 1},
+				{Key: "year", Value: 1},
+				{Key: "month", Value: 1},
+			},
+			Options: options.Index().
+				SetName("uniq_owner_room_period_active").
+				SetUnique(true).
+				SetPartialFilterExpression(bson.M{"active": true}),
+		},
 	})
 	return err
 }
@@ -49,6 +78,8 @@ func (r *BillRepository) Create(ctx context.Context, b *models.Bill) error {
 	now := time.Now().UTC()
 	b.CreatedAt = now
 	b.UpdatedAt = now
+	// A live bill occupies its room-month slot; only void frees it.
+	b.Active = b.Status != models.BillStatusVoid
 	res, err := r.coll.InsertOne(ctx, b)
 	if err != nil {
 		return err
@@ -266,7 +297,10 @@ func (r *BillRepository) UpdateContent(
 			"due_date":          c.DueDate,
 			"penalty_per_day":   c.PenaltyPerDay,
 			"penalty_enabled":   c.PenaltyEnabled,
-			"updated_at":        time.Now().UTC(),
+			// Regenerate only ever targets a pending (live) bill — keep the
+			// slot occupied and backfill `active` on legacy rows.
+			"active":     true,
+			"updated_at": time.Now().UTC(),
 		}},
 		opts,
 	).Decode(&updated)
@@ -290,7 +324,10 @@ func (r *BillRepository) UpdateStatus(
 	err := r.coll.FindOneAndUpdate(ctx,
 		bson.M{"_id": id, "owner_id": ownerID},
 		bson.M{"$set": bson.M{
-			"status":     status,
+			"status": status,
+			// Keep the slot flag in lockstep with status: voiding frees the
+			// (room, year, month) slot for a re-create; pending/paid hold it.
+			"active":     status != models.BillStatusVoid,
 			"updated_at": time.Now().UTC(),
 		}},
 		opts,

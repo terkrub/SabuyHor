@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CalendarOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -49,6 +48,7 @@ import {
   type GeneratedBill,
 } from '../lib/billTemplate'
 import { SendBillToLineModal } from '../components/SendBillToLineModal'
+import { useApartmentCtx } from '../lib/layoutCtx'
 import { moveInBillsApi, type MoveInBill } from '../lib/moveInTemplate'
 import {
   reservationsApi,
@@ -154,6 +154,7 @@ function renderDueDateCell(b: Bill) {
 export function BillHistoryPage() {
   const { id: apartmentId } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const { reloadUser } = useApartmentCtx()
   const { message, modal } = AntApp.useApp()
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
@@ -856,59 +857,51 @@ export function BillHistoryPage() {
     {
       title: 'จัดการ',
       key: 'actions',
-      width: 280,
-      render: (_: unknown, record: Bill) => (
-        <Space size="small" wrap>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewBill(billToGeneratedBill(record))}>ดู</Button>
-          {record.status !== 'void' && (
-            <Button
-              size="small"
-              icon={<SendOutlined />}
-              onClick={() => handleSendMonthlyBillToLine(record)}
-              style={{ borderColor: '#06c755', color: '#06c755' }}
-            >
-              ส่ง LINE
-            </Button>
-          )}
-          {record.status === 'pending' && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<DollarOutlined />}
-              onClick={() => handleBillStatusChange(record, 'paid')}
-              className="!bg-green-600 !border-green-600 hover:!bg-green-500"
-            >ชำระ</Button>
-          )}
-          {record.status !== 'void' && (
-            <Button size="small" danger icon={<CloseCircleOutlined />} onClick={() => handleBillStatusChange(record, 'void')}>ยกเลิก</Button>
-          )}
-          {record.status === 'paid' && (
-            <Button size="small" icon={<SyncOutlined />} onClick={() => handleBillStatusChange(record, 'pending')}>ค้างชำระ</Button>
-          )}
-          {record.status !== 'void' && (
-            <Tooltip title="ปรับวันครบกำหนด">
+      width: 176,
+      fixed: 'right',
+      render: (_: unknown, record: Bill) => {
+        // Slim column: ดู + (ชำระ when pending) stay as buttons; the rest move
+        // into the ⋮ menu so rows don't wrap into a wall of buttons.
+        const items: Array<
+          | { key: string; label: string; icon?: React.ReactNode; danger?: boolean; onClick: () => void }
+          | { type: 'divider' }
+        > = []
+        if (record.status !== 'void') {
+          items.push({ key: 'send-line', icon: <SendOutlined />, label: 'ส่ง LINE', onClick: () => handleSendMonthlyBillToLine(record) })
+          items.push({ key: 'edit-due-date', icon: <CalendarOutlined />, label: 'ปรับวันครบกำหนด', onClick: () => openDueDateEditor(record) })
+        }
+        if (record.status === 'paid') {
+          items.push({ key: 'mark-pending', icon: <SyncOutlined />, label: 'เปลี่ยนเป็นค้างชำระ', onClick: () => handleBillStatusChange(record, 'pending') })
+        }
+        if (record.status === 'pending' && (record.penaltyAmount ?? 0) > 0 && !record.penaltyWaived) {
+          items.push({ key: 'waive-penalty', label: 'ยกเว้นค่าปรับล่าช้า', onClick: () => handleWaivePenalty(record) })
+        }
+        if (record.status !== 'void') {
+          items.push({ type: 'divider' })
+          items.push({ key: 'void', icon: <CloseCircleOutlined />, label: 'ยกเลิกบิล', danger: true, onClick: () => handleBillStatusChange(record, 'void') })
+        }
+        return (
+          <div className="flex flex-nowrap items-center justify-end gap-1">
+            <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewBill(billToGeneratedBill(record))}>ดู</Button>
+            {record.status === 'pending' && (
               <Button
                 size="small"
-                icon={<CalendarOutlined />}
-                onClick={() => openDueDateEditor(record)}
-              />
-            </Tooltip>
-          )}
-          {record.status === 'pending' &&
-            (record.penaltyAmount ?? 0) > 0 &&
-            !record.penaltyWaived && (
-              <Tooltip title="ยกเว้นค่าปรับ">
-                <Button
-                  size="small"
-                  onClick={() => handleWaivePenalty(record)}
-                  style={{ borderColor: '#a855f7', color: '#a855f7' }}
-                >
-                  ยกเว้นปรับ
-                </Button>
-              </Tooltip>
+                type="primary"
+                icon={<DollarOutlined />}
+                onClick={() => handleBillStatusChange(record, 'paid')}
+                className="!bg-green-600 !border-green-600 hover:!bg-green-500"
+              >
+                ชำระ
+              </Button>
             )}
-        </Space>
-      ),
+            {items.length > 0 && (
+              <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                <Button type="text" size="small" icon={<MoreOutlined />} aria-label="ตัวเลือกเพิ่มเติม" />
+              </Dropdown>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -1013,46 +1006,48 @@ export function BillHistoryPage() {
     {
       title: 'จัดการ',
       key: 'actions',
-      width: 280,
-      render: (_: unknown, record: MoveInBill) => (
-        <Space size="small" wrap>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewMoveIn(record)}>ดู</Button>
-          {record.status !== 'void' && (
-            <Button
-              size="small"
-              icon={<SendOutlined />}
-              onClick={() => handleSendMoveInBillToLine(record)}
-              style={{ borderColor: '#06c755', color: '#06c755' }}
-            >
-              ส่ง LINE
-            </Button>
-          )}
-          {record.status === 'pending' && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<DollarOutlined />}
-              onClick={() => handleMoveInStatusChange(record, 'paid')}
-              className="!bg-green-600 !border-green-600 hover:!bg-green-500"
-            >ชำระ</Button>
-          )}
-          {record.status !== 'void' && (
-            <Button size="small" danger icon={<CloseCircleOutlined />} onClick={() => handleMoveInStatusChange(record, 'void')}>ยกเลิก</Button>
-          )}
-        </Space>
-      ),
+      width: 176,
+      fixed: 'right',
+      render: (_: unknown, record: MoveInBill) => {
+        const items: Array<
+          | { key: string; label: string; icon?: React.ReactNode; danger?: boolean; onClick: () => void }
+          | { type: 'divider' }
+        > = []
+        if (record.status !== 'void') {
+          items.push({ key: 'send-line', icon: <SendOutlined />, label: 'ส่ง LINE', onClick: () => handleSendMoveInBillToLine(record) })
+          items.push({ type: 'divider' })
+          items.push({ key: 'void', icon: <CloseCircleOutlined />, label: 'ยกเลิกบิล', danger: true, onClick: () => handleMoveInStatusChange(record, 'void') })
+        }
+        return (
+          <div className="flex flex-nowrap items-center justify-end gap-1">
+            <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewMoveIn(record)}>ดู</Button>
+            {record.status === 'pending' && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<DollarOutlined />}
+                onClick={() => handleMoveInStatusChange(record, 'paid')}
+                className="!bg-green-600 !border-green-600 hover:!bg-green-500"
+              >
+                ชำระ
+              </Button>
+            )}
+            {items.length > 0 && (
+              <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                <Button type="text" size="small" icon={<MoreOutlined />} aria-label="ตัวเลือกเพิ่มเติม" />
+              </Dropdown>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
   return (
     <>
-      <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
+      <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Space>
-            <Button
-              icon={<ArrowLeftOutlined />}
-              onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
-            />
             <FileTextOutlined className="text-2xl text-[#1e5a8a]" />
             <Title level={3} className="!mb-0">ประวัติเอกสาร</Title>
           </Space>
@@ -1093,7 +1088,7 @@ export function BillHistoryPage() {
                     columns={reservationColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
-                    scroll={{ x: 1100 }}
+                    scroll={{ x: 1040 }}
                   />
                 ),
               },
@@ -1112,7 +1107,7 @@ export function BillHistoryPage() {
                     columns={moveInColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
-                    scroll={{ x: 1100 }}
+                    scroll={{ x: 1040 }}
                     rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
                   />
                 ),
@@ -1230,7 +1225,7 @@ export function BillHistoryPage() {
                         columns={billColumns}
                         rowKey="id"
                         pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
-                        scroll={{ x: 1100 }}
+                        scroll={{ x: 1040 }}
                         rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
                       />
                     )}
@@ -1254,7 +1249,13 @@ export function BillHistoryPage() {
         destroyOnClose
         closeIcon={null}
       >
-        {previewBill && <BillPrintView bills={[previewBill]} onBack={() => setPreviewBill(null)} />}
+        {previewBill && (
+          <BillPrintView
+            bills={[previewBill]}
+            onBack={() => setPreviewBill(null)}
+            onCreditsChanged={reloadUser}
+          />
+        )}
       </Modal>
 
       {/* Bulk send — render BillPrintView completely off-screen. The
@@ -1278,6 +1279,7 @@ export function BillHistoryPage() {
           <BillPrintView
             bills={bulkSendBills}
             autoSendAll
+            onCreditsChanged={reloadUser}
             onBack={() => {
               setBulkSendBills(null)
               void fetchBills()

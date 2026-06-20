@@ -552,12 +552,26 @@ export const billsApi = {
   },
 
   /** Create a new bill (saves bill + meters + finance entry in one call). */
-  async create(apartmentId: string, req: CreateBillRequest): Promise<Bill> {
-    const res = await api<{ bill: Bill }>(`/apartments/${apartmentId}/bills`, {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
-    return res.bill
+  /**
+   * Create (or regenerate) a bill for one room-month. A fresh bill spends 1
+   * credit from the apartment owner's pool; regenerating an existing pending
+   * bill — or re-creating a previously-voided one for the same room-month — is
+   * free. `creditCharged` tells the caller whether a credit was actually
+   * spent so the UI can refresh the balance. On an empty balance the server
+   * responds 402 with code `insufficient_credit`.
+   */
+  async create(
+    apartmentId: string,
+    req: CreateBillRequest,
+  ): Promise<{ bill: Bill; creditCharged: boolean }> {
+    const res = await api<{ bill: Bill; creditCharged?: boolean }>(
+      `/apartments/${apartmentId}/bills`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    )
+    return { bill: res.bill, creditCharged: res.creditCharged ?? false }
   },
 
   /** List bills for an apartment, optionally filtered by year/month. */

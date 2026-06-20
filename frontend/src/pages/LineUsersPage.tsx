@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CrownOutlined,
   CrownTwoTone,
   DisconnectOutlined,
@@ -13,7 +12,6 @@ import {
   Alert,
   App as AntApp,
   Avatar,
-  Breadcrumb,
   Button,
   Card,
   Divider,
@@ -31,8 +29,8 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apartments, type Apartment } from '../lib/apartments'
+import { useNavigate, useParams } from 'react-router-dom'
+import { apartments } from '../lib/apartments'
 import { lineSendApi, lineSettingsApi, lineUsersApi, type LineUser } from '../lib/lineSettings'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 
@@ -45,7 +43,6 @@ export function LineUsersPage() {
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
 
-  const [apartment, setApartment] = useState<Apartment | null>(null)
   const [users, setUsers] = useState<LineUser[]>([])
   const [roomsByID, setRoomsByID] = useState<Record<string, Room>>({})
   const [loading, setLoading] = useState(true)
@@ -69,9 +66,8 @@ export function LineUsersPage() {
       // owner-marker UI; main page still works without it.
       lineSettingsApi.fetch(apartmentId).catch(() => null),
     ])
-      .then(([ap, list, rms, settings]) => {
+      .then(([, list, rms, settings]) => {
         if (!alive) return
-        setApartment(ap)
         setUsers(list)
         const map: Record<string, Room> = {}
         for (const r of rms) map[r.id] = r
@@ -339,27 +335,15 @@ export function LineUsersPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
-      <Breadcrumb
-        items={[
-          { title: <Link to="/">หน้าหลัก</Link> },
-          { title: <Link to="/apartments">หอพักของฉัน</Link> },
-          { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'ผู้ใช้ LINE' },
-        ]}
-      />
-
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/rooms`)} />
-          <div>
-            <Title level={3} className="!mb-0">
-              <span className="mr-2 text-[#06c755]">●</span>
-              ผู้ใช้ LINE ของหอพัก
-            </Title>
-            <Text type="secondary" className="text-sm">
-              {linkedCount} เชื่อมแล้ว · {users.length} ผู้ใช้ทั้งหมด
-            </Text>
-          </div>
+        <div>
+          <Title level={3} className="!mb-0">
+            <span className="mr-2 text-[#06c755]">●</span>
+            ผู้ใช้ LINE ของหอพัก
+          </Title>
+          <Text type="secondary" className="text-sm">
+            {linkedCount} เชื่อมแล้ว · {users.length} ผู้ใช้ทั้งหมด
+          </Text>
         </div>
         <Space wrap>
           <Button onClick={() => navigate(`/apartments/${apartmentId}/line-settings`)}>

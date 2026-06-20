@@ -1,14 +1,29 @@
 import { App as AntApp } from 'antd'
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AccountLayout } from './components/AccountLayout'
+import { ApartmentLayout } from './components/ApartmentLayout'
 import { PageLoader } from './components/PageLoader'
 import { ProtectedRoute } from './components/ProtectedRoute'
+import { ArticlePage } from './pages/ArticlePage'
+import { BlogIndexPage } from './pages/BlogIndexPage'
+import { FeaturesPage } from './pages/FeaturesPage'
+import { LandingPage } from './pages/LandingPage'
+import { PricingPage } from './pages/PricingPage'
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 )
 const ApartmentsPage = lazy(() =>
   import('./pages/ApartmentsPage').then((m) => ({ default: m.ApartmentsPage })),
+)
+const TopupPage = lazy(() =>
+  import('./pages/TopupPage').then((m) => ({ default: m.TopupPage })),
+)
+const ApartmentOverviewPage = lazy(() =>
+  import('./pages/ApartmentOverviewPage').then((m) => ({
+    default: m.ApartmentOverviewPage,
+  })),
 )
 const RoomsPage = lazy(() =>
   import('./pages/RoomsPage').then((m) => ({ default: m.RoomsPage })),
@@ -44,13 +59,16 @@ const LineSettingsPage = lazy(() =>
 const LineUsersPage = lazy(() =>
   import('./pages/LineUsersPage').then((m) => ({ default: m.LineUsersPage })),
 )
-const MoveOutRequestsPage = lazy(() =>
-  import('./pages/MoveOutRequestsPage').then((m) => ({
-    default: m.MoveOutRequestsPage,
+const TenantRequestsPage = lazy(() =>
+  import('./pages/TenantRequestsPage').then((m) => ({
+    default: m.TenantRequestsPage,
   })),
 )
 const SlipTestPage = lazy(() =>
   import('./pages/SlipTestPage').then((m) => ({ default: m.SlipTestPage })),
+)
+const SlipReviewPage = lazy(() =>
+  import('./pages/SlipReviewPage').then((m) => ({ default: m.SlipReviewPage })),
 )
 const MembersPage = lazy(() =>
   import('./pages/MembersPage').then((m) => ({ default: m.MembersPage })),
@@ -71,116 +89,51 @@ function App() {
       <BrowserRouter>
         <Suspense fallback={<PageLoader />}>
           <Routes>
+            {/* Public marketing landing (SEO entry point). Logged-in visitors
+                are redirected to the app from inside the page. */}
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/features" element={<FeaturesPage />} />
+            <Route path="/pricing" element={<PricingPage />} />
+            <Route path="/blog" element={<BlogIndexPage />} />
+            <Route path="/blog/:slug" element={<ArticlePage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
 
-            <Route
-              path="/"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments"
-              element={
-                <ProtectedRoute>
-                  <ApartmentsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/rooms"
-              element={
-                <ProtectedRoute>
-                  <RoomsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/finance"
-              element={
-                <ProtectedRoute>
-                  <ApartmentFinancePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/bill-template"
-              element={
-                <ProtectedRoute>
-                  <BillTemplatePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/reservation-template"
-              element={
-                <ProtectedRoute>
-                  <ReservationTemplatePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/move-in-template"
-              element={
-                <ProtectedRoute>
-                  <MoveInBillTemplatePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/bills"
-              element={
-                <ProtectedRoute>
-                  <BillHistoryPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/line-settings"
-              element={
-                <ProtectedRoute>
-                  <LineSettingsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/line-users"
-              element={
-                <ProtectedRoute>
-                  <LineUsersPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/move-out-requests"
-              element={
-                <ProtectedRoute>
-                  <MoveOutRequestsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/slip-test"
-              element={
-                <ProtectedRoute>
-                  <SlipTestPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/apartments/:id/members"
-              element={
-                <ProtectedRoute>
-                  <MembersPage />
-                </ProtectedRoute>
-              }
-            />
-
             {/* Public route — auth comes from the signed token in the URL. */}
             <Route path="/b/:token" element={<PublicBillPage />} />
+
+            {/* Everything below is gated by ProtectedRoute (one auth gate for
+                the whole app) and split into two layouts: a light top bar for
+                account-level pages, and the apartment workspace shell. */}
+            <Route element={<ProtectedRoute />}>
+              <Route element={<AccountLayout />}>
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/apartments" element={<ApartmentsPage />} />
+                <Route path="/credits" element={<TopupPage />} />
+              </Route>
+
+              <Route path="/apartments/:id" element={<ApartmentLayout />}>
+                <Route index element={<ApartmentOverviewPage />} />
+                <Route path="rooms" element={<RoomsPage />} />
+                <Route path="finance" element={<ApartmentFinancePage />} />
+                <Route path="bills" element={<BillHistoryPage />} />
+                <Route path="bill-template" element={<BillTemplatePage />} />
+                <Route
+                  path="reservation-template"
+                  element={<ReservationTemplatePage />}
+                />
+                <Route path="move-in-template" element={<MoveInBillTemplatePage />} />
+                <Route path="line-settings" element={<LineSettingsPage />} />
+                <Route path="line-users" element={<LineUsersPage />} />
+                <Route
+                  path="move-out-requests"
+                  element={<TenantRequestsPage />}
+                />
+                <Route path="slip-test" element={<SlipTestPage />} />
+                <Route path="slip-review" element={<SlipReviewPage />} />
+                <Route path="members" element={<MembersPage />} />
+              </Route>
+            </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

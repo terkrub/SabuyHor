@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   DeleteOutlined,
   PlusOutlined,
   SaveOutlined,
@@ -10,7 +9,6 @@ import {
 } from '@ant-design/icons'
 import {
   App as AntApp,
-  Breadcrumb,
   Button,
   Card,
   Col,
@@ -27,7 +25,7 @@ import {
   Upload,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { apartments, type Apartment } from '../lib/apartments'
 import {
   reservationTemplateApi,
@@ -388,27 +386,15 @@ export function ReservationTemplatePage() {
 
   return (
     <div className="space-y-4">
-      <Breadcrumb
-        items={[
-          { title: <Link to="/">หน้าหลัก</Link> },
-          { title: <Link to="/apartments">หอพักของฉัน</Link> },
-          { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'รูปแบบใบจอง' },
-        ]}
-      />
-
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/rooms`)} />
-          <div>
-            <Title level={3} className="!mb-0">
-              <FormOutlined className="mr-2 text-[#1e5a8a]" />
-              รูปแบบใบจองห้อง
-            </Title>
-            <Paragraph className="!mb-0 text-sm text-slate-500">
-              ปรับแต่งสัญญาจอง / ใบเสร็จมัดจำของ {apartment?.name ?? '...'}
-            </Paragraph>
-          </div>
+        <div>
+          <Title level={3} className="!mb-0">
+            <FormOutlined className="mr-2 text-[#1e5a8a]" />
+            รูปแบบใบจองห้อง
+          </Title>
+          <Paragraph className="!mb-0 text-sm text-slate-500">
+            ปรับแต่งสัญญาจอง / ใบเสร็จมัดจำของ {apartment?.name ?? '...'}
+          </Paragraph>
         </div>
         <Space wrap>
           <Tooltip title="รีเซ็ตเป็นค่าเริ่มต้น">

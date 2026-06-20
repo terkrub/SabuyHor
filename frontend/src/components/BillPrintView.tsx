@@ -38,9 +38,17 @@ type Props = {
    *  Only fires once per mount; the existing confirm modal still appears
    *  so the owner has a final chance to cancel. */
   autoSendAll?: boolean
+  /** Credits charged per bill sent (1, or 2 when slip auto-verify is on).
+   *  When set, the bulk-send confirm shows the exact per-bill cost. */
+  creditPerBill?: number
+  /** Called after a send batch so the host can refresh the credit balance.
+   *  Its presence also marks an authenticated (charged) context — the credit
+   *  note in the confirm only shows when this is provided, so the public bill
+   *  page stays unaffected. */
+  onCreditsChanged?: () => void
 }
 
-export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
+export function BillPrintView({ bills, onBack, autoSendAll, creditPerBill, onCreditsChanged }: Props) {
   const { message, modal } = AntApp.useApp()
   const pagesRef = useRef<HTMLDivElement>(null)
   const [pdfLoading, setPdfLoading] = useState(false)
@@ -79,9 +87,22 @@ export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
     const confirmed = await new Promise<boolean>((resolve) => {
       modal.confirm({
         title: `ส่งบิลทั้งหมด ${sendableBills.length} ใบทาง LINE?`,
-        content:
-          'แต่ละบิลจะถูกส่งให้เฉพาะผู้เช่าของห้องนั้นที่เชื่อม LINE ไว้แล้ว ' +
-          'ห้องที่ยังไม่ได้เชื่อมจะข้ามและรายงานในตอนท้าย',
+        content: (
+          <div className="text-sm">
+            <div>
+              แต่ละบิลจะถูกส่งให้เฉพาะผู้เช่าของห้องนั้นที่เชื่อม LINE ไว้แล้ว
+              ห้องที่ยังไม่ได้เชื่อมจะข้ามและรายงานในตอนท้าย
+            </div>
+            {onCreditsChanged && (
+              <div className="mt-2 text-slate-500">
+                {creditPerBill
+                  ? `ใช้ ${creditPerBill} เครดิตต่อใบ — สูงสุด ${sendableBills.length * creditPerBill} เครดิต`
+                  : 'การส่งใช้เครดิต (1 เครดิต/ใบ หรือ 2 เมื่อเปิดตรวจสลิป)'}
+                {' '}· บิลที่เคยส่งแล้วส่งซ้ำได้ฟรี
+              </div>
+            )}
+          </div>
+        ),
         okText: 'ส่ง',
         cancelText: 'ยกเลิก',
         onOk: () => resolve(true),
@@ -100,6 +121,7 @@ export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
     )
 
     let success = 0
+    let outOfCredits = false
     const failures: { billNumber: string; roomNumber: string; reason: string }[] = []
 
     for (let i = 0; i < sendableBills.length; i++) {
@@ -120,16 +142,23 @@ export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
         await lineSendApi.sendMonthlyBill(bill.id!, { imageDataUrl, pdfDataUrl })
         success++
       } catch (err: unknown) {
-        const reason = (err as { message?: string })?.message ?? 'ไม่ทราบสาเหตุ'
+        const e = err as { code?: string; message?: string }
         failures.push({
           billNumber: bill.billNumber,
           roomNumber: bill.roomNumber,
-          reason,
+          reason: e.message ?? 'ไม่ทราบสาเหตุ',
         })
+        // No point hammering the rest once credits run out — stop early.
+        if (e.code === 'insufficient_credit') {
+          outOfCredits = true
+          break
+        }
       }
     }
 
     setSendingLine(false)
+    // Sends deduct credits — refresh the host's balance regardless of outcome.
+    if (success > 0) onCreditsChanged?.()
 
     if (failures.length === 0) {
       void message.success(`ส่งบิลทั้งหมด ${success} ใบสำเร็จ`)
@@ -139,6 +168,11 @@ export function BillPrintView({ bills, onBack, autoSendAll }: Props) {
         width: 520,
         content: (
           <div>
+            {outOfCredits && (
+              <div className="mb-2 rounded bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                เครดิตไม่พอ — หยุดส่งบิลที่เหลือไว้ก่อน กรุณาเติมเครดิตแล้วส่งใหม่
+              </div>
+            )}
             <div className="mb-2 text-sm">
               บิลที่ส่งไม่สำเร็จ ({failures.length} ใบ):
             </div>

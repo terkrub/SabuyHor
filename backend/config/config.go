@@ -18,6 +18,12 @@ type Config struct {
 	CORSOrigin     string
 	Environment    string
 	StarterCredits int64
+	// AllowSelfTopup gates the dev-only POST /api/credits/topup endpoint that
+	// lets a signed-in user grant themselves credits. Without a real payment
+	// integration this is a credit-economy bypass, so it is DISABLED in
+	// production. Defaults to enabled only outside production; force either way
+	// with DEV_TOPUP_ENABLED=true|false (e.g. to lock it down while developing).
+	AllowSelfTopup bool
 	// PublicBaseURL is the externally-reachable base URL of this server,
 	// used to build links in outgoing LINE messages and the public bill view.
 	// Example: https://app.example.com — no trailing slash.
@@ -59,7 +65,7 @@ func Load() (*Config, error) {
 		JWTTTL:         parseDurationHours(getEnv("JWT_TTL_HOURS", "24")),
 		CORSOrigin:     getEnv("CORS_ORIGIN", "*"),
 		Environment:    getEnv("ENV", "development"),
-		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "100")),
+		StarterCredits: parseInt64(getEnv("STARTER_CREDITS", "500")),
 		PublicBaseURL:  getEnv("PUBLIC_BASE_URL", ""),
 		LLMAPIKey:      getEnv("LLM_API_KEY", ""),
 		LLMBaseURL:      getEnv("LLM_BASE_URL", "https://api.opentyphoon.ai/v1"),
@@ -73,6 +79,14 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("JWT_SECRET is required in production")
 		}
 		cfg.JWTSecret = "dev-only-secret-change-me"
+	}
+
+	// Self-serve topup is a dev convenience only — never let a deployed instance
+	// hand out free credits over the API. On by default outside production;
+	// DEV_TOPUP_ENABLED explicitly overrides (e.g. "false" to verify lockdown).
+	cfg.AllowSelfTopup = cfg.Environment != "production"
+	if v := os.Getenv("DEV_TOPUP_ENABLED"); v != "" {
+		cfg.AllowSelfTopup = v == "true" || v == "1"
 	}
 
 	return cfg, nil

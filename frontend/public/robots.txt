@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /$
+Allow: /features
+Allow: /pricing
+Allow: /blog
+Allow: /login
+Allow: /register
+# App pages are behind auth and not useful in search results.
+Disallow: /apartments
+Disallow: /dashboard
+Disallow: /credits
+Disallow: /b/
+
+Sitemap: https://sabaihor.com/sitemap.xml

@@ -38,6 +38,14 @@ type LineUserController struct {
 	MoveInBill  *repositories.MoveInBillRepository
 	JWTSecret   string
 	BaseURL     string
+	// Templates + Accounts + CreditsTx power the credit charge on sending a bill
+	// to LINE (1 credit, or 2 when the apartment has slip auto-verify enabled).
+	// Accounts is the owner-account repo (distinct from Users above, which is
+	// the LINE-users repo). Wired from main.go after construction. When any is
+	// nil the charge is skipped so the controller still works in isolation.
+	Templates *repositories.BillTemplateRepository
+	Accounts  *repositories.UserRepository
+	CreditsTx *repositories.CreditTransactionRepository
 	// Authz is the multi-user chokepoint. When set, resolveApartment
 	// allows Owner / CoOwner / Manager access. When nil it falls back
 	// to legacy owner-only. Wired from main.go after construction.
@@ -323,6 +331,94 @@ type SendBillRequest struct {
 	PDFDataURL string `json:"pdfDataUrl"`
 }
 
+// sendLineCreditCost returns how many credits sending a bill costs for this
+// apartment: 1 normally, 2 when slip auto-verify is enabled (the extra credit
+// pre-pays for processing the tenant's slip reply). Best-effort — defaults to 1
+// if the template can't be read.
+func (c *LineUserController) sendLineCreditCost(
+	ctx context.Context, ownerID, apartmentID bson.ObjectID,
+) int {
+	if c.Templates != nil {
+		if tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID); err == nil && tpl != nil && tpl.SlipVerifyEnabled {
+			return 2
+		}
+	}
+	return 1
+}
+
+// chargeSendLine charges the apartment owner for sending a bill to LINE.
+// Idempotent per bill (ref = sendline:<billID>) so a resend is free. Returns the
+// cost, whether a credit was actually deducted this call, and — on failure — an
+// HTTP status + Thai message + code for the caller to surface (status 402 means
+// insufficient balance; the caller MUST NOT send in that case). status == 0
+// means "proceed".
+func (c *LineUserController) chargeSendLine(
+	ctx context.Context,
+	ownerID, apartmentID, billID bson.ObjectID,
+	roomNumber string,
+) (amount int, charged bool, status int, msg, code string) {
+	amount = c.sendLineCreditCost(ctx, ownerID, apartmentID)
+	if c.Accounts == nil || c.CreditsTx == nil {
+		return amount, false, 0, "", "" // charging disabled (legacy / tests)
+	}
+
+	ref := models.SendLineChargeRef(billID)
+	already, err := c.CreditsTx.HasCharge(ctx, ownerID, ref)
+	if err != nil {
+		return amount, false, http.StatusInternalServerError, "ตรวจสอบเครดิตไม่สำเร็จ", "credit_check_failed"
+	}
+	if already {
+		return amount, false, 0, "", "" // already paid to send this bill → free resend
+	}
+
+	balance, err := c.Accounts.AddCredits(ctx, ownerID, int64(-amount))
+	if errors.Is(err, repositories.ErrInsufficientCredit) {
+		return amount, false, http.StatusPaymentRequired,
+			fmt.Sprintf("เครดิตไม่พอสำหรับส่ง LINE (ใช้ %d เครดิต) กรุณาเติมเครดิต", amount),
+			"insufficient_credit"
+	}
+	if err != nil {
+		return amount, false, http.StatusInternalServerError, "หักเครดิตไม่สำเร็จ", "credit_charge_failed"
+	}
+
+	recErr := c.CreditsTx.Record(ctx, &models.CreditTransaction{
+		UserID:       ownerID,
+		Type:         models.CreditTxTypeCharge,
+		Amount:       int64(-amount),
+		BalanceAfter: balance,
+		Reason:       fmt.Sprintf("ส่งบิลห้อง %s ทาง LINE", roomNumber),
+		Ref:          ref,
+	})
+	if recErr != nil {
+		if _, refErr := c.Accounts.AddCredits(ctx, ownerID, int64(amount)); refErr != nil {
+			log.Printf("SENDLINE CREDIT UNWIND FAILED (record err): owner=%s ref=%s recErr=%v refundErr=%v",
+				ownerID.Hex(), ref, recErr, refErr)
+		}
+		if repositories.IsDuplicateKey(recErr) {
+			return amount, false, 0, "", "" // concurrent send already charged → free
+		}
+		return amount, false, http.StatusInternalServerError, "บันทึกเครดิตไม่สำเร็จ", "credit_record_failed"
+	}
+	return amount, true, 0, "", ""
+}
+
+// unwindSendLineCharge refunds a send-line charge and drops its ledger ref when
+// the push fails after charging, so a retry charges correctly.
+func (c *LineUserController) unwindSendLineCharge(
+	ctx context.Context, ownerID, billID bson.ObjectID, amount int,
+) {
+	if c.Accounts == nil || c.CreditsTx == nil {
+		return
+	}
+	ref := models.SendLineChargeRef(billID)
+	_, refErr := c.Accounts.AddCredits(ctx, ownerID, int64(amount))
+	delErr := c.CreditsTx.DeleteCharge(ctx, ownerID, ref)
+	if refErr != nil || delErr != nil {
+		log.Printf("SENDLINE CREDIT UNWIND FAILED (push err): owner=%s ref=%s refundErr=%v deleteErr=%v",
+			ownerID.Hex(), ref, refErr, delErr)
+	}
+}
+
 // ─── POST /bills/{billId}/send-line ─────────────────────────────────────────
 // PRIVACY: server-side recipient resolution.
 func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Request) {
@@ -380,16 +476,31 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Charge the owner for sending (1 credit, or 2 when slip auto-verify is on).
+	// Done after recipient + message build so we never charge a send that can't
+	// go out; refunded below if the push itself fails. Idempotent per bill, so
+	// resending the same bill is free.
+	amount, charged, status, cmsg, ccode := c.chargeSendLine(ctx, ownerID, bill.ApartmentID, billID, bill.RoomNumber)
+	if status != 0 {
+		helpers.WriteError(w, status, cmsg, ccode)
+		return
+	}
+
 	if err := helpers.NewLineClient(settings.ChannelAccessToken).
 		Push(ctx, lineUser.LineUserID, messages); err != nil {
+		if charged {
+			c.unwindSendLineCharge(ctx, ownerID, billID, amount)
+		}
 		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
 		return
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"sentTo":      lineUser.LineUserID,
-		"hasImage":    imageURL != "",
-		"hasPDF":      pdfURL != "",
+		"sentTo":        lineUser.LineUserID,
+		"hasImage":      imageURL != "",
+		"hasPDF":        pdfURL != "",
+		"creditCharged": charged,
+		"creditAmount":  amount,
 	})
 }
 
@@ -452,16 +563,30 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Same credit charge as the monthly send — sending a move-in bill to LINE
+	// is a deliverable too, so it must not be a free path around the economy.
+	// Idempotent per bill (sendline:<billID>); refunded if the push fails.
+	amount, charged, status, cmsg, ccode := c.chargeSendLine(ctx, ownerID, bill.ApartmentID, billID, bill.RoomNumber)
+	if status != 0 {
+		helpers.WriteError(w, status, cmsg, ccode)
+		return
+	}
+
 	if err := helpers.NewLineClient(settings.ChannelAccessToken).
 		Push(ctx, lineUser.LineUserID, messages); err != nil {
+		if charged {
+			c.unwindSendLineCharge(ctx, ownerID, billID, amount)
+		}
 		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
 		return
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"sentTo":   lineUser.LineUserID,
-		"hasImage": imageURL != "",
-		"hasPDF":   pdfURL != "",
+		"sentTo":        lineUser.LineUserID,
+		"hasImage":      imageURL != "",
+		"hasPDF":        pdfURL != "",
+		"creditCharged": charged,
+		"creditAmount":  amount,
 	})
 }
 

@@ -12,6 +12,7 @@ type Dependencies struct {
 	Auth         *controllers.AuthController
 	Apartment    *controllers.ApartmentController
 	Credits      *controllers.CreditsController
+	Topup        *controllers.TopupController
 	Room         *controllers.RoomController
 	Finance      *controllers.FinanceController
 	BillTemplate *controllers.BillTemplateController
@@ -19,12 +20,14 @@ type Dependencies struct {
 	Reservation  *controllers.ReservationController
 	MoveInBill   *controllers.MoveInBillController
 	MoveOutRequest  *controllers.MoveOutRequestController
+	DueDateRequest  *controllers.DueDateChangeRequestController
 	LineSettings    *controllers.LineSettingsController
 	LineUser        *controllers.LineUserController
 	LineWebhook     *controllers.LineWebhookController
 	BillShare       *controllers.PublicBillShareController
 	BillAttachment  *controllers.PublicBillAttachmentController
 	SlipTest        *controllers.SlipTestController
+	SlipReview      *controllers.SlipReviewController
 	ApartmentMember *controllers.ApartmentMemberController
 	JWTSecret       string
 }
@@ -57,6 +60,11 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/credits", deps.Credits.Balance)
 	protected("GET /api/credits/transactions", deps.Credits.History)
 	protected("POST /api/credits/topup", deps.Credits.Topup)
+	// Real, slip-verified credit top-up (packages + bonus, paid via bank transfer).
+	if deps.Topup != nil {
+		protected("GET /api/credits/topup-options", deps.Topup.Options)
+		protected("POST /api/credits/topup-slip", deps.Topup.SubmitSlip)
+	}
 
 	// Rooms are always addressed relative to the apartment they belong to
 	// (path-scoped), so ownership is verified both by {apartmentId} and the
@@ -109,6 +117,13 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/apartments/{apartmentId}/move-out-requests", deps.MoveOutRequest.List)
 	protected("PATCH /api/move-out-requests/{id}/status", deps.MoveOutRequest.UpdateStatus)
 
+	// Due-date change queue — tenant asks (via LINE AI) to move this month's
+	// bill due date; approving rewrites the bill's due date.
+	if deps.DueDateRequest != nil {
+		protected("GET /api/apartments/{apartmentId}/due-date-requests", deps.DueDateRequest.List)
+		protected("PATCH /api/due-date-requests/{id}/status", deps.DueDateRequest.UpdateStatus)
+	}
+
 	// LINE channel settings (per apartment).
 	protected("GET /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Get)
 	protected("PUT /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Upsert)
@@ -131,6 +146,16 @@ func Register(deps Dependencies) http.Handler {
 	// against an uploaded image without persisting / marking bills paid.
 	if deps.SlipTest != nil {
 		protected("POST /api/apartments/{apartmentId}/slip-test", deps.SlipTest.Test)
+	}
+
+	// Manual slip-approval queue — slips the auto-verify pipeline couldn't
+	// settle land here for the owner to review (image), approve (mark bills
+	// paid), or reject.
+	if deps.SlipReview != nil {
+		protected("GET /api/apartments/{apartmentId}/slip-reviews", deps.SlipReview.List)
+		protected("GET /api/apartments/{apartmentId}/slip-reviews/{id}/image", deps.SlipReview.Image)
+		protected("POST /api/slip-reviews/{id}/approve", deps.SlipReview.Approve)
+		protected("POST /api/slip-reviews/{id}/reject", deps.SlipReview.Reject)
 	}
 
 	// Apartment members (multi-user access). Role-gated inside each

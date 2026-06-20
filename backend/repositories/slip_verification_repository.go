@@ -146,3 +146,140 @@ func (r *SlipVerificationRepository) GetByID(
 	}
 	return &v, nil
 }
+
+// HasCreditedTransRef reports whether another slip in this apartment already
+// recorded the same bank transaction reference in a credited state
+// (auto-verified-paid OR manually approved) — i.e. this is a re-sent duplicate
+// of a payment that was already counted. An empty transRef always returns
+// false (failed slips never read a reference, so we can't dedup them).
+func (r *SlipVerificationRepository) HasCreditedTransRef(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	transRef string,
+	excludeID bson.ObjectID,
+) (bool, error) {
+	if transRef == "" {
+		return false, nil
+	}
+	filter := bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"trans_ref":    transRef,
+		"status": bson.M{"$in": bson.A{
+			models.SlipVerifiedPaid,
+			models.SlipManuallyApproved,
+		}},
+	}
+	if !excludeID.IsZero() {
+		filter["_id"] = bson.M{"$ne": excludeID}
+	}
+	n, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ListForReview returns an apartment's slips whose status is in `statuses`,
+// newest first — used by the owner-side manual-review queue. The heavy image
+// bytes are stripped from each row (fetch them via GetOwned), but HasImage is
+// set so the UI knows whether a thumbnail exists.
+func (r *SlipVerificationRepository) ListForReview(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	statuses []models.SlipVerificationStatus,
+	limit int,
+) ([]models.SlipVerification, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	opts := options.Find().
+		SetSort(bson.D{{Key: "created_at", Value: -1}}).
+		SetLimit(int64(limit))
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"status":       bson.M{"$in": statuses},
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := make([]models.SlipVerification, 0)
+	for cur.Next(ctx) {
+		var v models.SlipVerification
+		if err := cur.Decode(&v); err != nil {
+			return nil, err
+		}
+		v.HasImage = len(v.SlipImageData) > 0
+		v.SlipImageData = nil // strip heavy bytes from the list payload
+		out = append(out, v)
+	}
+	return out, cur.Err()
+}
+
+// GetOwned fetches one verification scoped to its owner — used for the image
+// endpoint + manual approve/reject. Includes the image bytes.
+func (r *SlipVerificationRepository) GetOwned(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+) (*models.SlipVerification, error) {
+	var v models.SlipVerification
+	err := r.coll.FindOne(ctx, bson.M{"_id": id, "owner_id": ownerID}).Decode(&v)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// UpdateOwned applies an owner-scoped $set. Returns ErrNotFound when the row
+// doesn't exist or belongs to another owner.
+func (r *SlipVerificationRepository) UpdateOwned(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	set bson.M,
+) error {
+	set["updated_at"] = time.Now().UTC()
+	res, err := r.coll.UpdateOne(ctx,
+		bson.M{"_id": id, "owner_id": ownerID},
+		bson.M{"$set": set})
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ResolveIfPending atomically moves a slip out of a review-pending state. The
+// $set applies ONLY while the slip is still one of the pending-review statuses,
+// so two concurrent approve/reject requests can never both succeed — the loser
+// gets claimed=false (and must not re-notify the tenant). Returns whether this
+// call won the transition.
+func (r *SlipVerificationRepository) ResolveIfPending(
+	ctx context.Context,
+	ownerID, id bson.ObjectID,
+	set bson.M,
+) (bool, error) {
+	set["updated_at"] = time.Now().UTC()
+	res, err := r.coll.UpdateOne(ctx,
+		bson.M{
+			"_id":      id,
+			"owner_id": ownerID,
+			"status": bson.M{"$in": bson.A{
+				models.SlipVerifiedUnmatched,
+				models.SlipVerifiedWrongReceiver,
+				models.SlipFailedFinal,
+			}},
+		},
+		bson.M{"$set": set})
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount > 0, nil
+}

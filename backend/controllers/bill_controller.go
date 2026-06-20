@@ -25,6 +25,12 @@ type BillController struct {
 	Finance    *repositories.FinanceRepository
 	Apartments *repositories.ApartmentRepository
 	Rooms      *repositories.RoomRepository
+	// Users + CreditsTx power the per-room-month credit charge on fresh
+	// bill creation. Wired from main.go after construction (like Authz).
+	// When either is nil the charge is skipped (legacy / test fallback) so
+	// the controller still functions in isolation.
+	Users     *repositories.UserRepository
+	CreditsTx *repositories.CreditTransactionRepository
 	// Authz is the multi-user chokepoint. When set, resolveApartment /
 	// resolveBillAccess allow Owner / CoOwner / Manager access. When nil
 	// it falls back to legacy owner-only. Wired from main.go after
@@ -356,8 +362,72 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			"bill":           updated,
 			"financeEntryId": existing.FinanceEntryID,
 			"regenerated":    true,
+			"creditCharged":  false, // regenerate is always free
 		})
 		return
+	}
+
+	// 6b. CREDIT CHARGE (fresh create only). A brand-new bill for a room-month
+	// costs the apartment OWNER 1 credit. The ledger ref is keyed on the stable
+	// (apartment, room number, year, month) slot — NOT the room ObjectID — so we
+	// charge at most once per room-month no matter how the bill is re-made:
+	//   - regenerating a pending bill never reaches here (handled above) → free
+	//   - re-creating a previously-voided bill for the same room-month → free
+	//   - DELETING the room and re-creating it (new ObjectID, same number) then
+	//     re-billing the same month → free (the ref ignores the ObjectID)
+	//     (HasCharge short-circuits even at zero balance for all of the above)
+	//   - two racing fresh creates → unique index makes the 2nd a no-op refund
+	// At zero balance the request is rejected BEFORE any bill row is inserted,
+	// so an out-of-credit owner cannot materialize (or therefore download) a
+	// bill. The charge is the apartment principal's so Managers draw the
+	// owner's pool.
+	chargeRef := models.BillChargeRef(apartmentID, room.Number, req.Year, req.Month)
+	creditCharged := false
+	if c.Users != nil && c.CreditsTx != nil {
+		alreadyCharged, err := c.CreditsTx.HasCharge(ctx, ownerID, chargeRef)
+		if err != nil {
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบเครดิตไม่สำเร็จ", "credit_check_failed")
+			return
+		}
+		if !alreadyCharged {
+			balance, err := c.Users.AddCredits(ctx, ownerID, -1)
+			if errors.Is(err, repositories.ErrInsufficientCredit) {
+				helpers.WriteError(w, http.StatusPaymentRequired,
+					"เครดิตไม่พอสำหรับออกบิล กรุณาเติมเครดิตก่อนสร้างบิล", "insufficient_credit")
+				return
+			}
+			if err != nil {
+				helpers.WriteError(w, http.StatusInternalServerError, "หักเครดิตไม่สำเร็จ", "credit_charge_failed")
+				return
+			}
+			// Record the charge keyed by the unique ref. A duplicate-key means a
+			// concurrent request already charged this room-month — refund ours
+			// and proceed free. Any other write error: refund and fail so we
+			// never silently lose a credit.
+			recErr := c.CreditsTx.Record(ctx, &models.CreditTransaction{
+				UserID:       ownerID,
+				Type:         models.CreditTxTypeCharge,
+				Amount:       -1,
+				BalanceAfter: balance,
+				Reason:       billFinanceDescription(room.Number, req.Month, req.Year),
+				Ref:          chargeRef,
+			})
+			if recErr != nil {
+				// Unwind the deduction. If THIS also fails we've lost a credit
+				// with no ledger row — log loudly so it's reconcilable instead
+				// of silently swallowed (a retry would otherwise re-charge).
+				if _, refErr := c.Users.AddCredits(ctx, ownerID, 1); refErr != nil {
+					log.Printf("CREDIT UNWIND FAILED (record err): owner=%s ref=%s recErr=%v refundErr=%v",
+						ownerID.Hex(), chargeRef, recErr, refErr)
+				}
+				if !repositories.IsDuplicateKey(recErr) {
+					helpers.WriteError(w, http.StatusInternalServerError, "บันทึกเครดิตไม่สำเร็จ", "credit_record_failed")
+					return
+				}
+			} else {
+				creditCharged = true
+			}
+		}
 	}
 
 	bill := &models.Bill{
@@ -380,8 +450,39 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		PenaltyEnabled:   penaltyEnabled,
 	}
 
-	// 7. Save bill.
+	// 7. Save bill. If this fails after a successful charge, unwind the charge
+	// (refund + drop the ledger ref) so a retry charges correctly. Both unwind
+	// steps must land — if either fails we'd otherwise leave an orphaned charge
+	// row (HasCharge would then make the retry free, leaking the lost credit).
+	// We can't transact (no sessions in this codebase), so log loudly to make
+	// the rare double-failure reconcilable.
 	if err := c.Bills.Create(ctx, bill); err != nil {
+		// Concurrent double-submit: another request already created this
+		// room-month's bill and won the unique-index race (uniq_owner_room_
+		// period_active). The slot is filled and the single credit charge
+		// stands — return the existing bill idempotently rather than erroring
+		// or unwinding (unwinding would orphan the surviving bill from its
+		// charge). This is the same observable result as a regenerate.
+		if repositories.IsDuplicateKey(err) {
+			if existing, gerr := c.Bills.GetByRoomAndMonth(ctx, ownerID, roomOID, req.Year, req.Month); gerr == nil && existing != nil {
+				annotateBillPenalty(existing)
+				helpers.WriteJSON(w, http.StatusOK, map[string]any{
+					"bill":           existing,
+					"financeEntryId": existing.FinanceEntryID,
+					"regenerated":    true,
+					"creditCharged":  creditCharged,
+				})
+				return
+			}
+		}
+		if creditCharged {
+			_, refErr := c.Users.AddCredits(ctx, ownerID, 1)
+			delErr := c.CreditsTx.DeleteCharge(ctx, ownerID, chargeRef)
+			if refErr != nil || delErr != nil {
+				log.Printf("CREDIT UNWIND FAILED (bill create err): owner=%s ref=%s billErr=%v refundErr=%v deleteErr=%v",
+					ownerID.Hex(), chargeRef, err, refErr, delErr)
+			}
+		}
 		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกบิลไม่สำเร็จ", "bill_create_failed")
 		return
 	}
@@ -428,6 +529,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{
 		"bill":           bill,
 		"financeEntryId": finEntry.ID,
+		"creditCharged":  creditCharged,
 	})
 }
 

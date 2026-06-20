@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   DeleteOutlined,
   PlusOutlined,
   SaveOutlined,
@@ -12,7 +11,6 @@ import {
 } from '@ant-design/icons'
 import {
   App as AntApp,
-  Breadcrumb,
   Button,
   Card,
   Checkbox,
@@ -33,8 +31,9 @@ import {
   Upload,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
+import { useApartmentCtx } from '../lib/layoutCtx'
 import { extractPromptPayFromDataUrl } from '../lib/promptpay'
 import {
   billTemplateApi,
@@ -258,6 +257,7 @@ export function BillTemplatePage() {
   const { id: apartmentId = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { message } = AntApp.useApp()
+  const { reloadUser } = useApartmentCtx()
 
   // `?tab=generate` lets external buttons (BillHistory / Apartments /
   // Rooms) deep-link straight to the "สร้างบิล" tab so owners don't have
@@ -492,6 +492,8 @@ export function BillTemplatePage() {
       <BillPrintView
         bills={generatedBills}
         onBack={() => setGeneratedBills(null)}
+        creditPerBill={tpl?.slipVerifyEnabled ? 2 : 1}
+        onCreditsChanged={reloadUser}
       />
     )
   }
@@ -914,27 +916,15 @@ export function BillTemplatePage() {
 
   return (
     <div className="space-y-4">
-      <Breadcrumb
-        items={[
-          { title: <Link to="/">หน้าหลัก</Link> },
-          { title: <Link to="/apartments">หอพักของฉัน</Link> },
-          { title: <Link to={`/apartments/${apartmentId}/rooms`}>{apartment?.name ?? '...'}</Link> },
-          { title: 'รูปแบบบิล' },
-        ]}
-      />
-
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/rooms`)} />
-          <div>
-            <Title level={3} className="!mb-0">
-              <FormOutlined className="mr-2 text-[#1e5a8a]" />
-              รูปแบบใบแจ้งหนี้
-            </Title>
-            <Paragraph className="!mb-0 text-sm text-slate-500">
-              ปรับแต่งรูปแบบบิลของ {apartment?.name ?? '...'}
-            </Paragraph>
-          </div>
+        <div>
+          <Title level={3} className="!mb-0">
+            <FormOutlined className="mr-2 text-[#1e5a8a]" />
+            รูปแบบใบแจ้งหนี้
+          </Title>
+          <Paragraph className="!mb-0 text-sm text-slate-500">
+            ปรับแต่งรูปแบบบิลของ {apartment?.name ?? '...'}
+          </Paragraph>
         </div>
         {activeTab !== 'generate' ? (
           <Space wrap>

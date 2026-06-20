@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "frontend",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd frontend && npm run dev -- --port 5174 --strictPort"],
+      "port": 5174
+    },
+    {
+      "name": "backend",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd backend && go run ./cmd/server"],
+      "port": 8081
+    },
+    {
+      "name": "preview-dist",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd frontend && npm run preview -- --port 4173 --strictPort"],
+      "port": 4173
+    }
+  ]
+}

@@ -19,10 +19,22 @@ createRoot(document.getElementById('root')!).render(
         algorithm: theme.defaultAlgorithm,
         token: {
           colorPrimary: '#1e5a8a',
-          colorInfo: '#0d9488',
-          borderRadiusLG: 12,
+          colorInfo: '#0f766e',
+          colorSuccess: '#0f766e',
+          colorWarning: '#d97706',
+          colorError: '#e11d48',
+          colorBgLayout: '#eef2f6',
+          borderRadius: 10,
+          borderRadiusLG: 14,
           fontFamily:
             "'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif",
+        },
+        components: {
+          Card: { borderRadiusLG: 14 },
+          Button: { fontWeight: 500, primaryShadow: 'none' },
+          Segmented: { borderRadius: 8 },
+          Tabs: { titleFontSize: 15 },
+          Statistic: { titleFontSize: 13 },
         },
       }}
     >

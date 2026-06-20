@@ -57,6 +57,17 @@ type Bill struct {
 	GrandTotal float64             `bson:"grand_total"  json:"grandTotal"`
 	Status     BillStatus          `bson:"status"       json:"status"`
 
+	// Active is true while the bill occupies its (room, year, month) slot —
+	// i.e. status is pending or paid. Voiding flips it false so the slot
+	// frees up for a re-create. It backs the unique partial index
+	// `uniq_owner_room_period_active`, which prevents two LIVE bills for the
+	// same (owner, room, year, month) — the backstop for a concurrent
+	// double-submit that both pass the app-level GetByRoomAndMonth check.
+	// Maintained wherever status is written (Create / UpdateStatus /
+	// UpdateContent). No omitempty so a voided bill stores active:false
+	// explicitly. Internal — not serialized to the client.
+	Active bool `bson:"active" json:"-"`
+
 	// DueDate is the YYYY-MM-DD the bill falls due on. Computed at
 	// creation time from the apartment's due_day; admins can edit it
 	// per-bill afterward via PATCH /bills/{id}/due-date.

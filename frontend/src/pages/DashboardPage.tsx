@@ -32,7 +32,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { apartments, type Apartment } from '../lib/apartments'
 import { currentUser, refreshProfile } from '../lib/auth'
 import type { StoredUser } from '../lib/authStorage'
@@ -88,6 +88,7 @@ const thb = new Intl.NumberFormat('th-TH', {
 
 export function DashboardPage() {
   const { message } = AntApp.useApp()
+  const navigate = useNavigate()
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
   const [user, setUser] = useState<StoredUser | null>(currentUser())
@@ -231,11 +232,11 @@ export function DashboardPage() {
     <div className="space-y-8">
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <Title level={2} className="!mb-2">
-            แดชบอร์ด
+          <Title level={2} className="!mb-2 font-display">
+            แดชบอร์ดรวม
           </Title>
           <Paragraph className="!mb-0 text-slate-600">
-            ภาพรวมการเงินและสถานะอพาร์ตเมนต์ ·{' '}
+            ภาพรวมการเงินและสถานะทุกหอพัก ·{' '}
             <Text strong>สวัสดี {user?.fullName ?? 'เจ้าของหอพัก'}</Text>
           </Paragraph>
         </div>
@@ -498,7 +499,9 @@ export function DashboardPage() {
             {items.slice(0, 3).map((a) => (
               <Col xs={24} md={12} lg={8} key={a.id}>
                 <Card
-                  className="h-full border-sky-900/10 shadow-sm transition-shadow hover:shadow-md"
+                  hoverable
+                  onClick={() => navigate(`/apartments/${a.id}`)}
+                  className="h-full cursor-pointer border-slate-200 shadow-sm transition-shadow hover:shadow-md"
                   title={
                     <Space>
                       <HomeOutlined className="text-[#1e5a8a]" />
@@ -506,14 +509,29 @@ export function DashboardPage() {
                     </Space>
                   }
                   actions={[
-                    <Link key="rooms" to={`/apartments/${a.id}/rooms`}>
-                      <Button type="text">ห้องพัก</Button>
-                    </Link>,
-                    <Link key="fin" to={`/apartments/${a.id}/finance`}>
-                      <Button type="text" icon={<DollarCircleOutlined />}>
-                        การเงิน
-                      </Button>
-                    </Link>,
+                    <Button
+                      key="open"
+                      type="text"
+                      className="!font-medium !text-[#1e5a8a]"
+                      icon={<ArrowRightOutlined />}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        navigate(`/apartments/${a.id}`)
+                      }}
+                    >
+                      เปิดหอพัก
+                    </Button>,
+                    <Button
+                      key="fin"
+                      type="text"
+                      icon={<DollarCircleOutlined />}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        navigate(`/apartments/${a.id}/finance`)
+                      }}
+                    >
+                      การเงิน
+                    </Button>,
                   ]}
                 >
                   <div className="space-y-3">

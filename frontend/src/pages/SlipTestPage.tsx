@@ -1,5 +1,4 @@
 import {
-  ArrowLeftOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
   ExclamationCircleFilled,
@@ -10,7 +9,6 @@ import {
 import {
   Alert,
   App as AntApp,
-  Breadcrumb,
   Button,
   Card,
   Col,
@@ -28,8 +26,8 @@ import {
   Upload,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apartments, type Apartment } from '../lib/apartments'
+import { useParams } from 'react-router-dom'
+import { apartments } from '../lib/apartments'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
   slipTestApi,
@@ -97,12 +95,10 @@ const OUTCOME_META: Record<
 
 export function SlipTestPage() {
   const { id: apartmentId = '' } = useParams<{ id: string }>()
-  const navigate = useNavigate()
   const { message } = AntApp.useApp()
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
 
-  const [apartment, setApartment] = useState<Apartment | null>(null)
   const [rooms, setRooms] = useState<Room[]>([])
   const [selectedRoomId, setSelectedRoomId] = useState<string | undefined>(undefined)
 
@@ -117,11 +113,10 @@ export function SlipTestPage() {
     if (!apartmentId) return
     void (async () => {
       try {
-        const [a, rs] = await Promise.all([
+        const [, rs] = await Promise.all([
           apartments.get(apartmentId),
           roomsApi.list(apartmentId),
         ])
-        setApartment(a)
         setRooms(rs)
       } catch (e) {
         message.error((e as Error).message)
@@ -186,19 +181,6 @@ export function SlipTestPage() {
       <div style={{ maxWidth: 1200, margin: '0 auto' }}>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           {/* Header */}
-          <Space wrap>
-            <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/apartments`)}>
-              กลับ
-            </Button>
-            <Breadcrumb
-              items={[
-                { title: <Link to="/apartments">หอพัก</Link> },
-                { title: apartment?.name ?? '...' },
-                { title: 'ทดสอบการตรวจสอบสลิป' },
-              ]}
-            />
-          </Space>
-
           <div>
             <Title level={3} style={{ marginBottom: 4 }}>
               <ThunderboltOutlined style={{ color: '#1677ff', marginRight: 8 }} />

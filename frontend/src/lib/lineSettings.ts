@@ -176,6 +176,11 @@ export type SendBillResult = {
   sentTo: string
   hasImage: boolean
   hasPDF: boolean
+  /** Whether a credit was actually deducted for this send (false on a free
+   *  resend of an already-sent bill). */
+  creditCharged?: boolean
+  /** Credits this send costs (1, or 2 when slip auto-verify is enabled). */
+  creditAmount?: number
 }
 
 export const lineSendApi = {

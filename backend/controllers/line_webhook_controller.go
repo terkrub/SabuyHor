@@ -364,6 +364,8 @@ func (c *LineWebhookController) runImageQRDetect(
 			LineUserID:  lineUserID,
 			MessageID:   messageID,
 			QRPayload:   payload,
+			ImageData:   data,
+			ImageMime:   mime,
 			AccessToken: accessToken,
 		})
 		if err != nil {
