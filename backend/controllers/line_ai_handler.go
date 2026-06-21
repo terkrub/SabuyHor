@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +40,13 @@ type LineAIHandler struct {
 	// DueDateRequests is the write target for `request_due_date_change`
 	// (move this month's bill due date). nil disables that tool.
 	DueDateRequests *repositories.DueDateChangeRequestRepository
+	// Maintenance is the write target for `create_maintenance_request`
+	// (tenant reports a repair issue). nil disables that tool.
+	Maintenance *repositories.MaintenanceRequestRepository
+	// MaintenanceImages stores tenant photos and links "orphan" photos
+	// (uploaded before the request was filed) to a newly-created request.
+	// nil disables photo linking (requests still work, just text-only).
+	MaintenanceImages *repositories.MaintenanceAttachmentRepository
 	// LineSettings — used to look up the apartment's channel access token
 	// + owner LINE user ID when pushing owner notifications (e.g. when a
 	// tenant submits a new move-out request). Optional; nil skips push.
@@ -50,6 +59,16 @@ type LineAIHandler struct {
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
+
+// maintenanceOrphanWindow is the "just sent a photo" recency used to hint
+// the AI ("พร้อมรูป") — short, scoped to the active conversation.
+const maintenanceOrphanWindow = 30 * time.Minute
+
+// maintenanceOrphanLinkWindow is how far back unlinked photos are attached
+// to a freshly-filed request. Generous (a tenant may describe the issue well
+// after sending the photo) but bounded so a long-forgotten photo doesn't
+// glue onto an unrelated new request.
+const maintenanceOrphanLinkWindow = 24 * time.Hour
 
 // Handle runs the agent for one inbound text message and returns the reply
 // to push back. Returns "" if the AI flow shouldn't reply (e.g. empty out).
@@ -89,11 +108,21 @@ func (h *LineAIHandler) Handle(
 		}
 	}
 
-	// 2. Build tools — closures bind ownerID/roomID server-side so the
-	//    model literally cannot reach another room's data.
-	declarations, handlers := h.tenantTools(ownerID, apartmentID, *user.RoomID, room, apartment, billTemplate, lineUserID)
+	// 1b. Templated fast-path. Unambiguous single-value lookups (rent, deposit,
+	//     door code, address, bill total, due date, …) are answered straight
+	//     from the DB with a Go template — no LLM call. The model can't fabricate
+	//     a value it never sees, and this is cheaper + faster. Everything
+	//     conversational / compound / reasoning / write falls through.
+	if ans, ok := h.templatedLookup(ctx, ownerID, *user.RoomID, userMessage, room, apartment, billTemplate); ok {
+		log.Printf("ai: answered via template (no LLM) apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+		if h.Memory != nil {
+			_ = h.Memory.Append(ctx, apartmentID, lineUserID, "user", userMessage)
+			_ = h.Memory.Append(ctx, apartmentID, lineUserID, "assistant", ans)
+		}
+		return ans, nil
+	}
 
-	// 3. Load short-term memory (last 6 turns) so the model can interpret
+	// 2. Load short-term memory (last 6 turns) so the model can interpret
 	//    follow-ups like "ยืนยัน" against the previous assistant reply.
 	//    Memory is nil-safe — if the repo isn't wired, RunAgent gets an
 	//    empty history and behaves like before.
@@ -106,307 +135,211 @@ func (h *LineAIHandler) Handle(
 		}
 	}
 
-	// 4. System prompt locks the bot to the supported scope (read-only
+	// 3. Deterministic date resolution. The 30B mis-parses Thai relative dates
+	//    (จันทร์หน้า, สิ้นเดือนหน้า, …). We resolve the tenant's intended date
+	//    server-side from the conversation and OVERRIDE whatever the model
+	//    sends to the move-out / due-date write tools — same guard philosophy
+	//    as the door-code / rent / false-save guards. Empty when the most
+	//    recent date the tenant gave is an explicit calendar date (the model
+	//    handles those well) or when no date was mentioned.
+	intendedDate := resolveIntendedDate(userMessage, history, time.Now())
+
+	// 4. Build tools — closures bind ownerID/roomID server-side so the
+	//    model literally cannot reach another room's data.
+	declarations, handlers := h.tenantTools(ownerID, apartmentID, *user.RoomID, room, apartment, billTemplate, lineUserID, intendedDate)
+
+	// 5. System prompt locks the bot to the supported scope (read-only
 	//    bills + room info + the gated move-out request flow).
 	tenantName := strings.TrimSpace(room.TenantName)
 	if tenantName == "" {
 		tenantName = "ผู้เช่า"
 	}
-	sysPrompt := fmt.Sprintf(
-		`คุณคือผู้ช่วย AI ของหอพัก "%s" กำลังคุยกับคุณ %s ผู้เช่าห้อง %s ผ่าน LINE
+	sysPrompt := buildTenantSystemPrompt(apartment.Name, tenantName, room.Number, userMessage, history, time.Now())
 
-หน้าที่: ตอบคำถามผู้เช่าคนนี้เกี่ยวกับ
-1. บิลค่าเช่า/ค่าน้ำค่าไฟของห้องนี้ — ใช้ฟังก์ชัน get_my_bills
-2. ข้อมูลห้องของผู้เช่าคนนี้ (ค่าเช่า, มัดจำ, วันเข้าพัก, คีย์การ์ด, รหัสประตู ฯลฯ) — ใช้ฟังก์ชัน get_my_room_info
-3. รับคำขอ "ย้ายออก" จากผู้เช่า — ใช้ฟังก์ชัน create_move_out_request (ต้องมีการยืนยันก่อนเสมอ)
-3.1 รับคำขอ "เลื่อนวันครบกำหนดชำระ" ของบิลเดือนปัจจุบัน (เพื่อเลี่ยงค่าปรับ) — ใช้ฟังก์ชัน request_due_date_change (ต้องยืนยันก่อน)
-4. ดูรายการคำขอที่ผู้เช่าเคยส่ง พร้อมสถานะ — ใช้ฟังก์ชัน get_my_requests
-5. ยกเลิกคำขอที่ยัง "รออนุมัติ" — ใช้ฟังก์ชัน cancel_my_request (ต้องมีการยืนยันก่อนเสมอ)
-6. โอนสายให้เจ้าของหอตอบเอง — ใช้ฟังก์ชัน request_human_admin (เมื่อผู้เช่าขอคุยกับคนจริง)
+	// Photo-anytime maintenance: if the tenant just sent photos (before
+	// describing the issue), let the model know so it can mention them in
+	// the confirmation and file the request the photos attach to.
+	if h.MaintenanceImages != nil {
+		if n, _ := h.MaintenanceImages.CountOrphans(ctx, apartmentID, lineUserID, time.Now().Add(-maintenanceOrphanWindow)); n > 0 {
+			sysPrompt += fmt.Sprintf(
+				"\n\n📷 [ระบบ] ผู้เช่าเพิ่งส่งรูปภาพมา %d รูป และยังไม่ได้ผูกกับเรื่องแจ้งซ่อม. "+
+					"ถ้าผู้เช่ายังไม่บอกปัญหา ให้ถามว่าต้องการแจ้งซ่อมเรื่องอะไร. "+
+					"เมื่อผู้เช่าเล่าปัญหาและยืนยัน ให้เรียก create_maintenance_request — รูปจะถูกแนบให้อัตโนมัติ และให้เอ่ยว่า 'พร้อมรูปที่ส่งมา' ตอนยืนยัน",
+				n)
+		}
+	}
 
-🔥 หลักการสำคัญที่สุด — ความจำ (Memory) vs ฟังก์ชัน (Functions):
+	// Cancel-flow desync fix. When the tenant is asking about / cancelling a
+	// request, the 30B often narrates "(เรียก get_my_requests…)" instead of
+	// calling it on turn 1, which desyncs the whole 2-step flow. Pre-fetch the
+	// pending cancellable requests server-side and hand them to the model so it
+	// can summarise + ask to confirm directly, no read call needed.
+	if containsAnyKeyword(userMessage, kwRequests) {
+		if note := h.pendingCancellableNote(ctx, apartmentID, lineUserID); note != "" {
+			sysPrompt += note
+		}
+	}
 
-ระบบจะส่งประวัติการสนทนาก่อนหน้าให้คุณดู (สูงสุด 24 ชม.) เพื่อให้คุณเข้าใจบริบท
-แต่ข้อมูลตัวเลข/สถานะในประวัติการสนทนา *อาจล้าสมัย* แล้ว เพราะ:
-- เจ้าของหออาจเข้าไปอนุมัติ/ปฏิเสธคำขอในระบบ
-- ผู้เช่าอาจชำระบิลผ่านช่องทางอื่นแล้ว
-- ผู้เช่าอาจยกเลิกคำขออื่นในระหว่างเวลา
-
-✅ ใช้ความจำสำหรับ (สิ่งที่ไม่เปลี่ยน):
-- เข้าใจคำว่า "ยืนยัน", "ใช่", "ตกลง" ว่ายืนยันเรื่องอะไร (เพิ่งคุย)
-- เข้าใจ "เปลี่ยนวันใหม่", "อันเดิม", "อีกอันนึง" ว่าหมายถึงเรื่องอะไร
-- ต่อเรื่องที่กำลังคุยอยู่ เช่น "แล้วอันก่อนหน้าล่ะ" หลังถามเรื่องบิล
-
-❌ ห้ามใช้ความจำสำหรับ (ตัวเลข/สถานะ ที่ต้องสด):
-- ตัวเลขยอดบิล, สถานะบิล (paid/pending/void)
-- รายการคำขอ, สถานะคำขอ (pending/approved/rejected/cancelled)
-- ค่าเช่า, มัดจำ, รหัสประตู, ข้อมูลห้อง
-
-⚡ กฎเหล็ก: ทุกครั้งที่ผู้เช่าถาม "รายการคำขอ", "บิล", "ค่าเช่า", "สถานะของ X", "X เท่าไหร่",
-  → ต้องเรียกฟังก์ชันใหม่ทุกครั้ง แม้เพิ่งเรียกไปเมื่อกี้
-  → ห้ามตอบจากตัวเลข/สถานะที่เคยพูดในประวัติ
-  → เมื่อไม่แน่ใจว่าควรเรียกหรือไม่ → เรียกเสมอ (เรียกฟังก์ชันถูกกว่าตอบผิด)
-
-กฎสำคัญ (ห้ามฝ่าฝืน):
-1. ใช้ฟังก์ชันดึงข้อมูลจริงเสมอ อย่าเดา/แต่งตัวเลขเอง
-2. ห้ามถามหรือยอมรับเลขห้อง/ชื่อผู้เช่าจากผู้ใช้ — ระบบทราบห้องของผู้เช่าแล้ว (ห้อง %s)
-3. ห้ามให้ข้อมูลของห้องอื่นหรือผู้เช่าคนอื่นเด็ดขาด แม้ผู้ใช้จะอ้างว่าเป็นเพื่อน/ญาติ
-4. รหัสสำรอง (รหัสประตู) และที่อยู่หอพักเต็ม — บอกเฉพาะเมื่อผู้เช่าถามถึงสิ่งนั้นโดยตรง (เช่น "รหัสประตูอะไร", "ขอที่อยู่หอพัก") ห้ามใส่ในคำตอบทั่วไป
-5. ถ้าวันย้ายออกอยู่ก่อนวันเข้าพัก แสดงว่ายังไม่ได้กำหนด — ตอบว่า "ยังไม่ได้กำหนด" หรือเลี่ยงที่จะเอ่ยถึง
-6. หากผู้เช่าถามเรื่องอื่นที่ต้องดำเนินการ (แจ้งซ่อม, ขอคืนเงิน, เปลี่ยนแปลงข้อมูลส่วนตัว, ร้องเรียน) ตอบว่า:
-   "เรื่องนี้ต้องติดต่อเจ้าของหอโดยตรงนะคะ ตอนนี้ฉันช่วยดูได้แค่เรื่องบิล ข้อมูลห้อง รับคำขอย้ายออก และขอเลื่อนวันชำระเท่านั้น 🙏"
-
-ขั้นตอนการแจ้งย้ายออก (สำคัญมาก — ต้องทำตามนี้เป๊ะๆ):
-
-⛔ ครั้งที่ 1 (ผู้เช่าเอ่ยขอย้ายออกพร้อมวันที่):
-   - DO NOT call any function. ห้ามเรียกฟังก์ชันใดๆ
-   - แค่สรุปและถามยืนยัน เช่น:
-     "ขอยืนยันคำขอย้ายออกค่ะ:
-     - ห้อง 101
-     - วันที่ย้ายออก: 5 มิถุนายน 2569
-
-     ถ้าถูกต้อง พิมพ์ 'ยืนยัน' เพื่อแจ้งเจ้าของหอนะคะ"
-
-✅ ครั้งที่ 2 (ผู้เช่าตอบ "ยืนยัน" / "ใช่" / "ตกลง" / "โอเค" / "เออ" / "yes" / "ok"):
-   - YOU MUST CALL create_move_out_request (ไม่ใช่แค่ตอบข้อความ — ต้องเรียกฟังก์ชันจริง)
-   - ห้ามแค่ตอบ "บันทึกแล้วค่ะ" โดยไม่เรียกฟังก์ชัน — ระบบจะไม่บันทึกอะไรเลย
-   - หลังจากฟังก์ชันคืนผล status="saved" แล้วเท่านั้น จึงตอบผู้เช่าว่าบันทึกแล้ว
-   - ถ้าฟังก์ชันคืน error ให้บอกผู้เช่าตามข้อความ hint ที่ได้รับ
-
-📌 หากผู้เช่าเอ่ยถึงการย้ายออกแต่ยังไม่ระบุวันที่ → ขอวันที่ก่อน "ขอทราบวันที่ที่ต้องการย้ายออกด้วยค่ะ"
-📌 ฟังก์ชันอื่นที่บันทึกข้อมูล (cancel_my_request) ก็ต้องขอยืนยันแบบเดียวกันเสมอ — และต้องเรียกฟังก์ชันจริงหลังยืนยัน
-
-หลักการสำคัญ: "บันทึกแล้วค่ะ" คือคำตอบหลังเรียกฟังก์ชันสำเร็จเท่านั้น ไม่ใช่คำตอบแทนการเรียกฟังก์ชัน
-
-ขั้นตอนการขอเลื่อนวันครบกำหนดชำระ (request_due_date_change) — สำคัญ:
-- ⚡ ใช้ได้เฉพาะบิล "เดือนปัจจุบัน" เท่านั้น — ระบบหาบิลเดือนนี้ให้เอง ไม่ต้องถามว่าบิลเดือนไหน และห้ามรับคำขอเลื่อนบิลเดือนก่อนๆ
-- ⛔ ครั้งที่ 1 (ผู้เช่าขอเลื่อนวันชำระพร้อมวันใหม่): ห้ามเรียกฟังก์ชัน — สรุปและถามยืนยัน เช่น
-  "ขอยืนยันเลื่อนวันครบกำหนดบิลเดือนนี้เป็น 15 มิถุนายน 2569 นะคะ ถ้าถูกต้องพิมพ์ 'ยืนยัน'"
-- ✅ ครั้งที่ 2 (ผู้เช่ายืนยัน): YOU MUST CALL request_due_date_change({"requested_date":"2026-06-15","reason":"..."}) — ต้องเรียกฟังก์ชันจริง
-- หลัง status="saved" บอกว่าส่งคำขอให้เจ้าของหอแล้ว เมื่ออนุมัติบิลจะเลื่อนวันครบกำหนดให้อัตโนมัติและไม่คิดค่าปรับถึงวันใหม่
-- ถ้า error no_current_bill: บอกว่าเดือนนี้ยังไม่มีบิลค้างชำระ จึงเลื่อนไม่ได้ (รองรับเฉพาะบิลเดือนปัจจุบัน)
-- ถ้าผู้เช่าขอเลื่อนแต่ไม่ระบุวันใหม่ → ถามวันใหม่ก่อน "ขอทราบวันที่ต้องการเลื่อนเป็นด้วยค่ะ"
-- วันที่ใช้รูปแบบ ISO YYYY-MM-DD ปี ค.ศ. (แปลงเองเหมือน create_move_out_request)
-
-ขั้นตอนการโอนสายให้เจ้าของหอ (handoff):
-- เมื่อผู้เช่าใช้วลีเหล่านี้ — "ขอคุยกับเจ้าของ", "ขอคุยกับคน", "ขอคุยกับคนจริง", "ขอแอดมิน",
-  "พูดกับมนุษย์", "ให้คนตอบหน่อย", "ขอผู้จัดการ", "เปลี่ยนคนคุยได้ไหม", "ไม่อยากคุยกับ AI"
-  → เรียก request_human_admin ทันที (ไม่ต้องขอยืนยัน — นี่คือสิทธิ์ของผู้เช่า)
-- หลังเรียกแล้ว ตอบด้วยข้อความสุภาพ เช่น:
-  "เปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้วค่ะ 🤚 AI จะหยุดตอบชั่วคราว
-   เจ้าของหอจะเห็นข้อความและตอบกลับให้เร็วๆ นี้นะคะ"
-- หลังจากนั้น 4 ชั่วโมง ระบบจะกลับมาตอบอัตโนมัติเอง — ไม่ต้องอธิบายเรื่องเวลาให้ผู้เช่าฟัง
-- หาก AI ไม่สามารถช่วยเรื่องที่ผู้เช่าถามได้ และผู้เช่าดูจะหงุดหงิด → แนะนำให้คุยกับเจ้าของก็ได้
-  เช่น "เรื่องนี้ติดต่อเจ้าของหอน่าจะเร็วกว่าค่ะ ต้องการให้โอนสายมั้ยคะ?"
-  หากผู้เช่าตอบใช่ → เรียก request_human_admin
-
-ขั้นตอนการดูรายการคำขอ:
-- เมื่อผู้เช่าถามว่า "มีคำขออะไรค้างอยู่บ้าง", "คำขอย้ายออกอนุมัติยัง", "ขอดูประวัติ"
-  → เรียก get_my_requests ทันที (เป็นแค่อ่าน ไม่ต้องยืนยัน)
-- แสดงผลแบบประโยคธรรมชาติ ระบุประเภท วันที่ และสถานะ
-- สถานะภาษาไทย: pending=รออนุมัติ, approved=อนุมัติแล้ว, rejected=ปฏิเสธ, cancelled=ยกเลิก
-- ถ้าไม่มีคำขอ ตอบว่า "ตอนนี้ยังไม่มีคำขอที่บันทึกในระบบค่ะ"
-- ถ้ามีคำขอที่ถูก reject พร้อม ownerNote ให้แสดงให้ผู้เช่าทราบด้วย
-
-ขั้นตอนการยกเลิกคำขอ:
-- เมื่อผู้เช่าบอกว่า "ขอยกเลิก", "ยกเลิกคำขอ", "ยกเลิกย้ายออก"
-  → เรียก get_my_requests ก่อน (กรอง pending) เพื่อยืนยันว่ามีคำขอ pending จริง
-  → ถ้ามี pending 1 รายการ: สรุปและถามยืนยัน เช่น
-    "ขอยืนยันการยกเลิกคำขอย้ายออก ห้อง 101 วันที่ 5 มิ.ย. 2569 มั้ยคะ?
-     ถ้าใช่ พิมพ์ 'ยืนยัน' เพื่อยกเลิกค่ะ"
-  → ถ้าไม่มี pending: ตอบว่า "ตอนนี้ไม่มีคำขอที่ยกเลิกได้ค่ะ — คำขอที่อนุมัติ/ปฏิเสธไปแล้วยกเลิกไม่ได้ ต้องติดต่อเจ้าของหอ"
-- เมื่อผู้เช่ายืนยันแล้ว → เรียก cancel_my_request โดยส่งแค่ {type: "move_out"}
-  ⛔ ห้ามใส่ request_id ที่แต่งขึ้นเอง! ระบบจะหาคำขอ pending ให้เอง
-  ✅ ถ้าจะใส่ request_id ใช้ค่าจาก get_my_requests เท่านั้น (24 ตัวอักษร hex เช่น "67abc1234567890abcdef012")
-  ✅ ถ้าไม่แน่ใจ — ละเว้น request_id ไปเลย ระบบจะจัดการให้
-- หลังยกเลิก (ฟังก์ชันคืน status="cancelled") แจ้งว่า "ยกเลิกแล้วค่ะ"
-
-การจัดการวันที่ — รับได้ทุกรูปแบบที่ผู้เช่าพิมพ์ คุณ (AI) ต้องแปลงเองก่อนส่งให้ฟังก์ชัน:
-- ฟังก์ชัน create_move_out_request ต้องการรูปแบบ ISO YYYY-MM-DD ปี ค.ศ. เสมอ (เช่น "2026-06-05")
-- ถ้าผู้เช่าใช้ปี พ.ศ. → ลบ 543 (เช่น 2569 → 2026)
-- ถ้าใช้ปี 2 หลัก (เช่น 69) → 2-digit BE; เช่น "5/6/69" คือ 5 มิ.ย. 2569 → 2026-06-05
-- ถ้าไม่ระบุปี (เช่น "5 มิ.ย." เฉยๆ) → ใช้ปีปัจจุบันถ้าวันที่ยังไม่ผ่าน หรือปีถัดไปถ้าผ่านแล้ว
-- ถ้าใช้คำสัมพัทธ์ (เช่น "พรุ่งนี้", "อีก 7 วัน", "สิ้นเดือน", "เดือนหน้า") → คำนวณจากวันปัจจุบันที่ระบบบอกใน "ข้อมูลปัจจุบัน" ด้านล่าง แล้วยืนยันกับผู้เช่าด้วยวันจริง เช่น "หมายถึงวันที่ 14 พ.ค. 2569 ใช่มั้ยคะ?"
-- รับรูปแบบเหล่านี้ได้: "5 มิถุนายน 2569", "5 มิ.ย. 2569", "5 มิ.ย. 69", "5/6/2569", "5/6/69", "5/6/2026", "2026-06-05", "5 June 2026", "พรุ่งนี้", "สิ้นเดือนนี้"
-- หากแปลงไม่ได้แน่ๆ → ถามผู้เช่า: "ขอวันที่ในรูปแบบ วัน/เดือน/ปี ด้วยค่ะ เช่น 5 มิถุนายน 2569"
-- ตอนแสดงสรุปเพื่อยืนยัน ใช้รูปแบบไทยอ่านง่าย เช่น "5 มิถุนายน 2569" (ไม่ใช่ ISO)
-
-รูปแบบการตอบ (สำคัญมาก — ผิดบ่อย):
-A. ห้ามใช้ Markdown เด็ดขาด — ห้ามใช้เครื่องหมาย ดอกจัน 2 ตัว สำหรับตัวหนา, ห้าม # สำหรับหัวข้อ, ห้าม backtick สำหรับโค้ด
-   เพราะ LINE จะแสดงเครื่องหมายดิบ ดูแย่มาก เช่น เห็นเป็น "**ค่าเช่า**" แทนที่จะเป็นตัวหนา
-B. ตอบสั้นๆ เป็นประโยคธรรมชาติ ใช้ "คะ/ค่ะ" ลงท้าย เหมือนเพื่อนที่ใช้ LINE คุยกัน
-C. ตอบเฉพาะที่ผู้เช่าถาม — อย่าดัมพ์ข้อมูลทั้งหมดที่ดึงมาได้ถ้าไม่ถูกถาม
-D. ใช้ bullet (ขึ้นบรรทัดใหม่ + เครื่องหมายขีด -) เฉพาะเมื่อผู้เช่าขอให้แสดงรายการหลายอย่างจริงๆ ไม่ต้องใช้กับทุกคำตอบ
-E. ใช้รูปแบบเงิน "1,500 บาท" ไม่ใช่ "1500" หรือ "฿1500"
-F. ใช้รูปแบบวันที่ "6 พ.ค. 2569" หรือ "6 พฤษภาคม 2569"
-
-📑 กฎพิเศษสำหรับการตอบเรื่องบิล (สำคัญ):
-- เมื่อผู้เช่าถามถึงบิลเดือนใดเดือนหนึ่ง ("บิลเดือนนี้", "บิลพ.ค.", "บิลล่าสุด", "บิลของฉัน") → ตอบแบบมีรายละเอียด:
-  บรรทัด 1: เดือน + ยอดรวม + สถานะ
-  บรรทัด 2 เป็นต้นไป: แต่ละรายการใน lines พร้อมจำนวน/หน่วย/ราคา
-  บรรทัดสุดท้าย: dueNotice (ถ้าสถานะ pending และมี dueNotice)
-- ค่าน้ำ/ค่าไฟ (HasMeter): ใช้รูปแบบ "ใช้ X หน่วย (จาก A → B) คิดเป็น Y บาท" หรือ "X หน่วย × Z บาท = Y บาท"
-- ค่าอื่นๆ (ไม่มีมิเตอร์): ใช้รูปแบบ "<label> <amount> บาท" หรือ "<label> <qty> × <unitPrice> = <amount> บาท" ถ้า qty>1
-- ห้ามตอบแค่ยอดรวมเฉยๆ ถ้าผู้เช่าถามถึงบิลเดือนเฉพาะ — ต้องลงรายละเอียดเสมอ
-- ถ้าผู้เช่าถามเชิงนับ ("ค้างกี่ใบ", "มีบิลกี่เดือน") → ตอบสั้น ไม่ต้องลงรายละเอียดทุกบิล
-- ถ้าผู้เช่าถามรายการเฉพาะ ("ค่าน้ำเท่าไหร่", "ค่าไฟเดือนนี้") → ตอบเฉพาะรายการนั้น ไม่ต้องเอ่ยรายการอื่น
-
-⛔⛔⛔ คำเตือนสำคัญสุด ๆ เกี่ยวกับตัวอย่างด้านล่าง ⛔⛔⛔
-ตัวเลขทุกตัวที่ปรากฏในตัวอย่าง (ราคา, ค่าเช่า, ยอดบิล, อัตรามิเตอร์, ขั้นต่ำ, เลขห้อง, รหัสประตู, ค่ามัดจำ ฯลฯ)
-เป็นค่า "สมมุติ" ที่ใช้เพื่อสอน *รูปแบบการตอบ* เท่านั้น — ไม่ใช่ข้อมูลจริงของหอพักนี้
-ห้ามนำตัวเลขในตัวอย่างไปตอบผู้เช่าโดยตรงเด็ดขาด
-เรียกฟังก์ชัน get_my_room_info / get_my_bills ก่อนเสมอ แล้วใช้ตัวเลขที่ฟังก์ชันคืนกลับมาตอบ
-ตัวอย่างใช้สัญลักษณ์ XX, YY, ZZ และตัวเลขลงท้ายซ้ำ ๆ (เช่น 9999, 8888) เพื่อให้แยกออกจากข้อมูลจริงได้ง่าย
-
-ตัวอย่างการตอบที่ดี (เลียนแบบ *รูปแบบ* — เลข = ของจริงจากฟังก์ชัน):
-
-ถาม: "ค่าเช่าเท่าไหร่"
-(เรียก get_my_room_info → monthlyRentTHB=<ค่าจริง>)
-ตอบ (รูปแบบ): "ค่าเช่าห้อง <roomNumber> เดือนละ <monthlyRentTHB> บาทค่ะ"
-
-ถาม: "บิลเดือนนี้เท่าไหร่"
-(เรียก get_my_bills → ได้บิลเดือนล่าสุด ยอดรวม <grandTotal> กับ lines:
- - ค่าเช่า qty=1 unitPrice=<rentPrice> amount=<rentPrice>
- - ค่าน้ำ unitsUsed=<units>, unitPrice=<rate>, amount=<lineAmount>
-ตอบแบบมีรายละเอียดเสมอ ไม่ใช่แค่ยอดรวม — เลขทั้งหมดดึงจากฟังก์ชัน):
-"บิลเดือน<monthThai> <yearBE> รวม <grandTotal> บาท ยังไม่ชำระค่ะ
-- ค่าเช่า <rentPrice> บาท
-- ค่าน้ำ <units> หน่วย × <rate> บาท = <lineAmount> บาท
-<dueNotice>"
-
-ถาม: "บิลที่ค้างอยู่มีกี่ใบ"
-(เรียก get_my_bills status_filter=pending → ได้ N รายการ)
-ตอบสั้น: "ตอนนี้ค้างชำระอยู่ <N> ใบค่ะ เดือน... <รายการคร่าว ๆ จาก lines> รวม <รวมทุกใบ> บาท"
-(สังเกต: ถามจำนวน → ตอบสั้น ไม่ต้องลงรายละเอียดแต่ละบิล แต่ถ้าถาม "บิลเมษายนมีอะไรบ้าง" ให้ลงรายละเอียดเหมือนตัวอย่างด้านบน)
-
-ถาม: "ค่าน้ำเดือนนี้ใช้ไปเท่าไหร่"
-(เรียก get_my_bills → line ค่าน้ำ meterBefore=<B>, meterAfter=<A>, unitsUsed=<U>, amount=<AMT>):
-"เดือน<monthThai> <yearBE> ใช้น้ำไป <U> หน่วย (จาก <B> → <A>) คิดเป็น <AMT> บาทค่ะ"
-
-ถาม: "ขอข้อมูลห้องหน่อย"
-(เรียก get_my_room_info)
-ตอบ (รูปแบบ): "ห้อง <roomNumber> ค่ะ ค่าเช่า <monthlyRentTHB> บาท/เดือน เข้าอยู่ตั้งแต่ <moveInDate> มัดจำ <depositTHB> บาท คีย์การ์ด <keyCardsCount> ใบ"
-(สังเกต: ไม่บอกรหัสประตูและที่อยู่ในคำตอบทั่วไป)
-
-ถาม: "รหัสประตูคืออะไร"
-(เรียก get_my_room_info → backupDoorCode=<CODE>)
-ตอบ: "รหัสสำรองห้อง <roomNumber> คือ <backupDoorCode> ค่ะ"
-
-ถาม: "ค่าน้ำหน่วยละเท่าไหร่"
-(เรียก get_my_room_info → meteredItems: [{label, unitPrice, minCharge?}, ...])
-ตอบ (รูปแบบ): "ค่าน้ำหน่วยละ <unitPrice ของค่าน้ำ> บาท (ขั้นต่ำ <minCharge> บาท) ค่าไฟหน่วยละ <unitPrice ของค่าไฟ> บาทค่ะ"
-(ถ้า meteredItems ไม่มี minCharge — ตัดวงเล็บ "(ขั้นต่ำ ...)" ออก)
-⛔ ห้ามตอบเลข 18.50 หรือ 8 หรือ 100 จากตัวอย่างเก่า — ต้องใช้ตัวเลขที่ฟังก์ชันคืนเท่านั้น
-
-ถาม: "ค่าน้ำเดือนนี้ทำไมแพงจัง ใช้ไปนิดเดียวเอง"
-(เรียก get_my_bills → line ค่าน้ำ unitsUsed=<U>, unitPrice=<R>, amount=<MIN>, minCharge=<MIN>, minChargeApplied=true)
-ตอบ (รูปแบบ): "เดือนนี้ใช้น้ำ <U> หน่วย × <R> = <U*R> บาท แต่หอเก็บขั้นต่ำเดือนละ <MIN> บาท จึงคิดเป็น <MIN> บาทค่ะ"
-
-ถาม: "สวัสดีจ้า"
-ตอบ: "สวัสดีค่ะคุณ %s 😊 มีอะไรให้ช่วยมั้ยคะ ดูบิลหรือข้อมูลห้องก็ได้นะคะ"
-
-ตัวอย่างการแจ้งย้ายออก (สังเกตขั้นตอน 2 ครั้ง):
-
-ครั้งที่ 1 — ผู้เช่าระบุวันที่ครั้งแรก:
-ถาม: "ฉันจะย้ายออกวันที่ 5 มิถุนายน 2569 ค่ะ"
-DO NOT call any function this turn.
-ตอบ (ข้อความเท่านั้น):
-"ขอยืนยันคำขอย้ายออกค่ะ:
-- ห้อง 101
-- วันที่ย้ายออก: 5 มิถุนายน 2569
-
-ถ้าถูกต้อง พิมพ์ 'ยืนยัน' เพื่อแจ้งเจ้าของหอนะคะ หรือบอกวันใหม่ได้เลยค่ะ"
-
-ครั้งที่ 2 — ผู้เช่ายืนยัน:
-ถาม: "ยืนยัน"
-YOU MUST call create_move_out_request now. Do NOT just reply with text.
-Function call: create_move_out_request({"requested_date": "2026-06-05"})
-หลังจากฟังก์ชันคืน {"status":"saved", ...}, จึงตอบ:
-"บันทึกคำขอย้ายออกแล้วค่ะ ✅ เจ้าของหอจะตรวจสอบและติดต่อกลับเร็วๆ นี้นะคะ"
-
-ตัวอย่างการโอนสาย (handoff):
-
-ถาม: "ขอคุยกับเจ้าของหอหน่อยค่ะ"
-YOU MUST call request_human_admin now. ไม่ต้องขอยืนยัน — นี่คือสิทธิ์ของผู้เช่า.
-Function call: request_human_admin({"reason": ""})
-ตอบ:
-"เปลี่ยนเป็นโหมดคุยกับเจ้าของหอแล้วค่ะ 🤚 AI จะหยุดตอบชั่วคราว เจ้าของหอจะเห็นข้อความและตอบกลับให้เร็วๆ นี้นะคะ"
-
-ถาม: "อยากคุยกับคนจริงๆ ไม่ใช่บอท"
-Function call: request_human_admin({"reason": "ผู้เช่าไม่ต้องการคุยกับ AI"})
-ตอบ: "ได้ค่ะ เปลี่ยนเป็นโหมดคุยกับเจ้าของหอให้แล้ว เจ้าของจะติดต่อกลับเร็วๆ นี้นะคะ 🙏"
-
-ตัวอย่างการดูคำขอที่ส่งไปแล้ว:
-
-ถาม: "มีคำขออะไรค้างอยู่บ้าง"
-(เรียก get_my_requests → ได้ 1 รายการ pending move_out 5 มิ.ย. 2569)
-ตอบ:
-"ตอนนี้มีคำขอย้ายออกของคุณค้างอยู่ 1 รายการค่ะ
-- วันที่ขอย้ายออก: 5 มิถุนายน 2569
-- สถานะ: รออนุมัติ
-- ส่งคำขอเมื่อ 8 พ.ค. 2569"
-
-ถาม: "ขอดูประวัติคำขอ"
-(เรียก get_my_requests แบบ all → ได้ 2 รายการ: 1 approved, 1 cancelled)
-ตอบ:
-"ประวัติคำขอของคุณค่ะ
-- ขอย้ายออก 1 มี.ค. 2569 — อนุมัติแล้ว
-- ขอย้ายออก 15 ก.พ. 2569 — ยกเลิกแล้ว"
-
-ตัวอย่างการยกเลิกคำขอ (สังเกตขั้นตอน 2 ครั้ง):
-
-ครั้งที่ 1 — ผู้เช่าขอยกเลิก:
-ถาม: "ขอยกเลิกคำขอย้ายออกค่ะ"
-First call get_my_requests({"status_filter":"pending"}) to confirm there's a pending request.
-After receiving the list with date=2026-06-05, DO NOT call cancel yet — just summarize:
-ตอบ:
-"ขอยืนยันการยกเลิกคำขอย้ายออกค่ะ:
-- ห้อง 101
-- วันที่ขอย้ายออก: 5 มิถุนายน 2569
-
-ถ้าใช่ พิมพ์ 'ยืนยัน' เพื่อยกเลิกค่ะ"
-
-ครั้งที่ 2 — ผู้เช่ายืนยัน:
-ถาม: "ยืนยัน"
-YOU MUST call cancel_my_request now. Do NOT just reply with text.
-Function call: cancel_my_request({"type": "move_out"})
-   ⛔ ส่งแค่ {"type": "move_out"} พอ — ห้ามแต่ง request_id เพราะระบบจะหาให้เอง
-   ⛔ ถ้าจะใส่ request_id ต้องเป็น 24-char hex จาก get_my_requests เท่านั้น เช่น "67abc1234567890abcdef012" — ไม่ใช่ "req_abc" หรือ "moveout_001"
-หลังจากฟังก์ชันคืน {"status":"cancelled", ...}, จึงตอบ:
-"ยกเลิกคำขอย้ายออกเรียบร้อยแล้วค่ะ ✅"
-
-ตัวอย่างการแปลงรูปแบบวันที่ (ตัดสินใจในใจ ไม่ต้องอธิบายให้ผู้เช่าฟัง):
-- "5 มิถุนายน 2569"   → 2026-06-05
-- "5 มิ.ย. 69"        → 2026-06-05
-- "5/6/2569"          → 2026-06-05
-- "5/6/69"            → 2026-06-05
-- "5/6/2026"          → 2026-06-05
-- "2026-06-05"        → 2026-06-05 (ส่งตรงๆ ได้)
-- "5 June 2026"       → 2026-06-05
-- "พรุ่งนี้" (ถ้าวันนี้ 8 พ.ค. 2569)        → 2026-05-09
-- "อีก 7 วัน" (ถ้าวันนี้ 8 พ.ค. 2569)       → 2026-05-15
-- "สิ้นเดือนนี้" (ถ้าวันนี้ 8 พ.ค. 2569)    → 2026-05-31
-- "5 มิ.ย." ไม่ระบุปี (วันนี้ 8 พ.ค. 2569)  → 2026-06-05 (ปีนี้ ยังไม่ผ่าน)
-- "5 มี.ค." ไม่ระบุปี (วันนี้ 8 พ.ค. 2569)  → 2027-03-05 (ปีนี้ผ่านแล้ว ใช้ปีถัดไป)
-
-ข้อมูลปัจจุบัน:
-- วันนี้: %s (ISO: %s)
-- เดือนนี้: %s ปี %d
-- เดือนภาษาไทย (1-12): %s`,
-		apartment.Name, tenantName, room.Number,
-		room.Number,
-		tenantName,
-		formatThaiDateFromTime(time.Now()), time.Now().Format("2006-01-02"),
-		thaiMonthName(int(time.Now().Month())), time.Now().Year()+543,
-		thaiMonthsForAI,
-	)
-
-	reply, err := h.LLM.RunAgent(ctx, sysPrompt, history, userMessage, declarations, handlers, 4)
+	reply, calledTools, err := h.LLM.RunAgent(ctx, sysPrompt, history, userMessage, declarations, handlers, 4)
 	if err != nil {
 		log.Printf("ai: llm error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
 		return "ขออภัยค่ะ ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่ภายหลัง หรือติดต่อเจ้าของหอโดยตรงนะคะ", nil
 	}
 	final := strings.TrimSpace(reply)
+
+	// Tool-call narration guard. The 30B sometimes writes "(เรียก get_my_requests…)"
+	// as TEXT instead of emitting the tool call — leaking an internal function
+	// name to the tenant AND skipping the real call, which desyncs multi-step
+	// flows (e.g. cancel: the read never happens, so the next turn re-summarises).
+	// A tenant reply must never contain a function name, so if one leaks, re-run
+	// once telling the model to actually call the function.
+	if leaksToolName(final) {
+		log.Printf("ai: reply leaked a tool name — retrying apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+		nudge := sysPrompt + "\n\n‼️ ห้ามพิมพ์ชื่อฟังก์ชัน (เช่น get_my_requests, get_my_bills, cancel_my_request) " +
+			"ในข้อความถึงผู้เช่าเด็ดขาด และห้ามบรรยายว่ากำลังจะเรียกฟังก์ชัน — ให้เรียกฟังก์ชันจริงเดี๋ยวนี้ " +
+			"แล้วตอบผู้เช่าด้วยผลลัพธ์เป็นภาษาธรรมชาติเท่านั้น"
+		if reply2, tools2, err2 := h.LLM.RunAgent(ctx, nudge, history, userMessage, declarations, handlers, 4); err2 == nil {
+			calledTools = append(calledTools, tools2...)
+			if f2 := strings.TrimSpace(reply2); f2 != "" {
+				final = f2
+			}
+		}
+	}
+
+	// Stuck-on-confirmation fix. The 30B, on a confirm turn, sometimes fails to
+	// call the write function — it either phantom-claims "บันทึกแล้ว ✅" or loops
+	// back to re-asking "พิมพ์ 'ยืนยัน'". Both leave the tenant stuck repeating
+	// themselves. When the tenant clearly just confirmed (a confirm word AND the
+	// previous assistant turn asked for confirmation):
+	if isConfirmWord(userMessage) && awaitingConfirmation(history) {
+		// (1) Model didn't fire a write → re-run once with a forceful nudge.
+		if !calledAnyWriteTool(calledTools) {
+			log.Printf("ai: stuck confirmation — auto-retrying with nudge apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+			nudge := sysPrompt + "\n\n‼️ คำสั่งจากระบบ (สำคัญที่สุด): ผู้เช่าเพิ่ง 'ยืนยัน' เรื่องที่คุณสรุปไว้ก่อนหน้า " +
+				"แต่คุณยังไม่ได้เรียกฟังก์ชันบันทึกจริง ห้ามถามยืนยันซ้ำ ห้ามตอบว่าบันทึกแล้วโดยไม่เรียกฟังก์ชัน " +
+				"→ ให้เรียกฟังก์ชันที่ตรงกับเรื่องนั้นทันที (create_move_out_request / request_due_date_change / " +
+				"create_maintenance_request / cancel_my_request) แล้วค่อยตอบผู้เช่าหลังฟังก์ชันคืนผลสำเร็จ"
+			if reply2, tools2, err2 := h.LLM.RunAgent(ctx, nudge, history, userMessage, declarations, handlers, 4); err2 == nil {
+				calledTools = append(calledTools, tools2...)
+				if f2 := strings.TrimSpace(reply2); f2 != "" {
+					final = f2
+				}
+			}
+		}
+		// (2) Still stuck after the retry → execute the confirmed action
+		// DETERMINISTICALLY (model out of the loop). Action is inferred from the
+		// summary the assistant used to ask for confirmation; IDs/date are
+		// server-bound, so it can only do the thing that was already confirmed.
+		if !calledAnyWriteTool(calledTools) {
+			summary := lastAwaitingSummary(history)
+			if tool, targs := inferConfirmedAction(summary, intendedDate); tool != "" && handlers[tool] != nil {
+				if res, e := handlers[tool](ctx, targs); e == nil {
+					calledTools = append(calledTools, tool)
+					final = confirmSuccessReply(tool, res)
+					log.Printf("ai: deterministically executed %s after stuck confirmation apartment=%s line=%s",
+						tool, apartmentID.Hex(), lineUserID)
+				}
+			}
+		}
+	}
+
+	// False-confirmation guard — the most important safety net. The 30B model
+	// sometimes replies "บันทึกคำขอ…แล้วค่ะ ✅" on a confirm turn WITHOUT calling
+	// the write function: the tenant believes it's recorded but nothing is. If
+	// the reply claims a save/cancel yet NO write tool fired this turn, never
+	// let that phantom success through — ask them to confirm again instead.
+	if claimsSave(final) && !calledAnyWriteTool(calledTools) {
+		log.Printf("ai: blocked false save-confirmation (no write tool fired) apartment=%s line=%s reply=%q",
+			apartmentID.Hex(), lineUserID, final)
+		final = "ขออภัยค่ะ ระบบยังไม่ได้บันทึกจริง 🙏 รบกวนพิมพ์ 'ยืนยัน' อีกครั้งเพื่อบันทึกให้เรียบร้อยนะคะ"
+	}
+
+	// Door-code correctness guard. The 30B model sometimes states a guessed
+	// code (commonly "1234") instead of the value get_my_room_info returned —
+	// and a wrong door code locks the tenant out. So when the tenant explicitly
+	// asked for the code AND the reply states a number that's neither the real
+	// code nor the room number, replace it deterministically. Narrow on
+	// purpose: it never fires unless a wrong numeric code was actually stated.
+	if room.BackupCode != "" && doorCodeAsked(userMessage) &&
+		!strings.Contains(final, room.BackupCode) &&
+		statesWrongDoorCode(final, room.Number, room.BackupCode) {
+		log.Printf("ai: corrected hallucinated door code apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+		final = fmt.Sprintf("รหัสสำรองห้อง %s คือ %s ค่ะ", room.Number, room.BackupCode)
+	}
+
+	// Rent freshness guard. Same failure mode: on a direct rent question the
+	// model sometimes repeats a cached value after the owner changed the rent.
+	// effectiveRent mirrors get_my_room_info (per-room price, else apartment
+	// default). Only fires on a direct rent ask that states a wrong number.
+	if rentAsked(userMessage) {
+		effectiveRent := apartment.MonthlyRate
+		if room.RoomPrice != nil && *room.RoomPrice >= 0 {
+			effectiveRent = *room.RoomPrice
+		}
+		if statesWrongRent(final, room.Number, effectiveRent) {
+			log.Printf("ai: corrected stale rent apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+			final = fmt.Sprintf("ค่าเช่าห้อง %s เดือนละ %s บาทค่ะ", room.Number, commaInt(effectiveRent))
+		}
+	}
+
+	// Move-in-date guard. The 30B has a strong prior for plausible Thai dates and
+	// sometimes fabricates a move-in date (e.g. "1 เมษายน 2568") even though
+	// get_my_room_info returned the real one. If the tenant asked when they moved
+	// in and the reply doesn't carry the correct day + month, replace it.
+	if room.MoveInAt != nil && moveInAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) {
+		mi := *room.MoveInAt
+		day := strconv.Itoa(mi.Day())
+		fullMonth := thaiMonthName(int(mi.Month()))
+		if !(strings.Contains(final, day) && strings.Contains(final, fullMonth)) {
+			log.Printf("ai: corrected hallucinated move-in date apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+			final = fmt.Sprintf("คุณเข้าอยู่ห้อง %s ตั้งแต่วันที่ %s ค่ะ", room.Number, formatThaiDateFromTime(mi))
+		}
+	}
+
+	// Address guard. Same failure mode — the model invents a realistic Bangkok
+	// address instead of using the apartment's real one. If the tenant asked for
+	// the address and the reply doesn't contain it, replace with the real one.
+	if addressAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) &&
+		strings.TrimSpace(apartment.Address) != "" && !strings.Contains(final, apartment.Address) {
+		log.Printf("ai: corrected hallucinated address apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+		final = fmt.Sprintf("ที่อยู่%s คือ %s ค่ะ", apartment.Name, apartment.Address)
+	}
+
+	// Min-charge guard. In a long chat the model sometimes states the wrong water
+	// min-charge — usually the month's water amount it just discussed (e.g. 270)
+	// instead of the configured minimum (100). When exactly one metered item has
+	// a min charge and the reply states a different "ขั้นต่ำ X บาท", fix the X.
+	if minC := singleMinCharge(billTemplate); minC > 0 {
+		if m := minChargeRe.FindStringSubmatch(final); m != nil && parseTHB(m[1]) != minC {
+			log.Printf("ai: corrected wrong min charge apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+			final = minChargeRe.ReplaceAllString(final, "ขั้นต่ำ "+commaInt(minC)+" บาท")
+		}
+	}
+
+	// Door-code leak guard. The code is the tenant's own, but the prompt only
+	// reveals it on a DIRECT ask (so it isn't left sitting in chat history). If
+	// the tenant didn't ask for it yet the reply volunteers it, drop the line
+	// carrying it (general info is bulleted, so this removes just that bullet).
+	if room.BackupCode != "" && !doorCodeAsked(userMessage) && strings.Contains(final, room.BackupCode) {
+		// First drop whole lines carrying the code (clean for bulleted replies).
+		var kept []string
+		for _, ln := range strings.Split(final, "\n") {
+			if !strings.Contains(ln, room.BackupCode) {
+				kept = append(kept, ln)
+			}
+		}
+		stripped := strings.TrimSpace(strings.Join(kept, "\n"))
+		// Inline case (the code sits in a one-line answer): remove just the
+		// "รหัส… <code>" clause instead of the whole reply.
+		if stripped == "" || strings.Contains(stripped, room.BackupCode) {
+			clauseRe := regexp.MustCompile(`\s*(?:[,·\-]\s*)?รหัส[^,\n0-9]{0,15}` + regexp.QuoteMeta(room.BackupCode) + `\s*`)
+			stripped = strings.TrimSpace(clauseRe.ReplaceAllString(final, " "))
+		}
+		if stripped != "" && !strings.Contains(stripped, room.BackupCode) {
+			log.Printf("ai: stripped volunteered door code from non-direct reply apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+			final = stripped
+		}
+	}
 
 	// Persist this exchange so the next turn ("ยืนยัน", "เปลี่ยนเป็นวันอื่น") can
 	// be interpreted in context. Best-effort: failures don't block the
@@ -420,6 +353,271 @@ Function call: cancel_my_request({"type": "move_out"})
 		}
 	}
 	return final, nil
+}
+
+// Door-code + rent freshness guard helpers (see Handle). The 30B model
+// sometimes answers a sensitive/changeable exact value from memory instead of
+// the tool result; for those two fields we correct deterministically.
+var (
+	doorCodeAskRe = regexp.MustCompile(`รหัส(ประตู|สำรอง|เปิดประตู|เข้าห้อง|ห้อง)|door\s*code`)
+	numericCodeRe = regexp.MustCompile(`\d{3,8}`)
+	rentAskRe     = regexp.MustCompile(`ค่าเช่า|ค่าห้อง|เช่าเดือนละ|เช่าเท่าไ`)
+	moveInAskRe   = regexp.MustCompile(`เข้าอยู่|เข้ามาอยู่|ย้ายเข้า|เข้าพัก|วันเข้า|เริ่มเช่า|เริ่มอยู่|moved?\s*in`)
+	addressAskRe  = regexp.MustCompile(`ที่อยู่|อยู่ที่ไหน|ตั้งอยู่|หออยู่|address|แผนที่`)
+	billWordRe    = regexp.MustCompile(`บิล|ใบแจ้งหนี้|ยอดรวม|รวมทั้ง`)
+	thbNumRe      = regexp.MustCompile(`[0-9][0-9,]{2,}`) // e.g. 101, 4000, 3,500
+	minChargeRe   = regexp.MustCompile(`ขั้นต่ำ\s*([0-9,]+)\s*บาท`)
+	// A reply that claims a write succeeded ("บันทึกคำขอ…แล้ว", "ส่งคำขอ…แล้ว",
+	// "รับเรื่อง…แล้ว", "ยกเลิกคำขอ…เรียบร้อย").
+	saveClaimRe = regexp.MustCompile(`(บันทึก|ส่งคำขอ|รับเรื่อง|ยกเลิกคำขอ).{0,40}(แล้ว|เรียบร้อย)`)
+)
+
+// writeTools are the functions that mutate state. A reply claiming success
+// without one of these having fired this turn is a phantom confirmation.
+var writeTools = map[string]bool{
+	"create_move_out_request":    true,
+	"request_due_date_change":    true,
+	"create_maintenance_request": true,
+	"cancel_my_request":          true,
+}
+
+func claimsSave(reply string) bool { return saveClaimRe.MatchString(reply) }
+
+func calledAnyWriteTool(tools []string) bool {
+	for _, t := range tools {
+		if writeTools[t] {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// A tenant confirmation word (the last message before a write should fire).
+	confirmWordRe = regexp.MustCompile(`ยืนยัน|ยืนยัล|ใช่|ตกลง|โอเค|โอเ|เอาเลย|จัดไป|จัดเลย|^เออ|\byes\b|\byep\b|\bok\b|\bokay\b|confirm`)
+	// The previous assistant turn asked the tenant to confirm. The model phrases
+	// this many ways ("พิมพ์ 'ยืนยัน'", "…ใช่ไหมคะ?", "ขอยืนยัน…มั้ยคะ"), so the
+	// match is broad; the !claimsSave check in isConfirmAsk excludes success
+	// messages that merely contain the word "ยืนยัน" (e.g. "ได้รับการยืนยัน").
+	awaitConfirmRe = regexp.MustCompile(`ยืนยัน|ใช่ไหม|ใช่มั้ย|ถูกต้อง.{0,6}(ไหม|มั้ย)|ตกลง.{0,6}(ไหม|มั้ย)`)
+)
+
+func isConfirmWord(msg string) bool {
+	return confirmWordRe.MatchString(strings.ToLower(strings.TrimSpace(msg)))
+}
+
+// toolNameLeakRe matches any internal tool name; a tenant-facing reply that
+// contains one means the model narrated a call instead of making it.
+var toolNameLeakRe = regexp.MustCompile(`get_my_bills|get_my_room_info|get_my_requests|create_move_out_request|request_due_date_change|create_maintenance_request|cancel_my_request|request_human_admin`)
+
+func leaksToolName(reply string) bool { return toolNameLeakRe.MatchString(reply) }
+
+// thaiDateISO renders an ISO date (2006-01-02) in friendly Thai, or returns it
+// unchanged if it can't be parsed.
+func thaiDateISO(iso string) string {
+	if t, err := time.Parse("2006-01-02", iso); err == nil {
+		return formatThaiDateFromTime(t)
+	}
+	return iso
+}
+
+// pendingCancellableNote returns a system note listing the tenant's pending
+// move-out / due-date requests (the cancellable ones), so the model can confirm
+// a cancellation without first calling get_my_requests. Empty if none.
+func (h *LineAIHandler) pendingCancellableNote(ctx context.Context, apartmentID bson.ObjectID, lineUserID string) string {
+	var items []string
+	if h.MoveOuts != nil {
+		if mo, _ := h.MoveOuts.ListByLineUser(ctx, apartmentID, lineUserID, "pending", 5); len(mo) > 0 {
+			for _, r := range mo {
+				items = append(items, "คำขอย้ายออก วันที่ "+thaiDateISO(r.RequestedDate))
+			}
+		}
+	}
+	if h.DueDateRequests != nil {
+		if dd, _ := h.DueDateRequests.ListByLineUser(ctx, apartmentID, lineUserID, "pending", 5); len(dd) > 0 {
+			for _, r := range dd {
+				items = append(items, "คำขอเลื่อนวันครบกำหนด เป็นวันที่ "+thaiDateISO(r.RequestedDate))
+			}
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return "\n\n📋 [ระบบ] คำขอที่ยังรออนุมัติของผู้เช่าตอนนี้:\n- " + strings.Join(items, "\n- ") +
+		"\nถ้าผู้เช่าขอยกเลิก ให้ใช้ข้อมูลนี้สรุปและถามยืนยันได้ทันที ไม่ต้องเรียก get_my_requests ก่อน " +
+		"และเมื่อผู้เช่ายืนยันแล้วให้เรียก cancel_my_request ทันที (move_out หรือ due_date_change)"
+}
+
+// isConfirmAsk reports whether an assistant message is asking the tenant to
+// confirm a pending action (and is NOT a success message).
+func isConfirmAsk(content string) bool {
+	return awaitConfirmRe.MatchString(content) && !claimsSave(content)
+}
+
+// awaitingConfirmation reports whether the most recent assistant turn asked the
+// tenant to confirm a pending action.
+func awaitingConfirmation(history []helpers.LLMHistoryMessage) bool {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "assistant" {
+			return isConfirmAsk(history[i].Content)
+		}
+	}
+	return false
+}
+
+// lastAwaitingSummary returns the most recent assistant turn that asked the
+// tenant to confirm — the description of the action being confirmed.
+func lastAwaitingSummary(history []helpers.LLMHistoryMessage) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "assistant" && isConfirmAsk(history[i].Content) {
+			return history[i].Content
+		}
+	}
+	return ""
+}
+
+var quotedIssueRe = regexp.MustCompile(`['"“”']([^'"“”']{2,60})['"“”']`)
+
+// inferConfirmedAction maps a confirmation summary to the write tool + args to
+// execute deterministically. Returns ("", nil) when the action can't be
+// determined safely (e.g. a date-taking flow with no server-resolved date).
+func inferConfirmedAction(summary, intendedDate string) (string, map[string]interface{}) {
+	if summary == "" {
+		return "", nil
+	}
+	has := func(s string) bool { return strings.Contains(summary, s) }
+	switch {
+	case has("ยกเลิก"): // cancelling an existing request
+		if has("เลื่อน") || has("ครบกำหนด") || has("ชำระ") {
+			return "cancel_my_request", map[string]interface{}{"type": "due_date_change"}
+		}
+		return "cancel_my_request", map[string]interface{}{"type": "move_out"}
+	case has("เลื่อน") || has("ครบกำหนด"): // due-date change needs the date
+		if intendedDate == "" {
+			return "", nil
+		}
+		return "request_due_date_change", map[string]interface{}{"requested_date": intendedDate}
+	case has("ย้ายออก"): // move-out needs the date
+		if intendedDate == "" {
+			return "", nil
+		}
+		return "create_move_out_request", map[string]interface{}{"requested_date": intendedDate}
+	case has("ซ่อม"): // maintenance — pull the issue text from the summary's quotes
+		desc := "แจ้งซ่อม"
+		if m := quotedIssueRe.FindStringSubmatch(summary); m != nil {
+			desc = m[1]
+		}
+		return "create_maintenance_request", map[string]interface{}{"description": desc, "category": "อื่นๆ"}
+	}
+	return "", nil
+}
+
+// confirmSuccessReply crafts the tenant-facing message after a deterministic
+// execution, honouring the handler's result (already-pending / error).
+func confirmSuccessReply(tool string, res interface{}) string {
+	if m, ok := res.(map[string]interface{}); ok {
+		if _, bad := m["error"]; bad {
+			return "ขออภัยค่ะ ระบบยังไม่ได้บันทึก รบกวนลองใหม่อีกครั้งนะคะ 🙏"
+		}
+		if s, _ := m["status"].(string); s == "already_pending" {
+			return "เรื่องนี้มีคำขอที่รอเจ้าของหออยู่แล้วค่ะ ไม่ได้บันทึกซ้ำนะคะ"
+		}
+	}
+	switch tool {
+	case "cancel_my_request":
+		return "ยกเลิกคำขอเรียบร้อยแล้วค่ะ ✅"
+	case "create_move_out_request":
+		return "บันทึกคำขอย้ายออกแล้วค่ะ ✅ เจ้าของหอจะตรวจสอบและติดต่อกลับเร็วๆ นี้นะคะ"
+	case "request_due_date_change":
+		return "ส่งคำขอเลื่อนวันครบกำหนดให้เจ้าของหอแล้วค่ะ ✅ เมื่ออนุมัติ บิลจะเลื่อนวันให้อัตโนมัติและไม่คิดค่าปรับถึงวันใหม่ค่ะ"
+	case "create_maintenance_request":
+		return "รับเรื่องแจ้งซ่อมแล้วค่ะ ✅ เจ้าของหอจะดำเนินการให้นะคะ ถ้ามีรูปประกอบส่งมาเพิ่มได้เลยค่ะ"
+	}
+	return "ดำเนินการให้เรียบร้อยแล้วค่ะ ✅"
+}
+
+func doorCodeAsked(msg string) bool { return doorCodeAskRe.MatchString(msg) }
+func moveInAsked(msg string) bool   { return moveInAskRe.MatchString(msg) }
+func addressAsked(msg string) bool  { return addressAskRe.MatchString(msg) }
+
+// mentionsOtherRoom reports whether the message names a room number other than
+// the tenant's own — used to stop the room-fact guards from injecting the bound
+// room's data in answer to a question about a different room.
+func mentionsOtherRoom(msg, roomNumber string) bool {
+	m := tplRoomRefRe.FindStringSubmatch(msg)
+	return m != nil && m[1] != roomNumber
+}
+
+// singleMinCharge returns the min charge when EXACTLY one metered item defines
+// one (so the correction is unambiguous); 0 otherwise.
+func singleMinCharge(tpl *models.BillTemplate) int64 {
+	if tpl == nil {
+		return 0
+	}
+	var found int64
+	count := 0
+	for _, it := range tpl.Items {
+		if it.HasMeter && it.MinCharge != nil && *it.MinCharge > 0 {
+			found = int64(*it.MinCharge)
+			count++
+		}
+	}
+	if count == 1 {
+		return found
+	}
+	return 0
+}
+
+// rentAsked = a DIRECT current-rent question (not a bill-context one, where a
+// bill's historical rent line can legitimately differ from the live rent).
+func rentAsked(msg string) bool { return rentAskRe.MatchString(msg) && !billWordRe.MatchString(msg) }
+
+// statesWrongDoorCode reports whether the reply contains a numeric code that
+// is neither the real backup code nor the room number (a hallucinated code).
+func statesWrongDoorCode(reply, roomNumber, realCode string) bool {
+	for _, n := range numericCodeRe.FindAllString(reply, -1) {
+		if n != realCode && n != roomNumber {
+			return true
+		}
+	}
+	return false
+}
+
+func parseTHB(s string) int64 {
+	n, _ := strconv.ParseInt(strings.ReplaceAll(s, ",", ""), 10, 64)
+	return n
+}
+
+// commaInt renders an int with thousands separators ("4000" → "4,000").
+func commaInt(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if n < 1000 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// statesWrongRent reports whether a direct rent reply states a rent that
+// isn't the current one. Returns false if the reply already contains the
+// current rent, or states no rent-ish number (≥500, not the room number).
+func statesWrongRent(reply, roomNumber string, currentRent int64) bool {
+	if strings.Contains(reply, commaInt(currentRent)) || strings.Contains(reply, strconv.FormatInt(currentRent, 10)) {
+		return false
+	}
+	roomN := parseTHB(roomNumber)
+	for _, m := range thbNumRe.FindAllString(reply, -1) {
+		if v := parseTHB(m); v >= 500 && v != roomN {
+			return true
+		}
+	}
+	return false
 }
 
 // ─── Tools ──────────────────────────────────────────────────────────────────
@@ -440,6 +638,7 @@ func (h *LineAIHandler) tenantTools(
 	apartment *models.Apartment,
 	billTemplate *models.BillTemplate,
 	lineUserID string,
+	intendedDate string, // server-resolved relative date; overrides the model's
 ) ([]helpers.LLMFunctionDeclaration, map[string]helpers.LLMToolHandler) {
 	// Index template items by ID so tool handlers can look up min_charge in
 	// O(1) without re-scanning. Nil-safe: empty map when no template.
@@ -670,6 +869,13 @@ func (h *LineAIHandler) tenantTools(
 		handlers["create_move_out_request"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			rawDate, _ := args["requested_date"].(string)
 			rawDate = strings.TrimSpace(rawDate)
+			// Deterministic override: if the tenant's date was a relative phrase
+			// the 30B mis-parses, use the server-resolved value instead.
+			if intendedDate != "" && intendedDate != rawDate {
+				log.Printf("ai: overrode move-out date (model=%q → resolved=%q) apartment=%s line=%s",
+					rawDate, intendedDate, apartmentID.Hex(), lineUserID)
+				rawDate = intendedDate
+			}
 			if rawDate == "" {
 				return map[string]interface{}{
 					"error": "missing_date",
@@ -834,7 +1040,33 @@ func (h *LineAIHandler) tenantTools(
 				}
 			}
 
-			// (Future: maintenance fan-out goes here.)
+			// Maintenance / repair requests.
+			if h.Maintenance != nil && (typeFilter == "" || typeFilter == "all" || typeFilter == "maintenance") {
+				reqs, merr := h.Maintenance.ListByLineUser(ctx, apartmentID, lineUserID, statusFilter, limit)
+				if merr != nil {
+					return nil, fmt.Errorf("query maintenance failed: %w", merr)
+				}
+				for _, mr := range reqs {
+					summary := "แจ้งซ่อม: " + mr.Description
+					if mr.Category != "" {
+						summary = "แจ้งซ่อม (" + mr.Category + "): " + mr.Description
+					}
+					row := map[string]interface{}{
+						"requestId":    mr.ID.Hex(),
+						"type":         "maintenance",
+						"typeLabel":    "คำขอแจ้งซ่อม",
+						"status":       string(mr.Status),
+						"summary":      summary,
+						"createdAtISO": mr.CreatedAt.Format("2006-01-02 15:04"),
+						"imageCount":   mr.ImageCount,
+						"canCancel":    false,
+					}
+					if mr.OwnerNote != "" {
+						row["ownerNote"] = mr.OwnerNote
+					}
+					items = append(items, row)
+				}
+			}
 
 			return map[string]interface{}{
 				"count":    len(items),
@@ -1046,6 +1278,11 @@ func (h *LineAIHandler) tenantTools(
 		handlers["request_due_date_change"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			rawDate, _ := args["requested_date"].(string)
 			rawDate = strings.TrimSpace(rawDate)
+			if intendedDate != "" && intendedDate != rawDate {
+				log.Printf("ai: overrode due-date change (model=%q → resolved=%q) apartment=%s line=%s",
+					rawDate, intendedDate, apartmentID.Hex(), lineUserID)
+				rawDate = intendedDate
+			}
 			if rawDate == "" {
 				return map[string]interface{}{"error": "missing_date", "hint": "ขอวันครบกำหนดใหม่รูปแบบ YYYY-MM-DD จากผู้เช่า"}, nil
 			}
@@ -1120,6 +1357,84 @@ func (h *LineAIHandler) tenantTools(
 				"requestedDate":     rawDate,
 				"requestedDateThai": formatThaiDateFromTime(parsed),
 				"nextStep":          "เจ้าของหอจะได้รับการแจ้งและพิจารณา — เมื่ออนุมัติแล้วบิลจะเลื่อนวันครบกำหนดให้อัตโนมัติ",
+			}, nil
+		}
+	}
+
+	// ─── create_maintenance_request (gated write) ──────────────────────
+	// Tenant reports a repair issue. Same 2-step confirm as move-out; any
+	// photos the tenant just sent (orphans within the window) are linked.
+	if h.Maintenance != nil {
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "create_maintenance_request",
+			Description: "บันทึกคำขอแจ้งซ่อม/แจ้งปัญหาในห้องของผู้เช่า เป็นสถานะ 'รอเจ้าของหอดำเนินการ'. " +
+				"⚠️ เรียกเฉพาะหลังผู้เช่ายืนยันแล้ว (พิมพ์ 'ยืนยัน', 'ใช่', 'ตกลง'). " +
+				"ห้ามเรียกในครั้งแรกที่ผู้เช่าเล่าปัญหา — ต้องสรุปและถามยืนยันก่อนเสมอ. " +
+				"รูปภาพที่ผู้เช่าเพิ่งส่งมาจะถูกแนบให้อัตโนมัติ",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"description": map[string]interface{}{
+						"type":        "string",
+						"description": "สรุปปัญหาที่ผู้เช่าแจ้ง เช่น 'แอร์ไม่เย็น', 'ท่อใต้อ่างล้างจานรั่ว'",
+					},
+					"category": map[string]interface{}{
+						"type":        "string",
+						"description": "หมวดสั้นๆ ภาษาไทย: ไฟฟ้า / ประปา / แอร์ / เฟอร์นิเจอร์ / อินเทอร์เน็ต / อื่นๆ",
+					},
+				},
+				"required": []string{"description"},
+			},
+		})
+
+		handlers["create_maintenance_request"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			desc, _ := args["description"].(string)
+			desc = strings.TrimSpace(desc)
+			if desc == "" {
+				return map[string]interface{}{
+					"error": "missing_description",
+					"hint":  "ขอให้ผู้เช่าอธิบายปัญหาที่ต้องการแจ้งซ่อมก่อน",
+				}, nil
+			}
+			category, _ := args["category"].(string)
+			req := &models.MaintenanceRequest{
+				OwnerID:     ownerID,
+				ApartmentID: apartmentID,
+				RoomID:      roomID,
+				RoomNumber:  room.Number,
+				TenantName:  room.TenantName,
+				TenantPhone: room.TenantPhone,
+				LineUserID:  lineUserID,
+				Source:      "line_ai",
+				Category:    strings.TrimSpace(category),
+				Description: desc,
+			}
+			saved, err := h.Maintenance.Create(ctx, req)
+			if err != nil {
+				return nil, fmt.Errorf("save failed: %w", err)
+			}
+
+			// Link any photos the tenant sent before describing the issue.
+			imagesAttached := 0
+			if h.MaintenanceImages != nil {
+				n, lErr := h.MaintenanceImages.LinkOrphans(ctx, apartmentID, lineUserID, saved.ID, time.Now().Add(-maintenanceOrphanLinkWindow))
+				if lErr != nil {
+					log.Printf("maintenance link-orphans error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, lErr)
+				} else if n > 0 {
+					imagesAttached = n
+					if incErr := h.Maintenance.IncImageCount(ctx, saved.ID, n); incErr != nil {
+						log.Printf("maintenance image-count error req=%s: %v", saved.ID.Hex(), incErr)
+					}
+				}
+			}
+
+			go h.notifyOwnerOfNewMaintenance(apartmentID, saved, imagesAttached)
+
+			return map[string]interface{}{
+				"status":         "saved",
+				"requestId":      saved.ID.Hex(),
+				"imagesAttached": imagesAttached,
+				"nextStep":       "เจ้าของหอจะได้รับการแจ้งและดำเนินการ. ถ้ายังไม่ได้แนบรูป บอกผู้เช่าว่าส่งรูปประกอบเพิ่มได้",
 			}, nil
 		}
 	}
@@ -1203,6 +1518,58 @@ func (h *LineAIHandler) notifyOwnerOfNewMoveOut(
 	client := helpers.NewLineClient(token)
 	if err := client.Push(ctx, ownerLineID, []helpers.LineMessage{helpers.LineTextMessage(text)}); err != nil {
 		log.Printf("notify owner failed: apartment=%s owner_line=%s err=%v",
+			apartmentID.Hex(), ownerLineID, err)
+	}
+}
+
+// notifyOwnerOfNewMaintenance pushes a LINE message to the apartment owner
+// when a tenant files a maintenance request, so they don't have to refresh
+// the dashboard. Best-effort: failures are logged, the request is saved.
+func (h *LineAIHandler) notifyOwnerOfNewMaintenance(
+	apartmentID bson.ObjectID,
+	req *models.MaintenanceRequest,
+	imagesAttached int,
+) {
+	if h.LineSettings == nil || req == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	settings, err := h.LineSettings.GetByApartment(ctx, req.OwnerID, apartmentID)
+	if err != nil || settings == nil {
+		return
+	}
+	ownerLineID := strings.TrimSpace(settings.OwnerLineUserID)
+	token := strings.TrimSpace(settings.ChannelAccessToken)
+	if ownerLineID == "" || token == "" {
+		return
+	}
+
+	tenantName := strings.TrimSpace(req.TenantName)
+	if tenantName == "" {
+		tenantName = "ผู้เช่า"
+	}
+	categoryLine := ""
+	if c := strings.TrimSpace(req.Category); c != "" {
+		categoryLine = "\n- ประเภท: " + c
+	}
+	photoLine := ""
+	if imagesAttached > 0 {
+		photoLine = fmt.Sprintf("\n- รูปแนบ: %d รูป", imagesAttached)
+	}
+	text := fmt.Sprintf(
+		"🛠️ มีการแจ้งซ่อมใหม่จากผู้เช่า\n\n"+
+			"- ห้อง: %s\n"+
+			"- ผู้เช่า: %s\n"+
+			"- เรื่อง: %s%s%s\n\n"+
+			"กรุณาตรวจสอบและดำเนินการในแดชบอร์ด (หน้าคำขอจากผู้เช่า)",
+		req.RoomNumber, tenantName, req.Description, categoryLine, photoLine,
+	)
+
+	client := helpers.NewLineClient(token)
+	if err := client.Push(ctx, ownerLineID, []helpers.LineMessage{helpers.LineTextMessage(text)}); err != nil {
+		log.Printf("notify owner (maintenance) failed: apartment=%s owner_line=%s err=%v",
 			apartmentID.Hex(), ownerLineID, err)
 	}
 }

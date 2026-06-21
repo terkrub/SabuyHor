@@ -25,22 +25,28 @@ type ApartmentController struct {
 	// (pre-multi-user semantics).
 	Members *repositories.ApartmentMemberRepository
 	Authz   *helpers.ApartmentAuthz
+	// Users resolves the apartment owner's credit balance to stamp onto
+	// Get responses (so non-owner members see the wallet that's actually
+	// charged). Optional — when nil, ownerCredits is simply omitted.
+	Users *repositories.UserRepository
 	// Full-cascade repositories. All optional — Delete logs and skips
 	// any nil entry. Wired in main.go. The list mirrors every
 	// apartment-scoped collection in the data model; missing one
 	// here leaves orphans on apartment delete.
-	Bills              *repositories.BillRepository
-	MoveInBills        *repositories.MoveInBillRepository
-	Reservations       *repositories.ReservationRepository
-	Meters             *repositories.MeterReadingRepository
-	MoveInTemplates    *repositories.MoveInTemplateRepository
-	ReservationTemplates *repositories.ReservationTemplateRepository
-	LineSettings       *repositories.ApartmentLineSettingsRepository
-	LineUsers          *repositories.ApartmentLineUserRepository
-	LineLinkCodes      *repositories.RoomLineLinkCodeRepository
-	BillAttachments    *repositories.BillAttachmentRepository
-	MoveOutRequests    *repositories.MoveOutRequestRepository
-	BillReminders      *repositories.BillReminderRepository
+	Bills                  *repositories.BillRepository
+	MoveInBills            *repositories.MoveInBillRepository
+	Reservations           *repositories.ReservationRepository
+	Meters                 *repositories.MeterReadingRepository
+	MoveInTemplates        *repositories.MoveInTemplateRepository
+	ReservationTemplates   *repositories.ReservationTemplateRepository
+	LineSettings           *repositories.ApartmentLineSettingsRepository
+	LineUsers              *repositories.ApartmentLineUserRepository
+	LineLinkCodes          *repositories.RoomLineLinkCodeRepository
+	BillAttachments        *repositories.BillAttachmentRepository
+	MoveOutRequests        *repositories.MoveOutRequestRepository
+	MaintenanceRequests    *repositories.MaintenanceRequestRepository
+	MaintenanceAttachments *repositories.MaintenanceAttachmentRepository
+	BillReminders          *repositories.BillReminderRepository
 }
 
 func NewApartmentController(
@@ -141,6 +147,14 @@ func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		decision.Apartment.MyRole = decision.Role
+		// Stamp the OWNER's balance — the wallet bills are charged to —
+		// so co-owners/managers see and gate on the right number.
+		if c.Users != nil {
+			if owner, oErr := c.Users.FindByID(ctx, decision.OwnerUserID.Hex()); oErr == nil && owner != nil {
+				bal := owner.Credits
+				decision.Apartment.OwnerCredits = &bal
+			}
+		}
 		helpers.WriteJSON(w, http.StatusOK, decision.Apartment)
 		return
 	}
@@ -237,15 +251,15 @@ func (c *ApartmentController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a := &models.Apartment{
-		OwnerID:        ownerID,
-		Name:           req.Name,
-		Address:        req.Address,
-		Description:    req.Description,
-		TotalRooms:     req.TotalRooms,
-		AvailableRooms: available,
-		MonthlyRate:    req.MonthlyRate,
-		WaterRate:      req.WaterRate,
-		ElectricRate:   req.ElectricRate,
+		OwnerID:             ownerID,
+		Name:                req.Name,
+		Address:             req.Address,
+		Description:         req.Description,
+		TotalRooms:          req.TotalRooms,
+		AvailableRooms:      available,
+		MonthlyRate:         req.MonthlyRate,
+		WaterRate:           req.WaterRate,
+		ElectricRate:        req.ElectricRate,
 		DueDay:              dueDay,
 		PenaltyPerDay:       penaltyPerDay,
 		PenaltyEnabled:      penaltyEnabled,
@@ -554,6 +568,12 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.MoveOutRequests != nil {
 		bestEffort("move_out_requests", func() error { _, err := c.MoveOutRequests.DeleteByApartment(ctx, id); return err })
+	}
+	if c.MaintenanceRequests != nil {
+		bestEffort("maintenance_requests", func() error { _, err := c.MaintenanceRequests.DeleteByApartment(ctx, id); return err })
+	}
+	if c.MaintenanceAttachments != nil {
+		bestEffort("maintenance_attachments", func() error { _, err := c.MaintenanceAttachments.DeleteByApartment(ctx, id); return err })
 	}
 	if c.BillReminders != nil {
 		bestEffort("bill_reminders", func() error { _, err := c.BillReminders.DeleteByApartment(ctx, id); return err })

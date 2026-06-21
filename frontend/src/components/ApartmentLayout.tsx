@@ -169,10 +169,17 @@ export function ApartmentLayout() {
   if (!apartment && !notFound) return <PageLoader />
   if (!apartment) return null
 
+  // Inside an apartment the relevant wallet is the OWNER's — that's what
+  // bill creation + LINE sends are charged to, whoever acts. Co-owners and
+  // managers therefore see the owner's balance (read-only), not their own.
+  const isOwner = apartment.myRole === 'owner'
+  const credits = apartment.ownerCredits ?? user.credits
+
   const ctx: ApartmentOutletCtx = {
     user,
     apartment,
     apartments: list.length ? list : [apartment],
+    ownerCredits: credits,
     reloadApartment,
     reloadUser,
   }
@@ -181,19 +188,21 @@ export function ApartmentLayout() {
   const roleLabel = apartmentRole.label(apartment.myRole)
 
   // Credit pill tone: red when empty (can't create bills), amber when low.
-  const credits = user.credits
   const creditPill =
     credits <= 0
       ? 'bg-rose-50 text-rose-600'
       : credits < 10
         ? 'bg-amber-50 text-amber-700'
         : 'bg-emerald-50 text-emerald-700'
-  const creditHint =
-    credits <= 0
+  const creditHint = isOwner
+    ? credits <= 0
       ? 'เครดิตหมด — เติมเครดิตก่อนออกบิล (ออกบิล 1 ห้องใช้ 1 เครดิต)'
       : credits < 10
         ? `เครดิตใกล้หมด (เหลือ ${credits}) — ออกบิล 1 ห้องใช้ 1 เครดิต`
         : 'เครดิตคงเหลือ — ออกบิล 1 ห้องใช้ 1 เครดิต (ออกบิลซ้ำเดือนเดิมไม่เสียเครดิต)'
+    : credits <= 0
+      ? 'เครดิตของเจ้าของหอหมด — บิลหักจากเครดิตของเจ้าของหอ กรุณาแจ้งเจ้าของหอให้เติมเครดิต'
+      : `เครดิตของเจ้าของหอ (เหลือ ${credits.toLocaleString('th-TH')}) — บิลทุกใบหักจากเครดิตของเจ้าของหอ`
 
   function handleLogout() {
     logout()
@@ -295,16 +304,28 @@ export function ApartmentLayout() {
             </div>
 
             <div className="flex flex-shrink-0 items-center gap-2 sm:gap-3">
-              <Tooltip title={`${creditHint} · แตะเพื่อเติมเครดิต`}>
-                <Link
-                  to="/credits"
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition-opacity hover:opacity-80 ${creditPill}`}
-                >
-                  <ThunderboltOutlined />
-                  <span className="tnum">{credits.toLocaleString('th-TH')}</span>
-                  <PlusOutlined className="text-[10px] opacity-70" />
-                </Link>
-              </Tooltip>
+              {isOwner ? (
+                <Tooltip title={`${creditHint} · แตะเพื่อเติมเครดิต`}>
+                  <Link
+                    to="/credits"
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition-opacity hover:opacity-80 ${creditPill}`}
+                  >
+                    <ThunderboltOutlined />
+                    <span className="tnum">{credits.toLocaleString('th-TH')}</span>
+                    <PlusOutlined className="text-[10px] opacity-70" />
+                  </Link>
+                </Tooltip>
+              ) : (
+                <Tooltip title={creditHint}>
+                  <span
+                    className={`inline-flex cursor-default items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ${creditPill}`}
+                  >
+                    <ThunderboltOutlined />
+                    <span className="tnum">{credits.toLocaleString('th-TH')}</span>
+                    <span className="text-[10px] opacity-70">เจ้าของหอ</span>
+                  </span>
+                </Tooltip>
+              )}
               <Dropdown menu={userMenu} trigger={['click']} placement="bottomRight">
                 <button className="sbh-focus flex items-center gap-2 rounded-full py-1 pl-1 pr-2 hover:bg-slate-100">
                   <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1e5a8a] text-sm font-semibold text-white">

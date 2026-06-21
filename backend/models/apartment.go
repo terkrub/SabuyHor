@@ -53,6 +53,16 @@ type Apartment struct {
 	// Empty when set from an internal call path that doesn't carry a
 	// requester context.
 	MyRole ApartmentRole `bson:"-" json:"myRole,omitempty"`
+
+	// OwnerCredits is the apartment OWNER's current credit balance — the
+	// wallet that bill creation and LINE sends are charged against,
+	// regardless of which member (owner / co-owner / manager) performs
+	// the action. Stamped onto Get responses so the frontend shows and
+	// gates on the RIGHT wallet for non-owner members (who would
+	// otherwise see their own, irrelevant balance). Pointer so a 0
+	// balance (owner is out of credits) is sent rather than omitted;
+	// nil when an internal path can't resolve it.
+	OwnerCredits *int64 `bson:"-" json:"ownerCredits,omitempty"`
 }
 
 type CreateApartmentRequest struct {

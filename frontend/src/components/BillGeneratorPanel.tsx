@@ -122,13 +122,18 @@ type Props = {
 
 export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const { message, modal } = AntApp.useApp()
-  // Credit balance lives on the signed-in profile (apartment owner's pool).
-  // reloadUser refreshes it after a charge so the header pill + the gate here
-  // stay in sync. Creating a fresh bill for a room-month costs 1 credit;
-  // regenerating the same room-month is free.
-  const { user, reloadUser } = useApartmentCtx()
-  const credits = user.credits
+  // Bills are charged to the apartment OWNER's wallet (whoever acts), so we
+  // gate + display on the owner's balance — not the signed-in user's own
+  // credits. After a charge, refreshBalance() re-fetches the apartment (owner
+  // balance) + profile so the header pill and this gate stay in sync.
+  const { apartment, ownerCredits, reloadApartment, reloadUser } = useApartmentCtx()
+  const isOwner = apartment?.myRole === 'owner'
+  const credits = ownerCredits
   const outOfCredits = credits <= 0
+  const refreshBalance = () => {
+    reloadApartment()
+    reloadUser()
+  }
 
   const [roomList, setRoomList] = useState<Room[] | null>(null)
   const [month, setMonth] = useState<number>(dayjs().month() + 1)
@@ -405,10 +410,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
   function notifyOutOfCredits() {
     modal.warning({
-      title: 'เครดิตไม่พอสำหรับออกบิล',
-      content:
-        'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต) ' +
-        'กรุณาเติมเครดิตก่อน แล้วลองอีกครั้ง',
+      title: isOwner ? 'เครดิตไม่พอสำหรับออกบิล' : 'เครดิตของเจ้าของหอไม่พอ',
+      content: isOwner
+        ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต) ' +
+          'กรุณาเติมเครดิตก่อน แล้วลองอีกครั้ง'
+        : 'บิลทุกใบจะหักจากเครดิตของเจ้าของหอ และขณะนี้เครดิตของเจ้าของหอไม่พอ ' +
+          '(ออกบิลใหม่ใช้ 1 เครดิตต่อห้อง) กรุณาแจ้งเจ้าของหอให้เติมเครดิตก่อน',
       okText: 'รับทราบ',
     })
   }
@@ -586,7 +593,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       if (res.charged) anyCharged = true
       if (res.bill) bills.push(res.bill)
     }
-    if (anyCharged) reloadUser()
+    if (anyCharged) refreshBalance()
     if (bills.length > 0) {
       void message.success(`สร้างบิลสำเร็จ ${bills.length} ห้อง`)
       onGenerated(bills)
@@ -630,12 +637,20 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           type={outOfCredits ? 'error' : 'warning'}
           showIcon
           message={
-            outOfCredits ? 'เครดิตหมด' : `เครดิตใกล้หมด — เหลือ ${credits.toLocaleString('th-TH')}`
+            outOfCredits
+              ? isOwner
+                ? 'เครดิตหมด'
+                : 'เครดิตของเจ้าของหอหมด'
+              : `${isOwner ? 'เครดิตใกล้หมด' : 'เครดิตของเจ้าของหอใกล้หมด'} — เหลือ ${credits.toLocaleString('th-TH')}`
           }
           description={
-            outOfCredits
-              ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่'
-              : 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)'
+            isOwner
+              ? outOfCredits
+                ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่'
+                : 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)'
+              : outOfCredits
+                ? 'บิลทุกใบหักจากเครดิตของเจ้าของหอ — กรุณาแจ้งเจ้าของหอให้เติมเครดิต'
+                : 'บิลทุกใบหักจากเครดิตของเจ้าของหอ (ออกบิลใหม่ใช้ 1 เครดิต/ห้อง)'
           }
         />
       )}
@@ -815,7 +830,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                       if (!(await confirmRoomCharge(room))) return
                       const res = await handleGenerate(room, true)
                       if (res.insufficient) return notifyOutOfCredits()
-                      if (res.charged) reloadUser()
+                      if (res.charged) refreshBalance()
                       if (res.bill) setPreviewBill(res.bill)
                     }}
                     className="!px-0 !text-xs"
@@ -831,7 +846,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                       if (!(await confirmRoomCharge(room))) return
                       const res = await handleGenerate(room)
                       if (res.insufficient) return notifyOutOfCredits()
-                      if (res.charged) reloadUser()
+                      if (res.charged) refreshBalance()
                       if (res.bill) onGenerated([res.bill])
                     }}
                     className="!px-0 !text-xs"
@@ -901,7 +916,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
             bills={[previewBill]}
             onBack={() => setPreviewBill(null)}
             creditPerBill={tpl?.slipVerifyEnabled ? 2 : 1}
-            onCreditsChanged={reloadUser}
+            onCreditsChanged={refreshBalance}
           />
         )}
       </Modal>

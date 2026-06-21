@@ -59,6 +59,8 @@ func main() {
 	lineChatMessageRepo := repositories.NewLineChatMessageRepository(mongo.Database)
 	moveOutRequestRepo := repositories.NewMoveOutRequestRepository(mongo.Database)
 	dueDateRequestRepo := repositories.NewDueDateChangeRequestRepository(mongo.Database)
+	maintenanceRequestRepo := repositories.NewMaintenanceRequestRepository(mongo.Database)
+	maintenanceAttachmentRepo := repositories.NewMaintenanceAttachmentRepository(mongo.Database)
 	billAttachmentRepo := repositories.NewBillAttachmentRepository(mongo.Database)
 	slipVerificationRepo := repositories.NewSlipVerificationRepository(mongo.Database)
 	apartmentMemberRepo := repositories.NewApartmentMemberRepository(mongo.Database)
@@ -118,6 +120,12 @@ func main() {
 	if err := moveOutRequestRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_out_request indexes: %v", err)
 	}
+	if err := maintenanceRequestRepo.EnsureIndexes(ctx); err != nil {
+		log.Fatalf("ensure maintenance_requests indexes: %v", err)
+	}
+	if err := maintenanceAttachmentRepo.EnsureIndexes(ctx); err != nil {
+		log.Fatalf("ensure maintenance_attachments indexes: %v", err)
+	}
 	if err := dueDateRequestRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create due_date_change_request indexes: %v", err)
 	}
@@ -147,6 +155,9 @@ func main() {
 	// nil during the legacy single-owner-only fallback path.
 	apartmentCtrl.Members = apartmentMemberRepo
 	apartmentCtrl.Authz = apartmentAuthz
+	// Owner credit balance stamped onto Get responses (the wallet bills
+	// are charged to) so co-owners/managers see/gate on the right number.
+	apartmentCtrl.Users = userRepo
 	// Full-cascade repos wired so apartment delete sweeps every child
 	// collection — no orphans left behind. All optional; missing ones
 	// log a warning during cascade and continue.
@@ -161,6 +172,8 @@ func main() {
 	apartmentCtrl.LineLinkCodes = lineLinkCodeRepo
 	apartmentCtrl.BillAttachments = billAttachmentRepo
 	apartmentCtrl.MoveOutRequests = moveOutRequestRepo
+	apartmentCtrl.MaintenanceRequests = maintenanceRequestRepo
+	apartmentCtrl.MaintenanceAttachments = maintenanceAttachmentRepo
 	apartmentCtrl.BillReminders = billReminderRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
@@ -235,16 +248,18 @@ func main() {
 	var lineAIHandler *controllers.LineAIHandler
 	if cfg.LLMAPIKey != "" {
 		lineAIHandler = &controllers.LineAIHandler{
-			LLM:          helpers.NewLLMClient(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel),
-			Users:        lineUserRepo,
-			Rooms:        roomRepo,
-			Bills:        billRepo,
-			Apartments:   apartmentRepo,
-			Memory:          lineChatMessageRepo,
-			MoveOuts:        moveOutRequestRepo,
-			DueDateRequests: dueDateRequestRepo,
-			LineSettings:    lineSettingsRepo,
-			BillTemplate:    billTemplateRepo,
+			LLM:               helpers.NewLLMClient(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel),
+			Users:             lineUserRepo,
+			Rooms:             roomRepo,
+			Bills:             billRepo,
+			Apartments:        apartmentRepo,
+			Memory:            lineChatMessageRepo,
+			MoveOuts:          moveOutRequestRepo,
+			DueDateRequests:   dueDateRequestRepo,
+			Maintenance:       maintenanceRequestRepo,
+			MaintenanceImages: maintenanceAttachmentRepo,
+			LineSettings:      lineSettingsRepo,
+			BillTemplate:      billTemplateRepo,
 		}
 		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
@@ -252,6 +267,11 @@ func main() {
 	moveOutRequestCtrl := controllers.NewMoveOutRequestController(moveOutRequestRepo, apartmentRepo, roomRepo, lineSettingsRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can list / approve.
 	moveOutRequestCtrl.Authz = apartmentAuthz
+
+	// Maintenance / repair queue — tenant-initiated via LINE AI (with photos).
+	maintenanceRequestCtrl := controllers.NewMaintenanceRequestController(
+		maintenanceRequestRepo, maintenanceAttachmentRepo, apartmentRepo, lineSettingsRepo)
+	maintenanceRequestCtrl.Authz = apartmentAuthz
 
 	// Due-date change requests — approving rewrites the bill's due date.
 	dueDateRequestCtrl := controllers.NewDueDateChangeRequestController(
@@ -274,6 +294,9 @@ func main() {
 	}
 
 	lineWebhookCtrl := controllers.NewLineWebhookController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, lineWebhookEventRepo, lineAIHandler, slipVerifier)
+	// Non-slip inbound photos become maintenance request attachments.
+	lineWebhookCtrl.Maintenance = maintenanceRequestRepo
+	lineWebhookCtrl.MaintenanceImages = maintenanceAttachmentRepo
 	var slipTestCtrl *controllers.SlipTestController
 	if slipVerifier != nil {
 		slipTestCtrl = controllers.NewSlipTestController(slipVerifier)
@@ -291,28 +314,29 @@ func main() {
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
 	handler := routes.Register(routes.Dependencies{
-		Health:         healthCtrl,
-		Auth:           authCtrl,
-		Apartment:      apartmentCtrl,
-		Credits:        creditsCtrl,
-		Topup:          topupCtrl,
-		Room:           roomCtrl,
-		Finance:        financeCtrl,
-		BillTemplate:   billTemplateCtrl,
-		Bill:           billCtrl,
-		Reservation:    reservationCtrl,
-		MoveInBill:     moveInBillCtrl,
-		MoveOutRequest: moveOutRequestCtrl,
-		DueDateRequest: dueDateRequestCtrl,
-		LineSettings:   lineSettingsCtrl,
-		LineUser:       lineUserCtrl,
-		LineWebhook:    lineWebhookCtrl,
-		BillShare:      billShareCtrl,
-		BillAttachment:  billAttachmentCtrl,
-		SlipTest:        slipTestCtrl,
-		SlipReview:      slipReviewCtrl,
-		ApartmentMember: apartmentMemberCtrl,
-		JWTSecret:      cfg.JWTSecret,
+		Health:             healthCtrl,
+		Auth:               authCtrl,
+		Apartment:          apartmentCtrl,
+		Credits:            creditsCtrl,
+		Topup:              topupCtrl,
+		Room:               roomCtrl,
+		Finance:            financeCtrl,
+		BillTemplate:       billTemplateCtrl,
+		Bill:               billCtrl,
+		Reservation:        reservationCtrl,
+		MoveInBill:         moveInBillCtrl,
+		MoveOutRequest:     moveOutRequestCtrl,
+		DueDateRequest:     dueDateRequestCtrl,
+		MaintenanceRequest: maintenanceRequestCtrl,
+		LineSettings:       lineSettingsCtrl,
+		LineUser:           lineUserCtrl,
+		LineWebhook:        lineWebhookCtrl,
+		BillShare:          billShareCtrl,
+		BillAttachment:     billAttachmentCtrl,
+		SlipTest:           slipTestCtrl,
+		SlipReview:         slipReviewCtrl,
+		ApartmentMember:    apartmentMemberCtrl,
+		JWTSecret:          cfg.JWTSecret,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 

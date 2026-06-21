@@ -5,6 +5,7 @@ import {
   InboxOutlined,
   LogoutOutlined,
   SafetyOutlined,
+  ToolOutlined,
 } from '@ant-design/icons'
 import {
   App as AntApp,
@@ -28,7 +29,9 @@ import {
   type DueDateStatusFilter,
 } from '../lib/dueDateRequests'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
+import { maintenanceRequestsApi } from '../lib/maintenanceRequests'
 import { MoveOutRequestsPage } from './MoveOutRequestsPage'
+import { MaintenanceRequestsView } from './MaintenanceRequestsView'
 
 const { Title, Paragraph } = Typography
 
@@ -246,24 +249,30 @@ function DueDateRequestsView() {
 export function TenantRequestsPage() {
   const { apartment } = useApartmentCtx()
   const apartmentId = apartment?.id ?? ''
-  const [counts, setCounts] = useState<{ moveOut: number; dueDate: number } | null>(null)
+  const [counts, setCounts] = useState<{
+    moveOut: number
+    dueDate: number
+    maintenance: number
+  } | null>(null)
   const [activeKey, setActiveKey] = useState('move-out')
   // Once the owner taps a tab, stop auto-selecting so we don't yank them away.
   const userPickedRef = useRef(false)
 
-  // Default to the tab that actually has pending requests (move-out wins a
-  // tie / when both are empty).
+  // Default to the first tab that has pending requests (move-out wins ties).
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
     Promise.all([
       moveOutRequestsApi.list(apartmentId, 'pending').catch(() => []),
       dueDateRequestsApi.list(apartmentId, 'pending').catch(() => []),
-    ]).then(([mo, dd]) => {
+      maintenanceRequestsApi.list(apartmentId, 'pending').catch(() => []),
+    ]).then(([mo, dd, mt]) => {
       if (!alive) return
-      setCounts({ moveOut: mo.length, dueDate: dd.length })
+      setCounts({ moveOut: mo.length, dueDate: dd.length, maintenance: mt.length })
       if (!userPickedRef.current) {
-        setActiveKey(mo.length === 0 && dd.length > 0 ? 'due-date' : 'move-out')
+        setActiveKey(
+          mo.length ? 'move-out' : dd.length ? 'due-date' : mt.length ? 'maintenance' : 'move-out',
+        )
       }
     })
     return () => {
@@ -312,6 +321,15 @@ export function TenantRequestsPage() {
                 </span>
               ),
               children: <DueDateRequestsView />,
+            },
+            {
+              key: 'maintenance',
+              label: (
+                <span>
+                  <ToolOutlined /> แจ้งซ่อม{counts.maintenance ? ` (${counts.maintenance})` : ''}
+                </span>
+              ),
+              children: <MaintenanceRequestsView />,
             },
           ]}
         />

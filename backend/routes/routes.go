@@ -8,28 +8,29 @@ import (
 )
 
 type Dependencies struct {
-	Health       *controllers.HealthController
-	Auth         *controllers.AuthController
-	Apartment    *controllers.ApartmentController
-	Credits      *controllers.CreditsController
-	Topup        *controllers.TopupController
-	Room         *controllers.RoomController
-	Finance      *controllers.FinanceController
-	BillTemplate *controllers.BillTemplateController
-	Bill         *controllers.BillController
-	Reservation  *controllers.ReservationController
-	MoveInBill   *controllers.MoveInBillController
-	MoveOutRequest  *controllers.MoveOutRequestController
-	DueDateRequest  *controllers.DueDateChangeRequestController
-	LineSettings    *controllers.LineSettingsController
-	LineUser        *controllers.LineUserController
-	LineWebhook     *controllers.LineWebhookController
-	BillShare       *controllers.PublicBillShareController
-	BillAttachment  *controllers.PublicBillAttachmentController
-	SlipTest        *controllers.SlipTestController
-	SlipReview      *controllers.SlipReviewController
-	ApartmentMember *controllers.ApartmentMemberController
-	JWTSecret       string
+	Health             *controllers.HealthController
+	Auth               *controllers.AuthController
+	Apartment          *controllers.ApartmentController
+	Credits            *controllers.CreditsController
+	Topup              *controllers.TopupController
+	Room               *controllers.RoomController
+	Finance            *controllers.FinanceController
+	BillTemplate       *controllers.BillTemplateController
+	Bill               *controllers.BillController
+	Reservation        *controllers.ReservationController
+	MoveInBill         *controllers.MoveInBillController
+	MoveOutRequest     *controllers.MoveOutRequestController
+	DueDateRequest     *controllers.DueDateChangeRequestController
+	MaintenanceRequest *controllers.MaintenanceRequestController
+	LineSettings       *controllers.LineSettingsController
+	LineUser           *controllers.LineUserController
+	LineWebhook        *controllers.LineWebhookController
+	BillShare          *controllers.PublicBillShareController
+	BillAttachment     *controllers.PublicBillAttachmentController
+	SlipTest           *controllers.SlipTestController
+	SlipReview         *controllers.SlipReviewController
+	ApartmentMember    *controllers.ApartmentMemberController
+	JWTSecret          string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -124,6 +125,15 @@ func Register(deps Dependencies) http.Handler {
 		protected("PATCH /api/due-date-requests/{id}/status", deps.DueDateRequest.UpdateStatus)
 	}
 
+	// Maintenance / repair queue — tenant-initiated via the LINE AI assistant
+	// (with optional photos), owner works the status here.
+	if deps.MaintenanceRequest != nil {
+		protected("GET /api/apartments/{apartmentId}/maintenance-requests", deps.MaintenanceRequest.List)
+		protected("PATCH /api/maintenance-requests/{id}/status", deps.MaintenanceRequest.UpdateStatus)
+		protected("GET /api/maintenance-requests/{id}/images", deps.MaintenanceRequest.ListImages)
+		protected("GET /api/maintenance-requests/{id}/images/{attId}", deps.MaintenanceRequest.Image)
+	}
+
 	// LINE channel settings (per apartment).
 	protected("GET /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Get)
 	protected("PUT /api/apartments/{apartmentId}/line-settings", deps.LineSettings.Upsert)
@@ -175,4 +185,3 @@ func Register(deps Dependencies) http.Handler {
 
 	return mux
 }
-

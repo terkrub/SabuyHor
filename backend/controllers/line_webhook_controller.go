@@ -46,6 +46,12 @@ type LineWebhookController struct {
 	// code kick off EasySlip verification + bill-match-and-mark-paid.
 	// nil falls back to the simple "ack and pause AI" path.
 	SlipVerifier *SlipVerifier
+	// Maintenance + MaintenanceImages: when wired, inbound images WITHOUT a
+	// QR code become maintenance photos (the "photo-anytime" repair flow) —
+	// attached to the tenant's open request, or held as an orphan for the AI
+	// to file against. nil keeps the original silent-drop behaviour.
+	Maintenance       *repositories.MaintenanceRequestRepository
+	MaintenanceImages *repositories.MaintenanceAttachmentRepository
 }
 
 func NewLineWebhookController(
@@ -74,11 +80,11 @@ type lineWebhookBody struct {
 }
 
 type lineWebhookEvent struct {
-	Type           string              `json:"type"` // follow / unfollow / message / etc.
-	ReplyToken     string              `json:"replyToken,omitempty"`
-	Source         lineWebhookSource   `json:"source"`
-	Timestamp      int64               `json:"timestamp"`
-	Message        *lineWebhookMessage `json:"message,omitempty"`
+	Type       string              `json:"type"` // follow / unfollow / message / etc.
+	ReplyToken string              `json:"replyToken,omitempty"`
+	Source     lineWebhookSource   `json:"source"`
+	Timestamp  int64               `json:"timestamp"`
+	Message    *lineWebhookMessage `json:"message,omitempty"`
 	// WebhookEventID is LINE's unique ID for each event. Same ID is reused
 	// when LINE redelivers the event, which we dedup against in `Handle`.
 	WebhookEventID string `json:"webhookEventId,omitempty"`
@@ -332,6 +338,10 @@ func (c *LineWebhookController) runImageQRDetect(
 		apartmentID.Hex(), lineUserID, messageID, hasQR, len(payload))
 
 	if !hasQR {
+		// Not a payment slip → treat as a maintenance photo (photo-anytime
+		// repair flow). Stored + attached to an open request, or held as an
+		// orphan the AI links when the tenant describes the issue.
+		c.handleMaintenanceImage(ctx, client, ownerID, apartmentID, lineUserID, data, mime)
 		return
 	}
 
@@ -383,6 +393,76 @@ func (c *LineWebhookController) runImageQRDetect(
 		log.Printf("image ack push error apartment=%s line=%s: %v",
 			apartmentID.Hex(), lineUserID, err)
 	}
+}
+
+// handleMaintenanceImage stores a non-slip tenant photo for the maintenance
+// flow. If the tenant has a recently-active open request, the photo attaches
+// to it directly; otherwise it's held as an "orphan" and the tenant is asked
+// what's wrong so the AI can file a request (which links the orphan). Only
+// room-linked tenants are served — the owner needs a room to assign work to.
+func (c *LineWebhookController) handleMaintenanceImage(
+	ctx context.Context,
+	client *helpers.LineClient,
+	ownerID, apartmentID bson.ObjectID,
+	lineUserID string,
+	data []byte, mime string,
+) {
+	if c.Maintenance == nil || c.MaintenanceImages == nil {
+		return // feature not wired → original silent-drop behaviour
+	}
+	if !strings.HasPrefix(mime, "image/") {
+		return
+	}
+	// Belt-and-suspenders: LINE already caps content at 10MB, but never trust
+	// the upstream blindly before persisting bytes.
+	if len(data) > 10<<20 {
+		log.Printf("maintenance image too large (%d bytes) apartment=%s line=%s", len(data), apartmentID.Hex(), lineUserID)
+		return
+	}
+	user, err := c.Users.Get(ctx, apartmentID, lineUserID)
+	if err != nil || user == nil || user.RoomID == nil {
+		return // unlinked tenant — nowhere to assign the work
+	}
+
+	att := &models.MaintenanceAttachment{
+		OwnerID:     ownerID,
+		ApartmentID: apartmentID,
+		RoomID:      *user.RoomID,
+		LineUserID:  lineUserID,
+		MimeType:    mime,
+		Data:        data,
+	}
+
+	// Any open (pending/in_progress) request → attach the photo to it; the
+	// tenant is adding evidence to an unresolved issue. No recency gate — an
+	// open request is open however long ago the owner last touched it. A DB
+	// error falls through to the orphan path so the photo is never lost.
+	open, openErr := c.Maintenance.GetLatestOpenByLineUser(ctx, apartmentID, lineUserID)
+	if openErr != nil {
+		log.Printf("maintenance open-lookup error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, openErr)
+	}
+	if open != nil {
+		att.MaintenanceRequestID = open.ID
+		if _, err := c.MaintenanceImages.Create(ctx, att); err != nil {
+			log.Printf("maintenance image store error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
+			return
+		}
+		if incErr := c.Maintenance.IncImageCount(ctx, open.ID, 1); incErr != nil {
+			log.Printf("maintenance image-count error req=%s: %v", open.ID.Hex(), incErr)
+		}
+		reply := "ได้รับรูปแล้วค่ะ 📷 แนบกับเรื่องแจ้งซ่อมห้อง " + open.RoomNumber + " เรียบร้อยค่ะ"
+		_ = client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)})
+		return
+	}
+
+	// Orphan: store unlinked, ask what's wrong. The AI's create_maintenance_request
+	// links it when the tenant describes the issue.
+	if _, err := c.MaintenanceImages.Create(ctx, att); err != nil {
+		log.Printf("maintenance orphan image store error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
+		return
+	}
+	reply := "ได้รับรูปแล้วค่ะ 📷 ต้องการแจ้งซ่อมเรื่องอะไรคะ พิมพ์บอกปัญหาได้เลยค่ะ"
+	_ = client.Push(ctx, lineUserID, []helpers.LineMessage{helpers.LineTextMessage(reply)})
 }
 
 func (c *LineWebhookController) tryLink(

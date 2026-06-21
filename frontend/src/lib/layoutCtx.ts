@@ -20,6 +20,11 @@ export type ApartmentOutletCtx = {
   user: StoredUser
   apartment: Apartment | null
   apartments: Apartment[]
+  /** The apartment owner's credit balance — the wallet bills are charged
+   *  to (whoever acts). Pages should show + gate billing on this, not the
+   *  signed-in user's own credits. Falls back to the user's own balance
+   *  on legacy responses that don't carry it. */
+  ownerCredits: number
   /** Re-fetch the current apartment (e.g. after editing its details). */
   reloadApartment: () => void
   /** Re-fetch the signed-in profile (e.g. after a bill-creation credit

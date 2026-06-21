@@ -2,11 +2,11 @@
 // assistant. Speaks the OpenAI Chat Completions wire format, which is the
 // de facto industry standard. Tested against:
 //
-//   • Typhoon (Thai-tuned, free tier)  — https://api.opentyphoon.ai/v1
-//   • Groq (free, fast)                 — https://api.groq.com/openai/v1
-//   • OpenAI                            — https://api.openai.com/v1
-//   • Anthropic Claude (compat layer)   — https://api.anthropic.com/v1
-//   • Self-hosted Ollama                — http://host:11434/v1
+//   - Typhoon (Thai-tuned, free tier)  — https://api.opentyphoon.ai/v1
+//   - Groq (free, fast)                 — https://api.groq.com/openai/v1
+//   - OpenAI                            — https://api.openai.com/v1
+//   - Anthropic Claude (compat layer)   — https://api.anthropic.com/v1
+//   - Self-hosted Ollama                — http://host:11434/v1
 //
 // Switching providers is a base-URL + model-name change. Code stays the same.
 //
@@ -96,10 +96,14 @@ func (c *LLMClient) RunAgent(
 	declarations []LLMFunctionDeclaration,
 	handlers map[string]LLMToolHandler,
 	maxIter int,
-) (string, error) {
+) (string, []string, error) {
 	if maxIter <= 0 {
 		maxIter = 4
 	}
+	// calledTools records every tool name invoked across the loop so the
+	// caller can tell whether a write actually happened (vs the model just
+	// claiming "saved" in text without calling the function).
+	var calledTools []string
 
 	messages := []llmMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -131,10 +135,10 @@ func (c *LLMClient) RunAgent(
 	for iter := 0; iter < maxIter; iter++ {
 		resp, err := c.complete(ctx, messages, tools)
 		if err != nil {
-			return "", err
+			return "", calledTools, err
 		}
 		if len(resp.Choices) == 0 {
-			return "", errors.New("llm: empty response (no choices)")
+			return "", calledTools, errors.New("llm: empty response (no choices)")
 		}
 		assistant := resp.Choices[0].Message
 
@@ -142,9 +146,9 @@ func (c *LLMClient) RunAgent(
 		if len(assistant.ToolCalls) == 0 {
 			final := strings.TrimSpace(assistant.Content)
 			if final == "" {
-				return "", errors.New("llm: model returned no text and no tool calls")
+				return "", calledTools, errors.New("llm: model returned no text and no tool calls")
 			}
-			return final, nil
+			return final, calledTools, nil
 		}
 
 		// Append the assistant turn (with the tool_calls array) so the
@@ -157,6 +161,7 @@ func (c *LLMClient) RunAgent(
 		// into what the AI is actually doing — invaluable when debugging
 		// "the bot said it saved but nothing's in the DB".
 		for _, tc := range assistant.ToolCalls {
+			calledTools = append(calledTools, tc.Function.Name)
 			result := executeTool(ctx, tc, handlers)
 			payload, err := json.Marshal(result)
 			if err != nil {
@@ -176,7 +181,7 @@ func (c *LLMClient) RunAgent(
 		}
 	}
 
-	return "", fmt.Errorf("llm: max iterations (%d) reached without final reply", maxIter)
+	return "", calledTools, fmt.Errorf("llm: max iterations (%d) reached without final reply", maxIter)
 }
 
 // executeTool runs a single tool call and returns a value safe to JSON-
@@ -225,7 +230,11 @@ func (c *LLMClient) complete(
 	if c.APIKey == "" {
 		return nil, errors.New("llm: API key not configured")
 	}
-	temp := 0.4
+	// Low temperature: this is a tool-following assistant that must obey a
+	// 2-step confirm protocol + structured formatting. 0.1 keeps it as
+	// consistent as possible (reliably fires functions on "ยืนยัน", stable
+	// formatting) while staying natural enough for short Thai replies.
+	temp := 0.1
 	maxTok := 1024
 	body := llmRequest{
 		Model:       c.Model,

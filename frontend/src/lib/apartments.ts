@@ -32,6 +32,12 @@ export type Apartment = {
    *  Frontend uses this — NOT a comparison against ownerId — to decide
    *  what UI to render. Empty/undefined for legacy responses. */
   myRole?: ApartmentRole
+  /** The apartment OWNER's current credit balance — the wallet that bill
+   *  creation and LINE sends are charged against, whoever acts. Use THIS
+   *  (not the signed-in user's own credits) to show + gate billing inside
+   *  an apartment, so co-owners/managers see the right number. Undefined
+   *  on legacy responses (fall back to the user's own balance). */
+  ownerCredits?: number
 }
 
 /** Convenience predicates used across pages — keeps the role checks
