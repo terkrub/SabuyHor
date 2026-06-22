@@ -30,7 +30,9 @@ type Dependencies struct {
 	SlipTest           *controllers.SlipTestController
 	SlipReview         *controllers.SlipReviewController
 	ApartmentMember    *controllers.ApartmentMemberController
+	Admin              *controllers.AdminController
 	JWTSecret          string
+	AdminEmails        string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -176,6 +178,20 @@ func Register(deps Dependencies) http.Handler {
 		protected("POST /api/apartments/{apartmentId}/members", deps.ApartmentMember.Add)
 		protected("PATCH /api/apartments/{apartmentId}/members/{memberId}", deps.ApartmentMember.UpdateRole)
 		protected("DELETE /api/apartments/{apartmentId}/members/{memberId}", deps.ApartmentMember.Remove)
+	}
+
+	// Platform admin back-office — behind RequireAuth AND the admin allowlist.
+	if deps.Admin != nil {
+		adminGate := middleware.RequireAdmin(deps.AdminEmails)
+		admin := func(pattern string, h http.HandlerFunc) {
+			mux.Handle(pattern, auth(adminGate(h)))
+		}
+		admin("GET /api/admin/overview", deps.Admin.Overview)
+		admin("GET /api/admin/users", deps.Admin.ListUsers)
+		admin("GET /api/admin/users/{id}", deps.Admin.GetUser)
+		admin("POST /api/admin/users/{id}/credits", deps.Admin.AdjustCredits)
+		admin("GET /api/admin/config", deps.Admin.GetConfig)
+		admin("PUT /api/admin/config", deps.Admin.UpdateConfig)
 	}
 
 	// PUBLIC routes (no JWT) — auth comes from per-request signature/token.

@@ -7,6 +7,9 @@ export type StoredUser = {
   email: string
   role: string
   credits: number
+  /** True when this account is in the platform ADMIN_EMAILS allowlist —
+   *  reveals the /admin back-office. */
+  isAdmin?: boolean
 }
 
 export const authStorage = {

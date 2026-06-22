@@ -11,7 +11,8 @@
       "name": "backend",
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "cd backend && go run ./cmd/server"],
-      "port": 8081
+      "port": 8081,
+      "autoPort": false
     },
     {
       "name": "preview-dist",

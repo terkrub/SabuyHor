@@ -196,6 +196,7 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 		Amount:       credits,
 		BalanceAfter: balance,
 		Ref:          ref,
+		Baht:         pkg.Amount, // THB actually paid → exact revenue on the admin dashboard
 		Reason:       fmt.Sprintf("เติมเครดิต ฿%d (+%d%% โบนัส)", pkg.Amount, pkg.BonusPct),
 	})
 	if recErr != nil {

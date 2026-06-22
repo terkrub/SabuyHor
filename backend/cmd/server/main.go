@@ -43,6 +43,7 @@ func main() {
 	userRepo := repositories.NewUserRepository(mongo.Database)
 	apartmentRepo := repositories.NewApartmentRepository(mongo.Database)
 	creditsTxRepo := repositories.NewCreditTransactionRepository(mongo.Database)
+	serviceConfigRepo := repositories.NewServiceConfigRepository(mongo.Database)
 	roomRepo := repositories.NewRoomRepository(mongo.Database)
 	financeRepo := repositories.NewFinanceRepository(mongo.Database)
 	billTemplateRepo := repositories.NewBillTemplateRepository(mongo.Database)
@@ -74,6 +75,12 @@ func main() {
 	}
 	if err := creditsTxRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create credit_transactions indexes: %v", err)
+	}
+	if err := serviceConfigRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create service_config indexes: %v", err)
+	}
+	if err := serviceConfigRepo.EnsureSeed(ctx); err != nil {
+		log.Printf("warning: cannot seed service_config: %v", err)
 	}
 	if err := roomRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create room indexes: %v", err)
@@ -144,6 +151,7 @@ func main() {
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
+	authCtrl.AdminEmails = cfg.AdminEmails
 	// Chokepoint authz helper — single source of truth for "can this
 	// user touch this apartment?". Wired into every apartment-scoped
 	// controller below as Phase 2 lands.
@@ -217,9 +225,10 @@ func main() {
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
 	billCtrl.Authz = apartmentAuthz
-	// Credit charge on fresh bill creation (1 credit per room-month, owner's pool).
+	// Credit charge on fresh bill creation (owner's pool; rate from service config).
 	billCtrl.Users = userRepo
 	billCtrl.CreditsTx = creditsTxRepo
+	billCtrl.ServiceCfg = serviceConfigRepo
 	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage reservations.
 	reservationCtrl.Authz = apartmentAuthz
@@ -237,6 +246,7 @@ func main() {
 	lineUserCtrl.Templates = billTemplateRepo
 	lineUserCtrl.Accounts = userRepo
 	lineUserCtrl.CreditsTx = creditsTxRepo
+	lineUserCtrl.ServiceCfg = serviceConfigRepo
 
 	// Optional: wire up the LLM-powered LINE AI assistant. When
 	// LLM_API_KEY is unset the handler is nil and the webhook falls back
@@ -313,6 +323,19 @@ func main() {
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
+	// Platform admin back-office (gated by the ADMIN_EMAILS allowlist).
+	adminCtrl := &controllers.AdminController{
+		Users:       userRepo,
+		CreditsTx:   creditsTxRepo,
+		TopupConfig: topupConfigRepo,
+		ServiceCfg:  serviceConfigRepo,
+		EasySlipOn:  cfg.EasySlipAPIKey != "",
+		AdminEmails: cfg.AdminEmails,
+	}
+	if cfg.AdminEmails != "" {
+		log.Printf("platform admin enabled for: %s", cfg.AdminEmails)
+	}
+
 	handler := routes.Register(routes.Dependencies{
 		Health:             healthCtrl,
 		Auth:               authCtrl,
@@ -336,7 +359,9 @@ func main() {
 		SlipTest:           slipTestCtrl,
 		SlipReview:         slipReviewCtrl,
 		ApartmentMember:    apartmentMemberCtrl,
+		Admin:              adminCtrl,
 		JWTSecret:          cfg.JWTSecret,
+		AdminEmails:        cfg.AdminEmails,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 

@@ -46,6 +46,9 @@ type LineUserController struct {
 	Templates *repositories.BillTemplateRepository
 	Accounts  *repositories.UserRepository
 	CreditsTx *repositories.CreditTransactionRepository
+	// ServiceCfg supplies the LINE-send credit cost (admin-configurable). When
+	// nil it falls back to 1 / 2 (the historical defaults).
+	ServiceCfg *repositories.ServiceConfigRepository
 	// Authz is the multi-user chokepoint. When set, resolveApartment
 	// allows Owner / CoOwner / Manager access. When nil it falls back
 	// to legacy owner-only. Wired from main.go after construction.
@@ -338,12 +341,18 @@ type SendBillRequest struct {
 func (c *LineUserController) sendLineCreditCost(
 	ctx context.Context, ownerID, apartmentID bson.ObjectID,
 ) int {
-	if c.Templates != nil {
-		if tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID); err == nil && tpl != nil && tpl.SlipVerifyEnabled {
-			return 2
+	base, verified := 1, 2 // historical defaults
+	if c.ServiceCfg != nil {
+		if svc, err := c.ServiceCfg.Get(ctx); err == nil {
+			base, verified = int(svc.LineSendCharge), int(svc.LineSendVerifiedCharge)
 		}
 	}
-	return 1
+	if c.Templates != nil {
+		if tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID); err == nil && tpl != nil && tpl.SlipVerifyEnabled {
+			return verified
+		}
+	}
+	return base
 }
 
 // chargeSendLine charges the apartment owner for sending a bill to LINE.

@@ -32,7 +32,11 @@ type CreditTransaction struct {
 	// stay free. Two racing requests can't double-charge either (enforced by a
 	// unique partial index on {user_id, ref} over charge rows). Topup / refund /
 	// bonus rows leave it empty.
-	Ref       string    `bson:"ref,omitempty" json:"ref,omitempty"`
+	Ref string `bson:"ref,omitempty" json:"ref,omitempty"`
+	// Baht is the THB actually paid for a top-up (so the admin dashboard can
+	// report revenue exactly, since bonus makes credits > THB). Only set on
+	// paid top-up rows; 0/absent elsewhere.
+	Baht      int64     `bson:"baht,omitempty" json:"baht,omitempty"`
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 }
 

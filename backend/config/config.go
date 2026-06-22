@@ -47,6 +47,10 @@ type Config struct {
 	EasySlipAPIKey string
 	// EasySlipBaseURL — default points at EasySlip's production endpoint.
 	EasySlipBaseURL string
+	// AdminEmails is a comma-separated allowlist of accounts that may access
+	// the platform admin back-office (/api/admin/*). Empty = no admins (the
+	// admin routes return 403 for everyone). e.g. "you@example.com,ops@example.com".
+	AdminEmails string
 }
 
 func Load() (*Config, error) {
@@ -72,6 +76,7 @@ func Load() (*Config, error) {
 		LLMModel:        getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
 		EasySlipAPIKey:  getEnv("EASYSLIP_API_KEY", ""),
 		EasySlipBaseURL: getEnv("EASYSLIP_BASE_URL", "https://developer.easyslip.com/api/v1"),
+		AdminEmails:     getEnv("ADMIN_EMAILS", ""),
 	}
 
 	if cfg.JWTSecret == "" {

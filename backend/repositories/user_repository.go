@@ -3,6 +3,8 @@ package repositories
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -88,6 +90,53 @@ func (r *UserRepository) ListByIDs(ctx context.Context, ids []bson.ObjectID) ([]
 		out = append(out, u)
 	}
 	return out, cur.Err()
+}
+
+// Count returns the total number of users (platform-wide). Admin dashboard.
+func (r *UserRepository) Count(ctx context.Context) (int64, error) {
+	return r.coll.CountDocuments(ctx, bson.M{})
+}
+
+// CountCreatedSince counts users registered at or after `since`. Admin dashboard
+// ("new users this month").
+func (r *UserRepository) CountCreatedSince(ctx context.Context, since time.Time) (int64, error) {
+	return r.coll.CountDocuments(ctx, bson.M{"created_at": bson.M{"$gte": since}})
+}
+
+// List returns a page of users (newest first), optionally filtered by a
+// case-insensitive substring match on name or email, plus the total match
+// count. Admin users screen.
+func (r *UserRepository) List(ctx context.Context, q string, skip, limit int64) ([]models.User, int64, error) {
+	filter := bson.M{}
+	if q = strings.TrimSpace(q); q != "" {
+		rx := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
+		filter["$or"] = []bson.M{{"full_name": rx}, {"email": rx}}
+	}
+	total, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	opts := options.Find().
+		SetSort(bson.D{{Key: "created_at", Value: -1}}).
+		SetSkip(skip).
+		SetLimit(limit)
+	cur, err := r.coll.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]models.User, 0)
+	for cur.Next(ctx) {
+		var u models.User
+		if err := cur.Decode(&u); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, total, cur.Err()
 }
 
 func (r *UserRepository) Create(ctx context.Context, u *models.User) error {

@@ -2,6 +2,7 @@ import { App as AntApp } from 'antd'
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AccountLayout } from './components/AccountLayout'
+import { AdminLayout } from './components/AdminLayout'
 import { ApartmentLayout } from './components/ApartmentLayout'
 import { PageLoader } from './components/PageLoader'
 import { ProtectedRoute } from './components/ProtectedRoute'
@@ -82,6 +83,17 @@ const LoginPage = lazy(() =>
 const RegisterPage = lazy(() =>
   import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })),
 )
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({
+    default: m.AdminDashboardPage,
+  })),
+)
+const AdminUsersPage = lazy(() =>
+  import('./pages/AdminUsersPage').then((m) => ({ default: m.AdminUsersPage })),
+)
+const AdminConfigPage = lazy(() =>
+  import('./pages/AdminConfigPage').then((m) => ({ default: m.AdminConfigPage })),
+)
 
 function App() {
   return (
@@ -132,6 +144,14 @@ function App() {
                 <Route path="slip-test" element={<SlipTestPage />} />
                 <Route path="slip-review" element={<SlipReviewPage />} />
                 <Route path="members" element={<MembersPage />} />
+              </Route>
+
+              {/* Platform back-office — gated by the user's isAdmin flag inside
+                  AdminLayout (and independently by the backend allowlist). */}
+              <Route element={<AdminLayout />}>
+                <Route path="/admin" element={<AdminDashboardPage />} />
+                <Route path="/admin/users" element={<AdminUsersPage />} />
+                <Route path="/admin/config" element={<AdminConfigPage />} />
               </Route>
             </Route>
 

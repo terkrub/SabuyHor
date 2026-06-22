@@ -17,6 +17,16 @@ type AuthController struct {
 	JWTSecret      string
 	JWTTTL         time.Duration
 	StarterCredits int64
+	// AdminEmails is the platform-admin allowlist; used to stamp isAdmin onto
+	// the public user so the SPA can reveal the admin section. Set from main.go.
+	AdminEmails string
+}
+
+// publicUser stamps the platform-admin flag onto the user's public projection.
+func (a *AuthController) publicUser(u *models.User) models.PublicUser {
+	pub := u.Public()
+	pub.IsAdmin = helpers.IsPlatformAdmin(u.Email, a.AdminEmails)
+	return pub
 }
 
 func NewAuthController(
@@ -135,7 +145,7 @@ func (a *AuthController) Me(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบผู้ใช้", "user_not_found")
 		return
 	}
-	helpers.WriteJSON(w, http.StatusOK, user.Public())
+	helpers.WriteJSON(w, http.StatusOK, a.publicUser(user))
 }
 
 func (a *AuthController) writeAuthResponse(w http.ResponseWriter, status int, user *models.User) {
@@ -146,6 +156,6 @@ func (a *AuthController) writeAuthResponse(w http.ResponseWriter, status int, us
 	}
 	helpers.WriteJSON(w, status, models.AuthResponse{
 		Token: token,
-		User:  user.Public(),
+		User:  a.publicUser(user),
 	})
 }

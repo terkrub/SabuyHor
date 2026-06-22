@@ -6,16 +6,17 @@ import { logout } from '../lib/auth'
 import { useAuthCtx, type AuthOutletCtx } from '../lib/layoutCtx'
 import { BrandText } from './BrandText'
 
-const navItems = [
-  { to: '/apartments', label: 'หอพักของฉัน', end: false },
-  { to: '/dashboard', label: 'แดชบอร์ดรวม', end: true },
-]
-
 /** Account-level shell — a light top bar over the cross-apartment Dashboard and
  *  the apartment picker. Apartment-scoped pages use ApartmentLayout instead. */
 export function AccountLayout() {
   const { user, reloadUser } = useAuthCtx()
   const navigate = useNavigate()
+
+  const navItems = [
+    { to: '/apartments', label: 'หอพักของฉัน', end: false },
+    { to: '/dashboard', label: 'แดชบอร์ดรวม', end: true },
+    ...(user.isAdmin ? [{ to: '/admin', label: 'ผู้ดูแลระบบ', end: false }] : []),
+  ]
 
   function handleLogout() {
     logout()

@@ -33,6 +33,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
+import { fileToDataUrl, resizeImage } from '../lib/imageUpload'
 import { useApartmentCtx } from '../lib/layoutCtx'
 import { extractPromptPayFromDataUrl } from '../lib/promptpay'
 import {
@@ -220,36 +221,6 @@ const thb = new Intl.NumberFormat('th-TH', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 })
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result as string)
-    reader.onerror = reject
-    reader.readAsDataURL(file)
-  })
-}
-
-function resizeImage(dataUrl: string, maxW = 200, maxH = 200): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image()
-    img.onload = () => {
-      let w = img.width, h = img.height
-      if (w > maxW || h > maxH) {
-        const r = Math.min(maxW / w, maxH / h)
-        w = Math.round(w * r)
-        h = Math.round(h * r)
-      }
-      const c = document.createElement('canvas')
-      c.width = w; c.height = h
-      c.getContext('2d')!.drawImage(img, 0, 0, w, h)
-      resolve(c.toDataURL('image/png', 0.85))
-    }
-    img.src = dataUrl
-  })
-}
 
 // ─── Component ──────────────────────────────────────────────────────────────
 

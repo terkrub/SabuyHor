@@ -58,3 +58,21 @@ func (r *TopupConfigRepository) Get(ctx context.Context) (*models.TopupConfig, e
 	}
 	return &cfg, nil
 }
+
+// Update writes the receiving account + packages (upserting the single row).
+// Caller is responsible for validating the inputs.
+func (r *TopupConfigRepository) Update(ctx context.Context, cfg *models.TopupConfig) error {
+	_, err := r.coll.UpdateOne(ctx,
+		bson.M{"key": "default"},
+		bson.M{"$set": bson.M{
+			"key":                    "default",
+			"receiving_promptpay_id": cfg.ReceivingPromptPayID,
+			"receiving_name":         cfg.ReceivingName,
+			"receiving_qr_data_url":  cfg.ReceivingQRDataURL,
+			"packages":               cfg.Packages,
+			"updated_at":             time.Now().UTC(),
+		}},
+		options.UpdateOne().SetUpsert(true),
+	)
+	return err
+}
