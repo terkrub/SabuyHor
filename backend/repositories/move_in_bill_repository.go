@@ -14,6 +14,8 @@ import (
 
 type MoveInBillRepository struct {
 	coll *mongo.Collection
+	// Assets hydrates the deduped logo on read (see BillRepository.Assets).
+	Assets *BillAssetRepository
 }
 
 func NewMoveInBillRepository(db *mongo.Database) *MoveInBillRepository {
@@ -55,6 +57,12 @@ func (r *MoveInBillRepository) Create(ctx context.Context, b *models.MoveInBill)
 	return nil
 }
 
+// hydrate fills the deduped logo into a move-in bill's snapshot (no-op for old
+// inline bills or when Assets is unset). Called by every read path.
+func (r *MoveInBillRepository) hydrate(ctx context.Context, b *models.MoveInBill) {
+	hydrateLogo(ctx, r.Assets, b.TemplateSnapshot.LogoAssetID, &b.TemplateSnapshot.LogoDataURL)
+}
+
 func (r *MoveInBillRepository) GetByID(
 	ctx context.Context,
 	ownerID, id bson.ObjectID,
@@ -67,6 +75,7 @@ func (r *MoveInBillRepository) GetByID(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -84,6 +93,7 @@ func (r *MoveInBillRepository) GetByIDPublic(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -104,6 +114,7 @@ func (r *MoveInBillRepository) GetByIDUnscoped(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -127,6 +138,7 @@ func (r *MoveInBillRepository) ListByApartment(
 		if err := cur.Decode(&b); err != nil {
 			return nil, err
 		}
+		r.hydrate(ctx, &b)
 		out = append(out, b)
 	}
 	return out, cur.Err()
@@ -153,6 +165,7 @@ func (r *MoveInBillRepository) UpdateStatus(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 

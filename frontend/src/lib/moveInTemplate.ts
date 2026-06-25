@@ -32,7 +32,7 @@ export type MoveInTemplate = {
   deductionItems: BillItem[]
 }
 
-const STORAGE_PREFIX = 'sabuyhor.moveInTemplate.'
+const STORAGE_PREFIX = 'sabaihor.moveInTemplate.'
 
 export const DEFAULT_MOVE_IN_TEMPLATE: MoveInTemplate = {
   title: 'บิลแรกเข้า',

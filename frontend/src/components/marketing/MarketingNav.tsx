@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import sabaiHorMark from '../../img/SabaiHorMark.png'
+import { authStorage } from '../../lib/authStorage'
 import { BrandText } from '../BrandText'
 import { GoldButton } from './GoldButton'
 
@@ -15,6 +17,11 @@ const NAV_LINKS = [
  * solid navy once scrolled past it (the effect lives in MarketingShell).
  */
 export function MarketingNav() {
+  // Reflect the signed-in state so a logged-in owner who opens the help/blog
+  // pages doesn't see "เข้าสู่ระบบ / เริ่มฟรี" and think they've been logged out.
+  // (Read once on mount; the prerendered snapshot has no token → shows the
+  // marketing CTAs, which is what new visitors should see.)
+  const [loggedIn] = useState(() => !!authStorage.getToken())
   return (
     <header className="sticky top-3 z-40 px-3 sm:top-4 sm:px-4">
       <div
@@ -39,18 +46,26 @@ export function MarketingNav() {
           ))}
         </nav>
         <div className="flex items-center gap-1.5">
-          <Link
-            to="/login"
-            className="hidden rounded-full px-4 py-2 text-sm font-semibold !text-white/90 transition hover:!bg-white/10 hover:!text-white sm:inline-block"
-          >
-            เข้าสู่ระบบ
-          </Link>
-          <GoldButton to="/register" className="px-5 py-2 text-sm">
-            เริ่มฟรี
-            <span className="ml-2 rounded-full bg-[#06c755] px-1.5 py-0.5 text-[10px] font-semibold text-white">
-              500 เครดิต
-            </span>
-          </GoldButton>
+          {loggedIn ? (
+            <GoldButton to="/dashboard" className="px-5 py-2 text-sm">
+              ไปที่แดชบอร์ด
+            </GoldButton>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className="hidden rounded-full px-4 py-2 text-sm font-semibold !text-white/90 transition hover:!bg-white/10 hover:!text-white sm:inline-block"
+              >
+                เข้าสู่ระบบ
+              </Link>
+              <GoldButton to="/register" className="px-5 py-2 text-sm">
+                เริ่มฟรี
+                <span className="ml-2 rounded-full bg-[#06c755] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  500 เครดิต
+                </span>
+              </GoldButton>
+            </>
+          )}
         </div>
       </div>
     </header>

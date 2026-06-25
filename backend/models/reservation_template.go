@@ -96,6 +96,7 @@ type ReservationTemplateSnapshot struct {
 	Address           string `bson:"address"             json:"address"`
 	ContactLine       string `bson:"contact_line"        json:"contactLine"`
 	LogoDataURL       string `bson:"logo_data_url"       json:"logoDataUrl"`
+	LogoAssetID       string `bson:"logo_asset_id,omitempty" json:"logoAssetId,omitempty"`
 	LogoSize          int    `bson:"logo_size"           json:"logoSize"`
 	BankAccountName   string `bson:"bank_account_name"   json:"bankAccountName"`
 	BankAccountNumber string `bson:"bank_account_number" json:"bankAccountNumber"`

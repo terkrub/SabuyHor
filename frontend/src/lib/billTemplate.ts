@@ -78,7 +78,7 @@ export type BillTemplate = {
   items: BillItem[]
 }
 
-const STORAGE_PREFIX = 'sabuyhor.billTemplate.'
+const STORAGE_PREFIX = 'sabaihor.billTemplate.'
 
 export const DEFAULT_BILL_TEMPLATE: BillTemplate = {
   title: 'ใบแจ้งหนี้/ใบเสร็จรับเงิน',

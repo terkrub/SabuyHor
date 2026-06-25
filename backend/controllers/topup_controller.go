@@ -122,24 +122,31 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "ไฟล์สลิปไม่ถูกต้อง (รองรับ PNG/JPEG)", "invalid_image")
 		return
 	}
-	payload, hasQR, err := helpers.DetectQRCode(raw, mime)
-	if err != nil || !hasQR {
-		helpers.WriteError(w, http.StatusUnprocessableEntity,
-			"อ่าน QR ในสลิปไม่ได้ กรุณาใช้สลิปที่มี QR ชัดเจน", "no_qr")
-		return
+	// 2. Verify with EasySlip. Try the decoded QR payload first (fast); if the
+	//    slip has no readable QR or EasySlip can't verify it (often a blurry /
+	//    cropped / chat-compressed verification QR), fall back to uploading the
+	//    whole image, which EasySlip is more tolerant of.
+	payload, hasQR, _ := helpers.DetectQRCode(raw, mime)
+	var slip *helpers.SlipData
+	var qrErr error
+	if hasQR {
+		slip, qrErr = c.EasySlip.VerifyByQR(ctx, payload)
 	}
-
-	// 2. Verify with EasySlip.
-	slip, err := c.EasySlip.VerifyByQR(ctx, payload)
-	if err != nil {
-		code := "easyslip_failed"
-		var esErr *helpers.EasySlipError
-		if errors.As(err, &esErr) && esErr.Code != "" {
-			code = esErr.Code
+	if !hasQR || qrErr != nil {
+		var imgErr error
+		slip, imgErr = c.EasySlip.VerifyByImage(ctx, raw, mime)
+		if imgErr != nil {
+			code := "easyslip_failed"
+			var esErr *helpers.EasySlipError
+			if errors.As(imgErr, &esErr) && esErr.Code != "" {
+				code = esErr.Code
+			}
+			log.Printf("[topup] slip verify failed user=%v amount=%d hasQR=%t qrErr=%v imgErr=%v code=%s",
+				userID, req.Amount, hasQR, qrErr, imgErr, code)
+			helpers.WriteError(w, http.StatusUnprocessableEntity,
+				"ตรวจสอบสลิปไม่สำเร็จ กรุณาใช้สลิปต้นฉบับจากแอปธนาคาร (ไม่ใช่ภาพที่ครอป/ส่งผ่านแชท)", code)
+			return
 		}
-		helpers.WriteError(w, http.StatusUnprocessableEntity,
-			"ตรวจสอบสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้งหลังธนาคารอัปเดต", code)
-		return
 	}
 
 	slipAmount := slip.Amount.Local.Amount
@@ -162,6 +169,11 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 		AccountNameEN: cfg.ReceivingName,
 	})
 	if !verRes.Valid {
+		log.Printf("[topup] wrong_receiver user=%v reason=%q | slip→ nameTH=%q nameEN=%q bankAcct=%q proxy=%q bankID=%q | config→ promptpay=%q name=%q",
+			userID, verRes.Reason,
+			slip.Receiver.Account.Name.TH, slip.Receiver.Account.Name.EN,
+			slip.Receiver.Account.Bank.Account, slip.Receiver.Account.Proxy.Account, slip.Receiver.Bank.ID,
+			cfg.ReceivingPromptPayID, cfg.ReceivingName)
 		helpers.WriteError(w, http.StatusUnprocessableEntity,
 			"สลิปนี้ไม่ได้โอนเข้าบัญชีสำหรับเติมเครดิต", "wrong_receiver")
 		return

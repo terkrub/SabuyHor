@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,10 +14,9 @@ import (
 type CreditsController struct {
 	Users     *repositories.UserRepository
 	CreditsTx *repositories.CreditTransactionRepository
-	// AllowSelfTopup gates the dev-only Topup handler. When false (production
-	// default) self-serve topup is refused so the credit economy can't be
-	// bypassed via a direct API call. Wired from main.go after construction.
-	AllowSelfTopup bool
+	// ServiceCfg exposes the admin-configurable per-action credit charges so the
+	// app UI can show the real rate instead of a hardcoded number (GET /credits/rates).
+	ServiceCfg *repositories.ServiceConfigRepository
 }
 
 func NewCreditsController(
@@ -66,53 +64,21 @@ func (c *CreditsController) History(w http.ResponseWriter, r *http.Request) {
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-// Topup adds credits to the authenticated user.
-// NOTE: this is a stub for development. Replace with a real payment webhook
-// (Stripe/Omise/TrueMoney/…) before going to production so users cannot
-// self-top-up without paying.
-func (c *CreditsController) Topup(w http.ResponseWriter, r *http.Request) {
-	// Hard gate: a deployed instance must not let users mint free credits over
-	// the API. Enabled only for local development (see config.AllowSelfTopup).
-	if !c.AllowSelfTopup {
-		helpers.WriteError(w, http.StatusForbidden,
-			"การเติมเครดิตด้วยตนเองถูกปิดใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "topup_disabled")
-		return
-	}
-	userID, err := helpers.CurrentUserID(r.Context())
-	if err != nil {
-		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
-		return
-	}
-	var req models.TopupRequest
-	if err := helpers.DecodeJSON(r, &req); err != nil {
-		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
-		return
-	}
-	if req.Amount <= 0 {
-		helpers.WriteError(w, http.StatusBadRequest, "จำนวนเครดิตต้องมากกว่า 0", "invalid_amount")
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	balance, err := c.Users.AddCredits(ctx, userID, req.Amount)
-	if err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
-			helpers.WriteError(w, http.StatusNotFound, "ไม่พบผู้ใช้", "user_not_found")
-			return
+// Rates returns the per-action credit charges (admin-configurable via
+// service_config) so the app UI can display the real rate instead of a
+// hardcoded number. Falls back to the defaults if the config can't be loaded.
+func (c *CreditsController) Rates(w http.ResponseWriter, r *http.Request) {
+	cfg := models.DefaultServiceConfig()
+	if c.ServiceCfg != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if svc, err := c.ServiceCfg.Get(ctx); err == nil && svc != nil {
+			cfg = *svc
 		}
-		helpers.WriteError(w, http.StatusInternalServerError, "เติมเครดิตไม่สำเร็จ", "topup_failed")
-		return
 	}
-
-	_ = c.CreditsTx.Record(ctx, &models.CreditTransaction{
-		UserID:       userID,
-		Type:         models.CreditTxTypeTopup,
-		Amount:       req.Amount,
-		BalanceAfter: balance,
-		Reason:       req.Reason,
+	helpers.WriteJSON(w, http.StatusOK, map[string]int64{
+		"billCharge":             cfg.BillCharge,
+		"lineSendCharge":         cfg.LineSendCharge,
+		"lineSendVerifiedCharge": cfg.LineSendVerifiedCharge,
 	})
-
-	helpers.WriteJSON(w, http.StatusOK, map[string]int64{"credits": balance})
 }

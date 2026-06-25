@@ -82,7 +82,6 @@ Indexes created automatically:
 | DELETE | `/api/apartments/{id}`       | yes  | Delete an owned apartment                            |
 | GET    | `/api/credits`               | yes  | Current credit balance                               |
 | GET    | `/api/credits/transactions`  | yes  | Credit history (newest first, `?limit=` up to 200)   |
-| POST   | `/api/credits/topup`         | yes  | Dev stub — adds credits (replace with payment hook)  |
 
 ### Request bodies
 
@@ -98,9 +97,6 @@ Indexes created automatically:
 
 // PUT /api/apartments/{id}  — all fields optional, only provided ones update
 { "name": "ชื่อใหม่", "totalRooms": 25 }
-
-// POST /api/credits/topup
-{ "amount": 100, "reason": "promo" }
 ```
 
 ### Auth response

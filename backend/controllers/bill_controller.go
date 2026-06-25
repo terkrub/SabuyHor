@@ -39,6 +39,10 @@ type BillController struct {
 	// it falls back to legacy owner-only. Wired from main.go after
 	// construction.
 	Authz *helpers.ApartmentAuthz
+	// BillAssets dedups the template logo out of each bill snapshot (stored
+	// once, referenced by hash). Wired from main.go; nil keeps logos inline
+	// (legacy/test behaviour).
+	BillAssets *repositories.BillAssetRepository
 }
 
 func NewBillController(
@@ -293,12 +297,23 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	billNumber := room.Number + "-" + billDate
 
+	// Dedup the logo: store it once in bill_assets and reference it by hash so
+	// the (heavy) base64 logo isn't copied into every bill. Best-effort — falls
+	// back to the inline data URL when the store is unset or the write fails.
+	snapLogoURL, snapLogoAssetID := tpl.LogoDataURL, ""
+	if c.BillAssets != nil {
+		if h, err := c.BillAssets.Put(ctx, tpl.LogoDataURL); err == nil && h != "" {
+			snapLogoURL, snapLogoAssetID = "", h
+		}
+	}
+
 	snapshot := models.BillTemplateSnapshot{
 		Title:             tpl.Title,
 		BusinessName:      tpl.BusinessName,
 		Address:           tpl.Address,
 		ContactLine:       tpl.ContactLine,
-		LogoDataURL:       tpl.LogoDataURL,
+		LogoDataURL:       snapLogoURL,
+		LogoAssetID:       snapLogoAssetID,
 		LogoSize:          tpl.LogoSize,
 		BankAccountName:   tpl.BankAccountName,
 		BankAccountNameEn: tpl.BankAccountNameEn,
@@ -360,6 +375,10 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
+		// The persisted snapshot has the logo deduped out (LogoAssetID only),
+		// so re-attach it to the response — the frontend prints straight from
+		// this object without re-fetching.
+		updated.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 		annotateBillPenalty(updated)
 		helpers.WriteJSON(w, http.StatusOK, map[string]any{
 			"bill":           updated,
@@ -485,7 +504,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if creditCharged {
-			_, refErr := c.Users.AddCredits(ctx, ownerID, 1)
+			_, refErr := c.Users.AddCredits(ctx, ownerID, billCost)
 			delErr := c.CreditsTx.DeleteCharge(ctx, ownerID, chargeRef)
 			if refErr != nil || delErr != nil {
 				log.Printf("CREDIT UNWIND FAILED (bill create err): owner=%s ref=%s billErr=%v refundErr=%v deleteErr=%v",
@@ -534,6 +553,9 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		bill.FinanceEntryID = &finEntry.ID
 	}
 
+	// Re-attach the deduped logo to the response (persisted snapshot keeps only
+	// LogoAssetID) so the just-created bill prints with its logo, no reload.
+	bill.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 	annotateBillPenalty(bill)
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{
 		"bill":           bill,

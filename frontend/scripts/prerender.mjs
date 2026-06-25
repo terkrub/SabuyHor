@@ -27,6 +27,25 @@ const DIST = path.resolve(__dirname, '../dist')
 
 // Public routes to prerender (the SEO surface). Each is written to
 // dist/<route>/index.html so static hosts serve the prerendered HTML directly.
+// How-to guide slugs (must mirror content/guides.ts). Keep in sync with the
+// sitemap. Prerendered to dist/blog/guide/<slug>/index.html.
+const GUIDE_SLUGS = [
+  'line-setup',
+  'getting-started',
+  'add-credits',
+  'manage-rooms',
+  'finance-reports',
+  'bill-history',
+  'monthly-bill',
+  'move-in-bill',
+  'reservation',
+  'line-users',
+  'ai-assistant',
+  'slip-verification',
+  'tenant-requests',
+  'team-members',
+]
+
 const ROUTES = [
   '/',
   '/features',
@@ -35,6 +54,7 @@ const ROUTES = [
   '/blog/manage-dormitory',
   '/blog/choose-dormitory-software',
   '/blog/send-rent-bill-line',
+  ...GUIDE_SLUGS.map((s) => `/blog/guide/${s}`),
 ]
 
 const MIME = {

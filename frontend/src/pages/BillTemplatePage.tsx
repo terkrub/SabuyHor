@@ -31,11 +31,12 @@ import {
   Upload,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
 import { fileToDataUrl, resizeImage } from '../lib/imageUpload'
 import { useApartmentCtx } from '../lib/layoutCtx'
 import { extractPromptPayFromDataUrl } from '../lib/promptpay'
+import { useServiceRates } from '../lib/serviceRates'
 import {
   billTemplateApi,
   computeLineTotal,
@@ -229,18 +230,30 @@ export function BillTemplatePage() {
   const navigate = useNavigate()
   const { message } = AntApp.useApp()
   const { reloadUser } = useApartmentCtx()
+  const rates = useServiceRates()
 
-  // `?tab=generate` lets external buttons (BillHistory / Apartments /
-  // Rooms) deep-link straight to the "สร้างบิล" tab so owners don't have
-  // to click into edit-config first. Default stays "edit" for the
-  // legacy in-card entry that comes from the More dropdown.
+  // The "สร้างบิล" sidebar item routes to /create-bill, and `?tab=generate`
+  // lets external buttons (BillHistory / Apartments / Rooms) deep-link straight
+  // to the generate tab — both open it without clicking into edit-config first.
+  // Default stays "edit" for the "ตั้งค่าบิลรายเดือน" (/bill-template) entry.
   const [searchParams] = useSearchParams()
-  const initialTab = searchParams.get('tab') === 'generate' ? 'generate' : 'edit'
+  const { pathname } = useLocation()
+  const initialTab =
+    searchParams.get('tab') === 'generate' || pathname.endsWith('/create-bill')
+      ? 'generate'
+      : 'edit'
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<BillTemplate | null>(null)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState(initialTab)
+  // /create-bill and /bill-template render this same component, so React reuses
+  // the instance when navigating between them — sync the active tab to the route
+  // (the user can still switch tabs freely within a page; that won't re-fire
+  // this because initialTab only changes when the path/query changes).
+  useEffect(() => {
+    setActiveTab(initialTab)
+  }, [initialTab])
   const initialRef = useRef<BillTemplate | null>(null)
   const [generatedBills, setGeneratedBills] = useState<GeneratedBill[] | null>(null)
 
@@ -463,7 +476,7 @@ export function BillTemplatePage() {
       <BillPrintView
         bills={generatedBills}
         onBack={() => setGeneratedBills(null)}
-        creditPerBill={tpl?.slipVerifyEnabled ? 2 : 1}
+        creditPerBill={tpl?.slipVerifyEnabled ? rates.lineSendVerifiedCharge : rates.lineSendCharge}
         onCreditsChanged={reloadUser}
       />
     )

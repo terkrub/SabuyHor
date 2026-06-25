@@ -211,7 +211,11 @@ func buildTemplateFromUpsert(req models.UpsertBillTemplateRequest) (*models.Bill
 		BusinessName:      strings.TrimSpace(req.BusinessName),
 		Address:           strings.TrimSpace(req.Address),
 		ContactLine:       strings.TrimSpace(req.ContactLine),
-		LogoDataURL:       req.LogoDataURL,
+		// Downscale the logo (≤512px, keep PNG transparency) before it gets
+		// snapshotted into every bill — the single biggest source of duplicated
+		// bytes. Best-effort: unchanged if it can't be decoded or wouldn't
+		// shrink. The QR is left untouched so it stays scannable.
+		LogoDataURL:       helpers.CompressLogoDataURL(req.LogoDataURL, 512, 85),
 		LogoSize:          req.LogoSize,
 		BankAccountName:   strings.TrimSpace(req.BankAccountName),
 		BankAccountNameEn: strings.TrimSpace(req.BankAccountNameEn),

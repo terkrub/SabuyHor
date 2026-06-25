@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"time"
@@ -145,6 +147,10 @@ func (c *EasySlipClient) post(ctx context.Context, path string, body any) (*Slip
 	if err != nil {
 		return nil, err
 	}
+	// Log every EasySlip call so slip failures are debuggable from the server
+	// logs (payload truncated — a QR string can be long).
+	log.Printf("[easyslip] POST %s req=%s", path, truncate(string(raw), 200))
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -153,26 +159,87 @@ func (c *EasySlipClient) post(ctx context.Context, path string, body any) (*Slip
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		log.Printf("[easyslip] POST %s transport error: %v", path, err)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
+		log.Printf("[easyslip] POST %s read error: %v", path, err)
+		return nil, err
+	}
+	return readSlipResp("POST "+path, resp.StatusCode, respBody)
+}
+
+// VerifyByImage uploads the slip image itself to EasySlip's /verify endpoint
+// (multipart). Slower than the QR path but more tolerant of a blurry / cropped /
+// chat-compressed verification QR, so SubmitSlip uses it as a fallback when
+// VerifyByQR can't read or verify the slip.
+func (c *EasySlipClient) VerifyByImage(ctx context.Context, image []byte, mimeType string) (*SlipData, error) {
+	if c.APIKey == "" {
+		return nil, errors.New("easyslip: API key not configured")
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	filename := "slip.jpg"
+	if strings.Contains(mimeType, "png") {
+		filename = "slip.png"
+	}
+	part, err := mw.CreateFormFile("file", filename) // EasySlip reads the slip from the "file" field
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(image); err != nil {
+		return nil, err
+	}
+	if err := mw.Close(); err != nil {
 		return nil, err
 	}
 
+	log.Printf("[easyslip] POST /verify (image) bytes=%d mime=%s", len(image), mimeType)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/verify", &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		log.Printf("[easyslip] POST /verify (image) transport error: %v", err)
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		log.Printf("[easyslip] POST /verify (image) read error: %v", err)
+		return nil, err
+	}
+	return readSlipResp("POST /verify (image)", resp.StatusCode, respBody)
+}
+
+// readSlipResp parses + logs an EasySlip response body, shared by the QR
+// (JSON) and image (multipart) verify paths. `label` tags the log line.
+func readSlipResp(label string, statusCode int, respBody []byte) (*SlipData, error) {
 	var parsed easySlipResp
 	if jsonErr := json.Unmarshal(respBody, &parsed); jsonErr != nil {
+		log.Printf("[easyslip] %s http=%d decode error: %v body=%s",
+			label, statusCode, jsonErr, truncate(string(respBody), 256))
 		return nil, fmt.Errorf("easyslip decode: %w (body: %s)", jsonErr, truncate(string(respBody), 256))
 	}
-	if resp.StatusCode >= 300 || (parsed.Status >= 300 && parsed.Status != 0) {
+	if statusCode >= 300 || (parsed.Status >= 300 && parsed.Status != 0) {
+		log.Printf("[easyslip] %s REJECTED http=%d status=%d message=%q body=%s",
+			label, statusCode, parsed.Status, parsed.Message, truncate(string(respBody), 256))
 		return nil, &EasySlipError{
-			HTTPStatus: resp.StatusCode,
+			HTTPStatus: statusCode,
 			Code:       parsed.Message,
 			Raw:        truncate(string(respBody), 256),
 		}
 	}
+	log.Printf("[easyslip] %s ok http=%d transRef=%q amount=%.2f",
+		label, statusCode, parsed.Data.TransRef, parsed.Data.Amount.Amount)
 	return &parsed.Data, nil
 }
 

@@ -14,6 +14,10 @@ import (
 
 type BillRepository struct {
 	coll *mongo.Collection
+	// Assets, when set, hydrates the deduped logo into each bill's snapshot on
+	// read. Wired from main.go after construction; nil keeps legacy behaviour
+	// (inline logos only) so tests work without it.
+	Assets *BillAssetRepository
 }
 
 func NewBillRepository(db *mongo.Database) *BillRepository {
@@ -90,6 +94,13 @@ func (r *BillRepository) Create(ctx context.Context, b *models.Bill) error {
 	return nil
 }
 
+// hydrate fills the deduped logo into a bill's snapshot. No-op for old inline
+// bills (LogoDataURL already set) or when Assets is unset. Called by every read
+// path so all consumers see a fully-populated snapshot.
+func (r *BillRepository) hydrate(ctx context.Context, b *models.Bill) {
+	hydrateLogo(ctx, r.Assets, b.TemplateSnapshot.LogoAssetID, &b.TemplateSnapshot.LogoDataURL)
+}
+
 func (r *BillRepository) GetByID(
 	ctx context.Context,
 	ownerID, id bson.ObjectID,
@@ -102,6 +113,7 @@ func (r *BillRepository) GetByID(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -122,6 +134,7 @@ func (r *BillRepository) GetByIDUnscoped(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -140,6 +153,7 @@ func (r *BillRepository) GetByIDPublic(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -177,6 +191,7 @@ func (r *BillRepository) ListByApartment(
 		if err := cur.Decode(&b); err != nil {
 			return nil, err
 		}
+		r.hydrate(ctx, &b)
 		out = append(out, b)
 	}
 	return out, cur.Err()
@@ -222,6 +237,7 @@ func (r *BillRepository) ListByRoom(
 		if err := cur.Decode(&b); err != nil {
 			return nil, err
 		}
+		r.hydrate(ctx, &b)
 		out = append(out, b)
 	}
 	return out, cur.Err()
@@ -250,6 +266,7 @@ func (r *BillRepository) GetByRoomAndMonth(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &b)
 	return &b, nil
 }
 
@@ -310,6 +327,7 @@ func (r *BillRepository) UpdateContent(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 
@@ -338,6 +356,7 @@ func (r *BillRepository) UpdateStatus(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 
@@ -411,6 +430,7 @@ func (r *BillRepository) ApplyPayment(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 
@@ -462,6 +482,7 @@ func (r *BillRepository) WaivePenalty(
 	if err != nil {
 		return nil, false, err
 	}
+	r.hydrate(ctx, &updated)
 	closed = updated.PaidAmount+0.01 >= updated.GrandTotal
 	return &updated, closed, nil
 }
@@ -492,6 +513,7 @@ func (r *BillRepository) UpdateDueDate(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 

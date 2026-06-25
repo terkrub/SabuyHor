@@ -67,9 +67,7 @@ func VerifyReceiver(slip *SlipData, expected ReceiverConfig) VerifyResult {
 
 	// Pairing 1: PromptPay + Name.
 	if expected.PromptPayID != "" {
-		recvPhone := normalisePhone(slip.Receiver.Account.Proxy.Account)
-		expectPhone := normalisePhone(expected.PromptPayID)
-		ppMatch := recvPhone != "" && recvPhone == expectPhone
+		ppMatch := promptPayMatch(slip.Receiver.Account.Proxy.Account, expected.PromptPayID)
 		ok := ppMatch && nameOK
 		results = append(results, fmt.Sprintf("PromptPay(%s) Name(%s)",
 			boolMark(ppMatch), boolMark(nameOK)))
@@ -173,6 +171,20 @@ func accountNumbersMatch(a, b string) bool {
 		return false
 	}
 	return strings.HasSuffix(long, short)
+}
+
+// promptPayMatch compares a slip's receiver PromptPay / e-wallet proxy against
+// the expected ID. A plain mobile number matches after phone normalisation; but
+// banks often MASK the proxy and show only the last few digits (e.g.
+// "XXXXXXXXXXX2184" for a 15-digit e-wallet/PromptPay ID), so we fall back to
+// the same digit-suffix matching used for masked bank account numbers.
+func promptPayMatch(slipProxy, expected string) bool {
+	rp := normalisePhone(slipProxy)
+	ep := normalisePhone(expected)
+	if rp != "" && rp == ep {
+		return true
+	}
+	return accountNumbersMatch(slipProxy, expected)
 }
 
 // namesMatch is a fuzzy comparator tolerant of common Thai-name

@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { MarketingNav } from './MarketingNav'
 import { MarketingFooter } from './MarketingFooter'
 
@@ -9,6 +10,11 @@ import { MarketingFooter } from './MarketingFooter'
  * section must be navy so the white nav stays legible over it.
  */
 export function MarketingShell({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
+  // Re-run on every route change: navigating between marketing pages (e.g.
+  // guide → related guide) reuses this component without remounting, so we must
+  // re-scroll to the top and re-arm the scroll-reveal observer for the new
+  // page's `.lp-reveal` elements ourselves.
   useEffect(() => {
     window.scrollTo(0, 0)
     const spine = document.querySelector('.lp-spine')
@@ -36,7 +42,7 @@ export function MarketingShell({ children }: { children: ReactNode }) {
       io.disconnect()
       window.removeEventListener('scroll', onScroll)
     }
-  }, [])
+  }, [pathname])
 
   return (
     <div className="relative min-h-screen bg-[#f6f4ee] text-[#0f172a]">

@@ -29,7 +29,7 @@ export type ReservationTemplate = {
   items: ReservationItem[]
 }
 
-const STORAGE_PREFIX = 'sabuyhor.reservationTemplate.'
+const STORAGE_PREFIX = 'sabaihor.reservationTemplate.'
 
 export const DEFAULT_RESERVATION_TEMPLATE: ReservationTemplate = {
   title: 'สัญญาจองห้อง / ใบเสร็จมัดจำ',

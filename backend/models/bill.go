@@ -24,6 +24,10 @@ type BillTemplateSnapshot struct {
 	Address           string `bson:"address"             json:"address"`
 	ContactLine       string `bson:"contact_line"        json:"contactLine"`
 	LogoDataURL       string `bson:"logo_data_url"       json:"logoDataUrl"`
+	// LogoAssetID references the deduped logo in bill_assets. New bills store
+	// the hash here and leave LogoDataURL empty; the repo hydrates LogoDataURL
+	// on read. Old bills keep their inline LogoDataURL and no asset id.
+	LogoAssetID       string `bson:"logo_asset_id,omitempty" json:"logoAssetId,omitempty"`
 	LogoSize          int    `bson:"logo_size"           json:"logoSize"`
 	BankAccountName   string `bson:"bank_account_name"            json:"bankAccountName"`
 	BankAccountNameEn string `bson:"bank_account_name_en,omitempty" json:"bankAccountNameEn,omitempty"`

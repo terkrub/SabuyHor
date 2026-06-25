@@ -1,7 +1,10 @@
-import { App as AntApp, Button, Checkbox, Form, Input } from 'antd'
-import { useState } from 'react'
+import { App as AntApp, Button, Checkbox, Form, Input, Modal } from 'antd'
+import { useState, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { AuthLayout } from '../components/AuthLayout'
+import { LegalMarkdown } from '../components/LegalMarkdown'
+import privacyMd from '../content/legal/privacy-th.md?raw'
+import termsMd from '../content/legal/terms-th.md?raw'
 import type { ApiError } from '../lib/api'
 import { register } from '../lib/auth'
 
@@ -18,6 +21,16 @@ export function RegisterPage() {
   const navigate = useNavigate()
   const { message } = AntApp.useApp()
   const [loading, setLoading] = useState(false)
+  const [legalDoc, setLegalDoc] = useState<'terms' | 'privacy' | null>(null)
+
+  // Open the doc in a modal on a normal click (stays in the form); let a
+  // modifier-click fall through to the real /terms,/privacy page in a new tab.
+  const openDoc = (doc: 'terms' | 'privacy') => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return
+    e.preventDefault()
+    e.stopPropagation()
+    setLegalDoc(doc)
+  }
 
   async function onFinish(values: RegisterValues) {
     setLoading(true)
@@ -118,28 +131,28 @@ export function RegisterPage() {
                 value
                   ? Promise.resolve()
                   : Promise.reject(
-                    new Error('กรุณายอมรับเงื่อนไขการใช้งาน'),
+                    new Error('กรุณายอมรับเงื่อนไขการให้บริการและนโยบายความเป็นส่วนตัว'),
                   ),
             },
           ]}
         >
           <Checkbox>
-            ข้าพเจ้ายอมรับ{' '}
-            <Button
-              type="link"
-              className="!inline !h-auto !p-0"
-              htmlType="button"
+            ข้าพเจ้าได้อ่านและยอมรับ{' '}
+            <a
+              href="/terms"
+              onClick={openDoc('terms')}
+              className="font-medium text-[#1e5a8a] underline"
             >
-              เงื่อนไขการใช้งาน
-            </Button>{' '}
-            และ{' '}
-            <Button
-              type="link"
-              className="!inline !h-auto !p-0"
-              htmlType="button"
+              เงื่อนไขการให้บริการ
+            </a>{' '}
+            (รวมข้อตกลงการประมวลผลข้อมูลส่วนบุคคล) และรับทราบ{' '}
+            <a
+              href="/privacy"
+              onClick={openDoc('privacy')}
+              className="font-medium text-[#1e5a8a] underline"
             >
               นโยบายความเป็นส่วนตัว
-            </Button>
+            </a>
           </Checkbox>
         </Form.Item>
         <Form.Item className="!mb-0 !mt-2">
@@ -154,6 +167,23 @@ export function RegisterPage() {
           </Button>
         </Form.Item>
       </Form>
+
+      <Modal
+        open={legalDoc !== null}
+        onCancel={() => setLegalDoc(null)}
+        title={legalDoc === 'terms' ? 'เงื่อนไขการให้บริการ' : 'นโยบายความเป็นส่วนตัว'}
+        width={760}
+        footer={[
+          <Button key="ok" type="primary" onClick={() => setLegalDoc(null)}>
+            ปิด
+          </Button>,
+        ]}
+        styles={{ body: { maxHeight: '68vh', overflowY: 'auto' } }}
+      >
+        {legalDoc && (
+          <LegalMarkdown markdown={legalDoc === 'terms' ? termsMd : privacyMd} />
+        )}
+      </Modal>
     </AuthLayout>
   )
 }

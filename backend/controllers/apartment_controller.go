@@ -47,6 +47,8 @@ type ApartmentController struct {
 	MaintenanceRequests    *repositories.MaintenanceRequestRepository
 	MaintenanceAttachments *repositories.MaintenanceAttachmentRepository
 	BillReminders          *repositories.BillReminderRepository
+	DueDateRequests        *repositories.DueDateChangeRequestRepository
+	SlipVerifications      *repositories.SlipVerificationRepository
 }
 
 func NewApartmentController(
@@ -577,6 +579,12 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.BillReminders != nil {
 		bestEffort("bill_reminders", func() error { _, err := c.BillReminders.DeleteByApartment(ctx, id); return err })
+	}
+	if c.DueDateRequests != nil {
+		bestEffort("due_date_change_requests", func() error { _, err := c.DueDateRequests.DeleteByApartment(ctx, id); return err })
+	}
+	if c.SlipVerifications != nil {
+		bestEffort("slip_verifications", func() error { _, err := c.SlipVerifications.DeleteByApartment(ctx, ownerID, id); return err })
 	}
 
 	if err := c.Apartments.DeleteOwned(ctx, ownerID, id); err != nil {

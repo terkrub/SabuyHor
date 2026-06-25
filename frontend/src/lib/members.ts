@@ -32,7 +32,7 @@ export type ApartmentMemberView = {
 }
 
 export type AddMemberInput = {
-  /** Must match an existing SabuyHor user account — backend looks up
+  /** Must match an existing SabaiHor user account — backend looks up
    *  by email. v1 doesn't send invite emails. */
   email: string
   /** "co_owner" or "manager". The backend rejects "owner" (the founder
@@ -57,7 +57,7 @@ export const membersApi = {
     )
   },
 
-  /** Invite an existing SabuyHor user by email. Returns the new
+  /** Invite an existing SabaiHor user by email. Returns the new
    *  member row. Backend errors map to:
    *    - 404 user_not_found    → email doesn't match any account
    *    - 400 already_owner     → email belongs to the apartment's founder

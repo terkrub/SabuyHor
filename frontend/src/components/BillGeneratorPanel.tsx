@@ -44,6 +44,7 @@ import {
   type ItemOverride,
 } from '../lib/billTemplate'
 import { BillPrintView } from './BillPrintView'
+import { useServiceRates } from '../lib/serviceRates'
 
 const { Text } = Typography
 
@@ -61,7 +62,7 @@ const thb = new Intl.NumberFormat('th-TH', {
 
 // ─── Draft persistence ──────────────────────────────────────────────────────
 
-const DRAFT_PREFIX = 'sabuyhor.billDraft.'
+const DRAFT_PREFIX = 'sabaihor.billDraft.'
 
 type RoomMeterDraft = {
   waterBefore: number
@@ -122,6 +123,7 @@ type Props = {
 
 export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const { message, modal } = AntApp.useApp()
+  const rates = useServiceRates()
   // Bills are charged to the apartment OWNER's wallet (whoever acts), so we
   // gate + display on the owner's balance — not the signed-in user's own
   // credits. After a charge, refreshBalance() re-fetches the apartment (owner
@@ -412,10 +414,10 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     modal.warning({
       title: isOwner ? 'เครดิตไม่พอสำหรับออกบิล' : 'เครดิตของเจ้าของหอไม่พอ',
       content: isOwner
-        ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต) ' +
+        ? `การออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต) ` +
           'กรุณาเติมเครดิตก่อน แล้วลองอีกครั้ง'
         : 'บิลทุกใบจะหักจากเครดิตของเจ้าของหอ และขณะนี้เครดิตของเจ้าของหอไม่พอ ' +
-          '(ออกบิลใหม่ใช้ 1 เครดิตต่อห้อง) กรุณาแจ้งเจ้าของหอให้เติมเครดิตก่อน',
+          `(ออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง) กรุณาแจ้งเจ้าของหอให้เติมเครดิตก่อน`,
       okText: 'รับทราบ',
     })
   }
@@ -433,12 +435,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     }
     return new Promise<boolean>((resolve) => {
       modal.confirm({
-        title: `ออกบิลห้อง ${room.number} · ใช้ 1 เครดิต`,
+        title: `ออกบิลห้อง ${room.number} · ใช้ ${rates.billCharge} เครดิต`,
         content: (
           <div className="text-sm text-slate-500">
             เครดิตคงเหลือ{' '}
             <strong className="text-slate-700">{credits.toLocaleString('th-TH')}</strong> → หลังหัก{' '}
-            <strong className="text-slate-700">{(credits - 1).toLocaleString('th-TH')}</strong>
+            <strong className="text-slate-700">{(credits - rates.billCharge).toLocaleString('th-TH')}</strong>
           </div>
         ),
         okText: 'ออกบิล',
@@ -558,7 +560,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
             ) : (
               <>
                 <div>
-                  จะหัก <strong>{chargeableSelected}</strong> เครดิต (1 เครดิต/ห้อง)
+                  จะหัก <strong>{chargeableSelected * rates.billCharge}</strong> เครดิต ({rates.billCharge} เครดิต/ห้อง)
                   {freeCount > 0 && (
                     <span className="text-slate-500"> · {freeCount} ห้องออกซ้ำฟรี</span>
                   )}
@@ -646,11 +648,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           description={
             isOwner
               ? outOfCredits
-                ? 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่'
-                : 'การออกบิลใหม่ใช้ 1 เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)'
+                ? `การออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่`
+                : `การออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)`
               : outOfCredits
                 ? 'บิลทุกใบหักจากเครดิตของเจ้าของหอ — กรุณาแจ้งเจ้าของหอให้เติมเครดิต'
-                : 'บิลทุกใบหักจากเครดิตของเจ้าของหอ (ออกบิลใหม่ใช้ 1 เครดิต/ห้อง)'
+                : `บิลทุกใบหักจากเครดิตของเจ้าของหอ (ออกบิลใหม่ใช้ ${rates.billCharge} เครดิต/ห้อง)`
           }
         />
       )}
@@ -915,7 +917,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           <BillPrintView
             bills={[previewBill]}
             onBack={() => setPreviewBill(null)}
-            creditPerBill={tpl?.slipVerifyEnabled ? 2 : 1}
+            creditPerBill={tpl?.slipVerifyEnabled ? rates.lineSendVerifiedCharge : rates.lineSendCharge}
             onCreditsChanged={refreshBalance}
           />
         )}

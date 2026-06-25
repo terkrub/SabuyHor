@@ -256,6 +256,57 @@ func (r *SlipVerificationRepository) UpdateOwned(
 	return nil
 }
 
+// DeleteByApartment removes every slip-verification row for an apartment
+// (cascade on apartment delete), owner-scoped. Without this the rows — and
+// their tenant bank-slip image PII — would linger until the 90-day TTL even
+// though the apartment they belong to is gone.
+func (r *SlipVerificationRepository) DeleteByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	res, err := r.coll.DeleteMany(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}
+
+// PurgeResolvedImages strips the heavy slip image bytes from slips that have
+// reached a settled terminal state and haven't been touched since `before`
+// (updated_at is bumped on every state change, so this means "decided ≥14d ago
+// and nothing has happened since"). The bill marked paid + the parsed slip
+// fields (amount, trans_ref, receiver) remain the canonical record — only the
+// sensitive, PII-heavy pixels are dropped. Slips still under review (pending,
+// verified_unmatched, verified_wrong_receiver, failed_final) keep their image
+// until the 90-day TTL sweeps the whole row. Returns how many rows were
+// stripped. Idempotent: the slip_image_data $exists guard skips already-purged
+// rows so re-runs are cheap.
+func (r *SlipVerificationRepository) PurgeResolvedImages(
+	ctx context.Context,
+	before time.Time,
+) (int64, error) {
+	res, err := r.coll.UpdateMany(ctx,
+		bson.M{
+			"status": bson.M{"$in": bson.A{
+				models.SlipVerifiedPaid,
+				models.SlipManuallyApproved,
+				models.SlipDismissed,
+				models.SlipDuplicate,
+			}},
+			"updated_at":      bson.M{"$lt": before},
+			"slip_image_data": bson.M{"$exists": true},
+		},
+		bson.M{"$unset": bson.M{"slip_image_data": "", "slip_image_mime": ""}},
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
+}
+
 // ResolveIfPending atomically moves a slip out of a review-pending state. The
 // $set applies ONLY while the slip is still one of the pending-review statuses,
 // so two concurrent approve/reject requests can never both succeed — the loser

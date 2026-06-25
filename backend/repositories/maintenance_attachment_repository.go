@@ -32,6 +32,17 @@ func (r *MaintenanceAttachmentRepository) EnsureIndexes(ctx context.Context) err
 			Keys:    bson.D{{Key: "apartment_id", Value: 1}, {Key: "line_user_id", Value: 1}, {Key: "created_at", Value: -1}},
 			Options: options.Index().SetName("apartment_line_recent"),
 		},
+		{
+			// 180-day TTL. Repair photos are raw tenant PII (homes, faces,
+			// belongings) with no accounting/legal need beyond the dispute
+			// window — 6 months is generous. The request row (text + status +
+			// owner note) stays the canonical record after the photo is gone.
+			// Also reaps orphan photos that were uploaded but never linked to a
+			// request. This is the only unbounded image collection without a
+			// TTL otherwise; mirrors the slip_verifications 90-day TTL pattern.
+			Keys:    bson.D{{Key: "created_at", Value: 1}},
+			Options: options.Index().SetName("ttl_180d").SetExpireAfterSeconds(180 * 24 * 60 * 60),
+		},
 	})
 	return err
 }

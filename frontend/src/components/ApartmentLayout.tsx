@@ -1,4 +1,4 @@
-import { LogoutOutlined, MenuOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { LogoutOutlined, MenuOutlined, PlusOutlined, ReadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { Drawer, Dropdown, Grid, Tooltip } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -19,6 +19,7 @@ import {
 } from '../lib/apartmentNav'
 import { useAuthCtx, type ApartmentOutletCtx } from '../lib/layoutCtx'
 import { logout } from '../lib/auth'
+import { useServiceRates } from '../lib/serviceRates'
 import { PageLoader } from './PageLoader'
 import { ApartmentSwitcher } from './ApartmentSwitcher'
 
@@ -85,6 +86,21 @@ function RailContent({
           )
         })}
       </nav>
+
+      {/* Help center — opens the step-by-step guides in a new tab so owners can
+          follow along without leaving the workspace. */}
+      <div className="mt-2 border-t border-white/10 px-1 pt-2">
+        <a
+          href="/blog"
+          target="_blank"
+          rel="noreferrer"
+          onClick={onNavigate}
+          className="sbh-nav"
+        >
+          <ReadOutlined />
+          <span>คู่มือการใช้งาน</span>
+        </a>
+      </div>
     </div>
   )
 }
@@ -92,6 +108,7 @@ function RailContent({
 export function ApartmentLayout() {
   const { id = '' } = useParams<{ id: string }>()
   const { user, reloadUser } = useAuthCtx()
+  const rates = useServiceRates()
   const navigate = useNavigate()
   const location = useLocation()
   const screens = Grid.useBreakpoint()
@@ -196,10 +213,10 @@ export function ApartmentLayout() {
         : 'bg-emerald-50 text-emerald-700'
   const creditHint = isOwner
     ? credits <= 0
-      ? 'เครดิตหมด — เติมเครดิตก่อนออกบิล (ออกบิล 1 ห้องใช้ 1 เครดิต)'
+      ? `เครดิตหมด — เติมเครดิตก่อนออกบิล (ออกบิล 1 ห้องใช้ ${rates.billCharge} เครดิต)`
       : credits < 10
-        ? `เครดิตใกล้หมด (เหลือ ${credits}) — ออกบิล 1 ห้องใช้ 1 เครดิต`
-        : 'เครดิตคงเหลือ — ออกบิล 1 ห้องใช้ 1 เครดิต (ออกบิลซ้ำเดือนเดิมไม่เสียเครดิต)'
+        ? `เครดิตใกล้หมด (เหลือ ${credits}) — ออกบิล 1 ห้องใช้ ${rates.billCharge} เครดิต`
+        : `เครดิตคงเหลือ — ออกบิล 1 ห้องใช้ ${rates.billCharge} เครดิต (ออกบิลซ้ำเดือนเดิมไม่เสียเครดิต)`
     : credits <= 0
       ? 'เครดิตของเจ้าของหอหมด — บิลหักจากเครดิตของเจ้าของหอ กรุณาแจ้งเจ้าของหอให้เติมเครดิต'
       : `เครดิตของเจ้าของหอ (เหลือ ${credits.toLocaleString('th-TH')}) — บิลทุกใบหักจากเครดิตของเจ้าของหอ`

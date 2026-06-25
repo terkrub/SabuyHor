@@ -32,6 +32,9 @@ type ReservationController struct {
 	// When nil it falls back to legacy owner-only semantics. Wired from
 	// main.go after construction.
 	Authz *helpers.ApartmentAuthz
+	// BillAssets dedups the template logo out of each snapshot (see
+	// BillController.BillAssets). Wired from main.go; nil keeps logos inline.
+	BillAssets *repositories.BillAssetRepository
 }
 
 func NewReservationController(
@@ -266,6 +269,14 @@ func (c *ReservationController) Create(w http.ResponseWriter, r *http.Request) {
 	moveInDate := strings.TrimSpace(req.MoveInTargetDate)
 	reservationNumber := "R-" + room.Number + "-" + resDate
 
+	// Dedup the logo out of the snapshot (best-effort; see BillController).
+	resLogoURL, resLogoAssetID := tpl.LogoDataURL, ""
+	if c.BillAssets != nil {
+		if h, err := c.BillAssets.Put(ctx, tpl.LogoDataURL); err == nil && h != "" {
+			resLogoURL, resLogoAssetID = "", h
+		}
+	}
+
 	reservation := &models.Reservation{
 		OwnerID:           ownerID,
 		CreatedByUserID:   requesterID(r),
@@ -285,7 +296,8 @@ func (c *ReservationController) Create(w http.ResponseWriter, r *http.Request) {
 			BusinessName:      tpl.BusinessName,
 			Address:           tpl.Address,
 			ContactLine:       tpl.ContactLine,
-			LogoDataURL:       tpl.LogoDataURL,
+			LogoDataURL:       resLogoURL,
+			LogoAssetID:       resLogoAssetID,
 			LogoSize:          tpl.LogoSize,
 			BankAccountName:   tpl.BankAccountName,
 			BankAccountNumber: tpl.BankAccountNumber,
@@ -325,6 +337,9 @@ func (c *ReservationController) Create(w http.ResponseWriter, r *http.Request) {
 		reservation.FinanceEntryID = &finEntry.ID
 	}
 
+	// Re-attach the deduped logo to the response (persisted snapshot keeps only
+	// LogoAssetID) so the reservation slip prints with its logo, no reload.
+	reservation.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{
 		"reservation": reservation,
 	})

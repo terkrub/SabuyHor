@@ -336,7 +336,7 @@ export function MembersPage() {
               { required: true, message: 'กรุณากรอกอีเมล' },
               { type: 'email', message: 'รูปแบบอีเมลไม่ถูกต้อง' },
             ]}
-            extra="ผู้ใช้ต้องมีบัญชี SabuyHor อยู่แล้ว"
+            extra="ผู้ใช้ต้องมีบัญชี SabaiHor อยู่แล้ว"
           >
             <Input placeholder="manager@example.com" prefix={<MailOutlined />} />
           </Form.Item>

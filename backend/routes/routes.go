@@ -62,7 +62,7 @@ func Register(deps Dependencies) http.Handler {
 
 	protected("GET /api/credits", deps.Credits.Balance)
 	protected("GET /api/credits/transactions", deps.Credits.History)
-	protected("POST /api/credits/topup", deps.Credits.Topup)
+	protected("GET /api/credits/rates", deps.Credits.Rates)
 	// Real, slip-verified credit top-up (packages + bonus, paid via bank transfer).
 	if deps.Topup != nil {
 		protected("GET /api/credits/topup-options", deps.Topup.Options)

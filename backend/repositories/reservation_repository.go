@@ -14,6 +14,8 @@ import (
 
 type ReservationRepository struct {
 	coll *mongo.Collection
+	// Assets hydrates the deduped logo on read (see BillRepository.Assets).
+	Assets *BillAssetRepository
 }
 
 func NewReservationRepository(db *mongo.Database) *ReservationRepository {
@@ -57,6 +59,12 @@ func (r *ReservationRepository) Create(ctx context.Context, res *models.Reservat
 	return nil
 }
 
+// hydrate fills the deduped logo into a reservation's snapshot (no-op for old
+// inline rows or when Assets is unset). Called by every read path.
+func (r *ReservationRepository) hydrate(ctx context.Context, res *models.Reservation) {
+	hydrateLogo(ctx, r.Assets, res.TemplateSnapshot.LogoAssetID, &res.TemplateSnapshot.LogoDataURL)
+}
+
 func (r *ReservationRepository) GetByID(
 	ctx context.Context,
 	ownerID, id bson.ObjectID,
@@ -69,6 +77,7 @@ func (r *ReservationRepository) GetByID(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &res)
 	return &res, nil
 }
 
@@ -88,6 +97,7 @@ func (r *ReservationRepository) GetByIDUnscoped(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &res)
 	return &res, nil
 }
 
@@ -110,6 +120,7 @@ func (r *ReservationRepository) GetActiveByRoom(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &res)
 	return &res, nil
 }
 
@@ -135,6 +146,7 @@ func (r *ReservationRepository) ListActiveByApartment(
 		if err := cur.Decode(&res); err != nil {
 			return nil, err
 		}
+		r.hydrate(ctx, &res)
 		out = append(out, res)
 	}
 	return out, cur.Err()
@@ -160,6 +172,7 @@ func (r *ReservationRepository) ListByApartment(
 		if err := cur.Decode(&res); err != nil {
 			return nil, err
 		}
+		r.hydrate(ctx, &res)
 		out = append(out, res)
 	}
 	return out, cur.Err()
@@ -186,6 +199,7 @@ func (r *ReservationRepository) UpdateStatus(
 	if err != nil {
 		return nil, err
 	}
+	r.hydrate(ctx, &updated)
 	return &updated, nil
 }
 

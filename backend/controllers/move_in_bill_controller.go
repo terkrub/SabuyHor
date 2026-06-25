@@ -35,6 +35,9 @@ type MoveInBillController struct {
 	// When nil it falls back to legacy owner-only. Wired from main.go
 	// after construction.
 	Authz *helpers.ApartmentAuthz
+	// BillAssets dedups the template logo out of each snapshot (see
+	// BillController.BillAssets). Wired from main.go; nil keeps logos inline.
+	BillAssets *repositories.BillAssetRepository
 }
 
 func NewMoveInBillController(
@@ -373,6 +376,14 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Dedup the logo out of the snapshot (best-effort; see BillController).
+	miLogoURL, miLogoAssetID := tpl.LogoDataURL, ""
+	if c.BillAssets != nil {
+		if h, err := c.BillAssets.Put(ctx, tpl.LogoDataURL); err == nil && h != "" {
+			miLogoURL, miLogoAssetID = "", h
+		}
+	}
+
 	bill := &models.MoveInBill{
 		OwnerID:         ownerID,
 		CreatedByUserID: requesterID(r),
@@ -394,7 +405,8 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 			BusinessName:      tpl.BusinessName,
 			Address:           tpl.Address,
 			ContactLine:       tpl.ContactLine,
-			LogoDataURL:       tpl.LogoDataURL,
+			LogoDataURL:       miLogoURL,
+			LogoAssetID:       miLogoAssetID,
 			LogoSize:          tpl.LogoSize,
 			BankAccountName:   tpl.BankAccountName,
 			BankAccountNumber: tpl.BankAccountNumber,
@@ -485,6 +497,9 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = c.Rooms.UpdateOwned(ctx, ownerID, roomOID, roomSet, nil)
 
+	// Re-attach the deduped logo to the response (persisted snapshot keeps only
+	// LogoAssetID) so the move-in bill prints with its logo without a reload.
+	bill.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{"bill": bill})
 }
 

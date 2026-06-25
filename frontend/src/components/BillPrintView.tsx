@@ -4,6 +4,7 @@ import { captureBill } from '../lib/billCapture'
 import { exportBillsToPdf } from '../lib/pdfExport'
 import { type GeneratedBill } from '../lib/billTemplate'
 import { lineSendApi } from '../lib/lineSettings'
+import { useServiceRates } from '../lib/serviceRates'
 
 const THAI_MONTHS = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน',
@@ -50,6 +51,7 @@ type Props = {
 
 export function BillPrintView({ bills, onBack, autoSendAll, creditPerBill, onCreditsChanged }: Props) {
   const { message, modal } = AntApp.useApp()
+  const rates = useServiceRates()
   const pagesRef = useRef<HTMLDivElement>(null)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [sendingLine, setSendingLine] = useState(false)
@@ -97,7 +99,7 @@ export function BillPrintView({ bills, onBack, autoSendAll, creditPerBill, onCre
               <div className="mt-2 text-slate-500">
                 {creditPerBill
                   ? `ใช้ ${creditPerBill} เครดิตต่อใบ — สูงสุด ${sendableBills.length * creditPerBill} เครดิต`
-                  : 'การส่งใช้เครดิต (1 เครดิต/ใบ หรือ 2 เมื่อเปิดตรวจสลิป)'}
+                  : `การส่งใช้เครดิต (${rates.lineSendCharge} เครดิต/ใบ หรือ ${rates.lineSendVerifiedCharge} เมื่อเปิดตรวจสลิป)`}
                 {' '}· บิลที่เคยส่งแล้วส่งซ้ำได้ฟรี
               </div>
             )}

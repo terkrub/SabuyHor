@@ -34,7 +34,17 @@ export type TopupResult = {
   bonus: number // bonus credits
 }
 
+/** Admin-configurable per-action credit charges (from service_config). */
+export type ServiceRates = {
+  billCharge: number // credits to create one room-month bill
+  lineSendCharge: number // credits to send a bill via LINE
+  lineSendVerifiedCharge: number // …when slip auto-verify is on for the apartment
+}
+
 export const credits = {
+  async rates() {
+    return api<ServiceRates>('/credits/rates')
+  },
   async balance() {
     const data = await api<{ credits: number }>('/credits')
     return data.credits
@@ -53,12 +63,5 @@ export const credits = {
       `/credits/transactions?limit=${limit}`,
     )
     return data.items ?? []
-  },
-  async topup(amount: number, reason?: string) {
-    const data = await api<{ credits: number }>('/credits/topup', {
-      method: 'POST',
-      body: JSON.stringify({ amount, reason }),
-    })
-    return data.credits
   },
 }

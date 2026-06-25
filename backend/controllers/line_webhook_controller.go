@@ -424,6 +424,12 @@ func (c *LineWebhookController) handleMaintenanceImage(
 		return // unlinked tenant — nowhere to assign the work
 	}
 
+	// Shrink for storage. Repair photos are for the owner to eyeball, not
+	// pixel-perfect evidence, so a bounded JPEG keeps Mongo lean (a phone photo
+	// is ~2-4MB raw → ~150-300KB here). Best-effort: returns the original bytes
+	// unchanged if it can't be re-encoded smaller.
+	data, mime = helpers.CompressPhoto(data, mime, 1280, 80)
+
 	att := &models.MaintenanceAttachment{
 		OwnerID:     ownerID,
 		ApartmentID: apartmentID,

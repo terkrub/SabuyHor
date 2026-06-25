@@ -135,17 +135,24 @@ func (s *SlipVerifier) DryRun(
 	}
 	out.QRFound = hasQR
 	out.QRPayload = payload
-	if !hasQR {
-		return out, nil
-	}
 
-	slip, err := s.EasySlip.VerifyByQR(ctx, payload)
-	if err != nil {
+	// Verify with EasySlip: QR payload first (fast), then fall back to uploading
+	// the whole image — more tolerant of a blurry / cropped / chat-compressed
+	// verification QR (tenants often forward slips through LINE, which compresses).
+	var slip *helpers.SlipData
+	var verifyErr error
+	if hasQR {
+		slip, verifyErr = s.EasySlip.VerifyByQR(ctx, payload)
+	}
+	if !hasQR || verifyErr != nil {
+		slip, verifyErr = s.EasySlip.VerifyByImage(ctx, imageData, mimeType)
+	}
+	if verifyErr != nil {
 		var esErr *helpers.EasySlipError
-		if errors.As(err, &esErr) {
+		if errors.As(verifyErr, &esErr) {
 			out.EasySlipCode = esErr.Code
 		}
-		out.EasySlipErr = err.Error()
+		out.EasySlipErr = verifyErr.Error()
 		return out, nil
 	}
 	out.EasySlipOK = true

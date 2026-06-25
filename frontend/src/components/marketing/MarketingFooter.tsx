@@ -72,11 +72,12 @@ export function MarketingFooter() {
             ]}
           />
           <FooterCol
-            title="เริ่มต้น"
+            title="คู่มือการใช้งาน"
             links={[
-              { to: '/register', label: 'เริ่มใช้ฟรี รับ 500 เครดิต' },
-              { to: '/pricing', label: 'จ่ายเท่าที่ใช้ ไม่มีรายเดือน' },
-              { to: '/features', label: 'ส่งบิลผ่าน LINE' },
+              { to: '/blog/guide/getting-started', label: 'เริ่มต้นใช้งาน' },
+              { to: '/blog/guide/monthly-bill', label: 'ออกบิลรายเดือน' },
+              { to: '/blog/guide/line-setup', label: 'เชื่อมต่อ LINE' },
+              { to: '/blog/guide/slip-verification', label: 'ตรวจสลิปอัตโนมัติ' },
             ]}
           />
         </div>

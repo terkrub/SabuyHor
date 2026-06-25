@@ -17,6 +17,7 @@ import {
   type TopupPackage,
   type TopupResult,
 } from '../lib/credits'
+import { useServiceRates } from '../lib/serviceRates'
 
 const { Dragger } = Upload
 
@@ -26,6 +27,7 @@ type Phase = 'idle' | 'verifying' | 'success'
 
 export function TopupPage() {
   const { user, reloadUser } = useAuthCtx()
+  const rates = useServiceRates()
   const { message } = AntApp.useApp()
 
   const [options, setOptions] = useState<TopupOptions | null>(null)
@@ -118,7 +120,8 @@ export function TopupPage() {
             <span className="mb-1 text-sm text-[#aebfd2]">เครดิต</span>
           </div>
           <div className="mt-3 text-sm text-[#cdd9e6]">
-            1 เครดิต = ออกบิลหรือส่งบิลทาง LINE 1 ครั้ง
+            ออกบิล {rates.billCharge} เครดิต/ห้อง · ส่งบิลทาง LINE{' '}
+            {rates.lineSendCharge} เครดิต/ใบ
           </div>
         </div>
       </div>

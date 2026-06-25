@@ -24,8 +24,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	log.Printf("config: env=%s self-topup-allowed=%v (DEV_TOPUP_ENABLED=%q)",
-		cfg.Environment, cfg.AllowSelfTopup, os.Getenv("DEV_TOPUP_ENABLED"))
+	log.Printf("config: env=%s", cfg.Environment)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -53,6 +52,13 @@ func main() {
 	reservationRepo := repositories.NewReservationRepository(mongo.Database)
 	moveInTemplateRepo := repositories.NewMoveInTemplateRepository(mongo.Database)
 	moveInBillRepo := repositories.NewMoveInBillRepository(mongo.Database)
+	// Content-addressed store that dedups bill/move-in/reservation logos out of
+	// each snapshot — wired into the three repos (hydrate-on-read) and their
+	// controllers (dedup-on-write) below.
+	billAssetRepo := repositories.NewBillAssetRepository(mongo.Database)
+	billRepo.Assets = billAssetRepo
+	moveInBillRepo.Assets = billAssetRepo
+	reservationRepo.Assets = billAssetRepo
 	lineSettingsRepo := repositories.NewApartmentLineSettingsRepository(mongo.Database)
 	lineUserRepo := repositories.NewApartmentLineUserRepository(mongo.Database)
 	lineLinkCodeRepo := repositories.NewRoomLineLinkCodeRepository(mongo.Database)
@@ -183,10 +189,12 @@ func main() {
 	apartmentCtrl.MaintenanceRequests = maintenanceRequestRepo
 	apartmentCtrl.MaintenanceAttachments = maintenanceAttachmentRepo
 	apartmentCtrl.BillReminders = billReminderRepo
+	apartmentCtrl.DueDateRequests = dueDateRequestRepo
+	apartmentCtrl.SlipVerifications = slipVerificationRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
-	creditsCtrl.AllowSelfTopup = cfg.AllowSelfTopup
+	creditsCtrl.ServiceCfg = serviceConfigRepo
 
 	// Slip-verified credit top-up — packages + receiving account live in the
 	// topup_config collection (seeded once, then operator-editable). Verifies
@@ -229,13 +237,16 @@ func main() {
 	billCtrl.Users = userRepo
 	billCtrl.CreditsTx = creditsTxRepo
 	billCtrl.ServiceCfg = serviceConfigRepo
+	billCtrl.BillAssets = billAssetRepo
 	reservationCtrl := controllers.NewReservationController(reservationTemplateRepo, reservationRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage reservations.
 	reservationCtrl.Authz = apartmentAuthz
+	reservationCtrl.BillAssets = billAssetRepo
 	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage move-in
 	// templates and bills.
 	moveInBillCtrl.Authz = apartmentAuthz
+	moveInBillCtrl.BillAssets = billAssetRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
@@ -433,6 +444,43 @@ func main() {
 		}()
 		log.Printf("slip retry worker started (1m interval, 10m retry, 1h deadline)")
 	}
+
+	// Slip-image purge worker. Settled slips (auto-paid, manually approved,
+	// dismissed, duplicate) keep their raw image bytes only for a 14-day grace
+	// after they were last touched, then the heavy, PII-heavy pixels are
+	// $unset — the bill marked paid + parsed slip fields remain. The 90-day
+	// TTL is the backstop for everything still under review. Ticks every 6h.
+	go func() {
+		const grace = 14 * 24 * time.Hour
+		purge := func() {
+			tickCtx, c := context.WithTimeout(context.Background(), 60*time.Second)
+			defer c()
+			n, err := slipVerificationRepo.PurgeResolvedImages(tickCtx, time.Now().UTC().Add(-grace))
+			if err != nil {
+				log.Printf("warning: slip image purge: %v", err)
+			} else if n > 0 {
+				log.Printf("slip image purge: stripped image bytes from %d settled slip(s)", n)
+			}
+		}
+		// Stagger after start so we don't race index builds, then run once.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Minute):
+		}
+		purge()
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purge()
+			}
+		}
+	}()
+	log.Printf("slip image purge worker started (6h interval, 14d grace after settle)")
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)

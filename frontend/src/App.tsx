@@ -94,6 +94,18 @@ const AdminUsersPage = lazy(() =>
 const AdminConfigPage = lazy(() =>
   import('./pages/AdminConfigPage').then((m) => ({ default: m.AdminConfigPage })),
 )
+const GuidePage = lazy(() =>
+  import('./pages/GuidePage').then((m) => ({ default: m.GuidePage })),
+)
+const TermsPage = lazy(() =>
+  import('./pages/LegalPages').then((m) => ({ default: m.TermsPage })),
+)
+const PrivacyPage = lazy(() =>
+  import('./pages/LegalPages').then((m) => ({ default: m.PrivacyPage })),
+)
+const DpaPage = lazy(() =>
+  import('./pages/LegalPages').then((m) => ({ default: m.DpaPage })),
+)
 
 function App() {
   return (
@@ -107,9 +119,15 @@ function App() {
             <Route path="/features" element={<FeaturesPage />} />
             <Route path="/pricing" element={<PricingPage />} />
             <Route path="/blog" element={<BlogIndexPage />} />
+            <Route path="/blog/guide/:slug" element={<GuidePage />} />
             <Route path="/blog/:slug" element={<ArticlePage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+
+            {/* Public legal pages — readable before sign-up. */}
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/dpa" element={<DpaPage />} />
 
             {/* Public route — auth comes from the signed token in the URL. */}
             <Route path="/b/:token" element={<PublicBillPage />} />
@@ -130,6 +148,7 @@ function App() {
                 <Route path="finance" element={<ApartmentFinancePage />} />
                 <Route path="bills" element={<BillHistoryPage />} />
                 <Route path="bill-template" element={<BillTemplatePage />} />
+                <Route path="create-bill" element={<BillTemplatePage />} />
                 <Route
                   path="reservation-template"
                   element={<ReservationTemplatePage />}

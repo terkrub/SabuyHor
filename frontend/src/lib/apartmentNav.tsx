@@ -1,6 +1,7 @@
 import {
   ApartmentOutlined,
   DashboardOutlined,
+  FileAddOutlined,
   FileSearchOutlined,
   FormOutlined,
   HistoryOutlined,
@@ -47,9 +48,10 @@ export const APARTMENT_NAV: ApartmentNavItem[] = [
   { key: 'finance', to: 'finance', label: 'การเงิน', icon: <WalletOutlined />, group: 'ops' },
   { key: 'bills', to: 'bills', label: 'ประวัติบิล', icon: <HistoryOutlined />, group: 'ops' },
 
-  { key: 'bill-template', to: 'bill-template', label: 'บิลรายเดือน', icon: <PrinterOutlined />, group: 'docs' },
-  { key: 'reservation-template', to: 'reservation-template', label: 'ใบจอง', icon: <FormOutlined />, group: 'docs' },
-  { key: 'move-in-template', to: 'move-in-template', label: 'บิลแรกเข้า', icon: <LoginOutlined />, group: 'docs' },
+  { key: 'create-bill', to: 'create-bill', label: 'สร้างบิล', icon: <FileAddOutlined />, group: 'docs' },
+  { key: 'bill-template', to: 'bill-template', label: 'ตั้งค่าบิลรายเดือน', icon: <PrinterOutlined />, group: 'docs' },
+  { key: 'reservation-template', to: 'reservation-template', label: 'ตั้งค่าใบจอง', icon: <FormOutlined />, group: 'docs' },
+  { key: 'move-in-template', to: 'move-in-template', label: 'ตั้งค่าบิลแรกเข้า', icon: <LoginOutlined />, group: 'docs' },
 
   { key: 'line-settings', to: 'line-settings', label: 'ตั้งค่า LINE', icon: <MessageOutlined />, group: 'line' },
   { key: 'line-users', to: 'line-users', label: 'ผู้ใช้ LINE', icon: <TeamOutlined />, group: 'line' },
