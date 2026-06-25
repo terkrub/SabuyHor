@@ -567,7 +567,7 @@ const ART: Record<string, { el: ReactNode; caption: string }> = {
         activeTab={0}
         blocks={[
           { k: 'kv', title: 'Channel information', rows: [['Channel ID', '20012xxxxx'], ['Channel name', 'หอพักสบายใจ']] },
-          { k: 'field', label: 'Channel secret', value: 'a1b2c3d4e5f6g7h8', mono: true, badge: 1 },
+          { k: 'field', label: 'Channel secret', value: '••••••••••••••••', mono: true, badge: 1 },
           { k: 'note', text: 'กดไอคอนคัดลอก แล้วนำไปวางในช่อง "Channel Secret" ของสบายหอ', tone: 'ok' },
         ]}
       />
@@ -582,7 +582,7 @@ const ART: Record<string, { el: ReactNode; caption: string }> = {
         activeTab={1}
         blocks={[
           { k: 'field', label: 'Bot basic ID', value: '@m-house', mono: true },
-          { k: 'field', label: 'Channel access token (long-lived)', value: 'eyJhbGciOiJIUzI1NiJ9....', mono: true, badge: 1 },
+          { k: 'field', label: 'Channel access token (long-lived)', value: '••••••••••••••••••••••••', mono: true, badge: 1 },
           { k: 'btn', label: 'Issue', variant: 'green', align: 'right', badge: 2 },
           { k: 'note', text: 'คัดลอก token ทั้งสตริง นำไปวางในช่อง "Channel Access Token" ของสบายหอ', tone: 'ok' },
         ]}
@@ -597,8 +597,8 @@ const ART: Record<string, { el: ReactNode; caption: string }> = {
         activeLabel="ตั้งค่า LINE"
         blocks={[
           { k: 'card', title: '🔑 Channel credentials', lines: 0 },
-          { k: 'field', label: 'Channel Access Token', value: 'eyJhbGciOiJIUzI1NiJ9...', masked: true, mono: true, badge: 1 },
-          { k: 'field', label: 'Channel Secret', value: 'a1b2c3d4e5f6g7h8', masked: true, mono: true, badge: 2 },
+          { k: 'field', label: 'Channel Access Token', value: '••••••••••••••••••••••••', masked: true, mono: true, badge: 1 },
+          { k: 'field', label: 'Channel Secret', value: '••••••••••••••••', masked: true, mono: true, badge: 2 },
           { k: 'btn', label: 'บันทึก', variant: 'primary', align: 'right', badge: 3 },
         ]}
       />
