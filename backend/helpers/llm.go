@@ -24,8 +24,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -54,12 +57,15 @@ type LLMHistoryMessage struct {
 	Content string
 }
 
-// LLMClient — configured once and reused.
+// LLMClient — configured once and reused. The limiter is shared across every
+// goroutine that uses this client, so concurrent LINE replies are paced
+// together (not each in isolation) and bursts queue instead of getting 429s.
 type LLMClient struct {
 	APIKey  string
 	BaseURL string // e.g. "https://api.opentyphoon.ai/v1" — no trailing slash
 	Model   string
 	HTTP    *http.Client
+	limiter *tokenBucket
 }
 
 // NewLLMClient builds a client for any OpenAI-compatible chat-completions
@@ -72,6 +78,9 @@ func NewLLMClient(apiKey, baseURL, model string) *LLMClient {
 		BaseURL: baseURL,
 		Model:   model,
 		HTTP:    &http.Client{Timeout: 30 * time.Second},
+		// ~190 requests/min sustained, burst 5 — comfortably under Typhoon's
+		// 200 RPM / 5 RPS. Headroom left so we never ride the exact ceiling.
+		limiter: newTokenBucket(190, 5),
 	}
 }
 
@@ -248,34 +257,150 @@ func (c *LLMClient) complete(
 		return nil, err
 	}
 	url := c.BaseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
+	// Up to 3 attempts. 429 (rate limited) and 5xx (provider hiccup) are
+	// retried SILENTLY with backoff — the tenant never sees an error or a
+	// "please wait", they just get the normal answer a moment later. Only if
+	// every attempt fails does the caller fall back to the apology message.
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		// Shared rate limiter: returns immediately when there's capacity,
+		// otherwise waits its turn (respecting ctx) so we stay under the
+		// provider's RPS/RPM instead of firing a burst that 429s.
+		if c.limiter != nil {
+			if err := c.limiter.wait(ctx); err != nil {
+				return nil, err // ctx cancelled/deadline — give up
+			}
+		}
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			// Transient transport error (reset, timeout) — retry.
+			lastErr = err
+			if attempt < maxAttempts-1 && waitBackoff(ctx, attempt, "") {
+				continue
+			}
+			return nil, lastErr
+		}
+		respBody, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			if attempt < maxAttempts-1 && waitBackoff(ctx, attempt, "") {
+				continue
+			}
+			return nil, lastErr
+		}
+
+		// Retryable: 429 (rate limit) or any 5xx. Honor Retry-After if sent.
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("llm http %d: %s", resp.StatusCode, string(respBody))
+			if attempt < maxAttempts-1 && waitBackoff(ctx, attempt, resp.Header.Get("Retry-After")) {
+				log.Printf("llm retry: http %d (attempt %d/%d)", resp.StatusCode, attempt+1, maxAttempts)
+				continue
+			}
+			return nil, lastErr
+		}
+		// Other 4xx (bad request, auth) — not retryable, surface immediately.
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, string(respBody))
+		}
+
+		var parsed llmResponse
+		if err := json.Unmarshal(respBody, &parsed); err != nil {
+			return nil, fmt.Errorf("llm decode: %w (body: %s)", err, string(respBody))
+		}
+		if parsed.Error != nil {
+			return nil, fmt.Errorf("llm api: %s", parsed.Error.Message)
+		}
+		return &parsed, nil
 	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, string(respBody))
+	return nil, lastErr
+}
+
+// waitBackoff sleeps before a retry. Honors a Retry-After header (whole
+// seconds) when the provider sends one, otherwise exponential backoff with
+// jitter (~0.5s, ~1s), capped at 4s. Returns false if ctx ends during the
+// wait, so the caller stops retrying.
+func waitBackoff(ctx context.Context, attempt int, retryAfter string) bool {
+	var d time.Duration
+	if s := strings.TrimSpace(retryAfter); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs >= 0 {
+			d = time.Duration(secs) * time.Second
+		}
 	}
-	var parsed llmResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, fmt.Errorf("llm decode: %w (body: %s)", err, string(respBody))
+	if d == 0 {
+		d = time.Duration(500*(1<<attempt))*time.Millisecond +
+			time.Duration(rand.Intn(250))*time.Millisecond
 	}
-	if parsed.Error != nil {
-		return nil, fmt.Errorf("llm api: %s", parsed.Error.Message)
+	if d > 4*time.Second {
+		d = 4 * time.Second
 	}
-	return &parsed, nil
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// tokenBucket is a minimal shared rate limiter (same idea as
+// golang.org/x/time/rate, hand-rolled to avoid the dependency). Tokens refill
+// at a steady rate up to `burst`; each call to wait() consumes one. When the
+// bucket runs dry, tokens go negative to "reserve" future capacity and wait()
+// blocks for exactly that long — so N concurrent callers are serialised to the
+// configured rate rather than all firing at once.
+type tokenBucket struct {
+	mu     sync.Mutex
+	tokens float64 // current tokens; negative = reserved against future refill
+	burst  float64 // max tokens / max instantaneous burst
+	rate   float64 // tokens added per second
+	last   time.Time
+}
+
+func newTokenBucket(perMinute, burst float64) *tokenBucket {
+	return &tokenBucket{tokens: burst, burst: burst, rate: perMinute / 60, last: time.Now()}
+}
+
+// wait blocks until a token is available, or ctx ends. No wait when capacity is
+// free. Safe for concurrent use — this is the coordination point across all
+// goroutines sharing the client.
+func (b *tokenBucket) wait(ctx context.Context) error {
+	b.mu.Lock()
+	now := time.Now()
+	b.tokens += now.Sub(b.last).Seconds() * b.rate
+	b.last = now
+	if b.tokens > b.burst {
+		b.tokens = b.burst
+	}
+	b.tokens-- // consume one (may go negative)
+	var d time.Duration
+	if b.tokens < 0 {
+		d = time.Duration(-b.tokens / b.rate * float64(time.Second))
+	}
+	b.mu.Unlock()
+
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // ─── Wire types (OpenAI Chat Completions) ───────────────────────────────────
