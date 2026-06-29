@@ -30,6 +30,7 @@ import {
   Input,
   Modal,
   Row,
+  Segmented,
   Skeleton,
   Space,
   Statistic,
@@ -83,6 +84,10 @@ export function RoomsPage() {
   // Free-text filter across room number / tenant / phone / backup code /
   // queued-reservation name. Empty string = show everything.
   const [search, setSearch] = useState('')
+  // Status filter chip: all | available (vacant) | occupied | reserved.
+  // Combines with `search` (AND); the counts mirror the stat cards above.
+  const [statusFilter, setStatusFilter] =
+    useState<'all' | 'vacant' | 'occupied' | 'reserved'>('all')
   const [bulkOpen, setBulkOpen] = useState(false)
   const [editing, setEditing] = useState<Room | null>(null)
   const [creating, setCreating] = useState(false)
@@ -141,6 +146,7 @@ export function RoomsPage() {
         setApartment(ap)
         setItems(list)
         setSearch('')
+        setStatusFilter('all')
         void refreshReservations()
         void refreshMoveOutPending()
         void refreshLineStatus()
@@ -163,12 +169,17 @@ export function RoomsPage() {
   // Derive a room's lifecycle state. An occupied room can also have an
   // advance reservation queued for when the current tenant moves out.
   type RoomStatus = 'occupied' | 'occupiedQueued' | 'reserved' | 'vacant'
-  function statusOf(r: Room): RoomStatus {
-    const hasReservation = !!reservationsByRoom[r.id]
-    if (r.tenantName.trim() !== '') return hasReservation ? 'occupiedQueued' : 'occupied'
-    if (hasReservation) return 'reserved'
-    return 'vacant'
-  }
+  // Stable across renders (only re-created when reservations change) so it can
+  // sit in the filteredItems memo deps without invalidating it every render.
+  const statusOf = useCallback(
+    (r: Room): RoomStatus => {
+      const hasReservation = !!reservationsByRoom[r.id]
+      if (r.tenantName.trim() !== '') return hasReservation ? 'occupiedQueued' : 'occupied'
+      if (hasReservation) return 'reserved'
+      return 'vacant'
+    },
+    [reservationsByRoom],
+  )
 
   async function handleCancelReservation(room: Room) {
     const res = reservationsByRoom[room.id]
@@ -209,13 +220,24 @@ export function RoomsPage() {
     }
   }
 
-  // Search filters the rendered rows only; the stats cards above stay scoped
-  // to the whole apartment so the totals don't jump around while typing.
+  // Search + status filter narrow the rendered rows only; the stats cards
+  // above stay scoped to the whole apartment so the totals don't jump around
+  // while filtering. The two filters combine (AND).
   const filteredItems = useMemo<Room[]>(() => {
     const list = items ?? []
     const q = search.trim().toLowerCase()
-    if (!q) return list
     return list.filter((r) => {
+      // Status — buckets mirror the stat cards so the chip counts line up
+      // (occupied folds in rooms that also have a reservation queued).
+      if (statusFilter !== 'all') {
+        const s = statusOf(r)
+        const inBucket =
+          statusFilter === 'occupied'
+            ? s === 'occupied' || s === 'occupiedQueued'
+            : s === statusFilter
+        if (!inBucket) return false
+      }
+      if (!q) return true
       const queued = reservationsByRoom[r.id]
       const haystack = [
         r.number,
@@ -229,7 +251,7 @@ export function RoomsPage() {
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [items, search, reservationsByRoom])
+  }, [items, search, statusFilter, reservationsByRoom, statusOf])
 
   const stats = useMemo(() => {
     const list = items ?? []
@@ -811,7 +833,7 @@ export function RoomsPage() {
         </Card>
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <Input
               allowClear
               size={isMobile ? 'middle' : 'large'}
@@ -819,20 +841,48 @@ export function RoomsPage() {
               placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="max-w-md"
+              className="lg:max-w-md"
               aria-label="ค้นหาห้อง"
             />
-            {search.trim() !== '' && (
-              <span className="text-sm text-slate-500">
-                พบ {filteredItems.length} จาก {items.length} ห้อง
-              </span>
-            )}
+            {/* Status filter. overflow-x-auto keeps it from widening the page
+                on narrow screens if the labels don't all fit. */}
+            <div className="max-w-full overflow-x-auto">
+              <Segmented
+                size={isMobile ? 'small' : 'middle'}
+                value={statusFilter}
+                onChange={(v) => setStatusFilter(v as typeof statusFilter)}
+                options={[
+                  { label: `ทั้งหมด ${stats.total}`, value: 'all' },
+                  { label: `ว่าง ${stats.vacant}`, value: 'vacant' },
+                  { label: `มีผู้เช่า ${stats.occupied}`, value: 'occupied' },
+                  { label: `จองแล้ว ${stats.reserved}`, value: 'reserved' },
+                ]}
+              />
+            </div>
           </div>
+          {(search.trim() !== '' || statusFilter !== 'all') && (
+            <div className="text-sm text-slate-500">
+              พบ {filteredItems.length} จาก {items.length} ห้อง
+            </div>
+          )}
 
           {filteredItems.length === 0 ? (
             <Card className="border-sky-900/10">
-              <Empty description={`ไม่พบห้องที่ตรงกับ "${search.trim()}"`}>
-                <Button onClick={() => setSearch('')}>ล้างการค้นหา</Button>
+              <Empty
+                description={
+                  search.trim() !== ''
+                    ? `ไม่พบห้องที่ตรงกับ "${search.trim()}"`
+                    : 'ไม่พบห้องในสถานะที่เลือก'
+                }
+              >
+                <Button
+                  onClick={() => {
+                    setSearch('')
+                    setStatusFilter('all')
+                  }}
+                >
+                  ล้างตัวกรอง
+                </Button>
               </Empty>
             </Card>
           ) : isMobile ? (
