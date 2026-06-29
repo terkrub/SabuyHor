@@ -12,6 +12,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
+  SearchOutlined,
   ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons'
@@ -26,6 +27,7 @@ import {
   Dropdown,
   Empty,
   Grid,
+  Input,
   Modal,
   Row,
   Skeleton,
@@ -78,6 +80,9 @@ export function RoomsPage() {
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [items, setItems] = useState<Room[] | null>(null)
+  // Free-text filter across room number / tenant / phone / backup code /
+  // queued-reservation name. Empty string = show everything.
+  const [search, setSearch] = useState('')
   const [bulkOpen, setBulkOpen] = useState(false)
   const [editing, setEditing] = useState<Room | null>(null)
   const [creating, setCreating] = useState(false)
@@ -135,6 +140,7 @@ export function RoomsPage() {
         if (!alive) return
         setApartment(ap)
         setItems(list)
+        setSearch('')
         void refreshReservations()
         void refreshMoveOutPending()
         void refreshLineStatus()
@@ -202,6 +208,28 @@ export function RoomsPage() {
       void message.error(err?.message ?? 'อัปเดตใบจองไม่สำเร็จ')
     }
   }
+
+  // Search filters the rendered rows only; the stats cards above stay scoped
+  // to the whole apartment so the totals don't jump around while typing.
+  const filteredItems = useMemo<Room[]>(() => {
+    const list = items ?? []
+    const q = search.trim().toLowerCase()
+    if (!q) return list
+    return list.filter((r) => {
+      const queued = reservationsByRoom[r.id]
+      const haystack = [
+        r.number,
+        r.tenantName,
+        r.tenantPhone,
+        r.backupCode,
+        queued?.prospectName,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [items, search, reservationsByRoom])
 
   const stats = useMemo(() => {
     const list = items ?? []
@@ -781,9 +809,35 @@ export function RoomsPage() {
             message="ใช้ 'สร้างหลายห้อง' เพื่อสร้างห้องจากรูปแบบเช่น 101-110, 201-210 หรือ A01-A20 ได้ทีเดียว"
           />
         </Card>
-      ) : isMobile ? (
-        <div className="space-y-3">
-          {items.map((record) => {
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              allowClear
+              size={isMobile ? 'middle' : 'large'}
+              prefix={<SearchOutlined className="text-slate-400" />}
+              placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="max-w-md"
+              aria-label="ค้นหาห้อง"
+            />
+            {search.trim() !== '' && (
+              <span className="text-sm text-slate-500">
+                พบ {filteredItems.length} จาก {items.length} ห้อง
+              </span>
+            )}
+          </div>
+
+          {filteredItems.length === 0 ? (
+            <Card className="border-sky-900/10">
+              <Empty description={`ไม่พบห้องที่ตรงกับ "${search.trim()}"`}>
+                <Button onClick={() => setSearch('')}>ล้างการค้นหา</Button>
+              </Empty>
+            </Card>
+          ) : isMobile ? (
+            <div className="space-y-3">
+              {filteredItems.map((record) => {
             const s = statusOf(record)
             const queued = reservationsByRoom[record.id]
             const queueOverdue = !!(
@@ -999,7 +1053,7 @@ export function RoomsPage() {
       ) : (
         <Card className="border-sky-900/10">
           <Table<Room>
-            dataSource={items}
+            dataSource={filteredItems}
             columns={columns}
             rowKey="id"
             size="middle"
@@ -1011,7 +1065,9 @@ export function RoomsPage() {
             }}
             scroll={{ x: 1040 }}
           />
-        </Card>
+            </Card>
+          )}
+        </div>
       )}
 
       <RoomBulkModal
