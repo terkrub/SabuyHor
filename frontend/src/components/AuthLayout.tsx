@@ -116,8 +116,10 @@ export function AuthLayout({ title, subtitle, children, footer }: Props) {
           </div>
         </aside>
 
-        {/* Right form panel */}
-        <main className="relative flex flex-1 items-center justify-center px-4 py-10 sm:px-8 lg:px-12">
+        {/* Right form panel. overflow-hidden clips the decorative orbs below
+            (they use negative offsets) so they don't trigger horizontal page
+            scroll — the form content is a centered max-w card, never clipped. */}
+        <main className="relative flex flex-1 items-center justify-center overflow-hidden px-4 py-10 sm:px-8 lg:px-12">
           {/* Subtle background orbs on the right side for visual balance */}
           <div
             aria-hidden
