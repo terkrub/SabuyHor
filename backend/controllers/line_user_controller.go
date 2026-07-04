@@ -53,6 +53,9 @@ type LineUserController struct {
 	// allows Owner / CoOwner / Manager access. When nil it falls back
 	// to legacy owner-only. Wired from main.go after construction.
 	Authz *helpers.ApartmentAuthz
+	// LeaseContracts powers POST /lease-contracts/{id}/send-line. Wired from
+	// main.go; nil disables the endpoint (404 via route guard).
+	LeaseContracts *repositories.LeaseContractRepository
 }
 
 func NewLineUserController(
@@ -511,6 +514,167 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		"creditCharged": charged,
 		"creditAmount":  amount,
 	})
+}
+
+// ─── POST /lease-contracts/{id}/send-line ───────────────────────────────────
+
+// SendLeaseContract delivers the signing link to a tenant the owner picked
+// EXPLICITLY from the apartment's LINE users. Unlike bill sends, the
+// recipient is NOT auto-resolved from the room: a room may still be linked
+// to the outgoing tenant while the incoming one needs to sign, so the owner
+// chooses. The chosen id is still validated server-side against this
+// apartment's follower list — never an arbitrary LINE id. Sending is FREE
+// (business decision) — no credit charge, so re-sends are unlimited.
+func (c *LineUserController) SendLeaseContract(w http.ResponseWriter, r *http.Request) {
+	contractID, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสสัญญาไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, contract, ok := c.resolveLeaseAccess(w, r, contractID)
+	if !ok {
+		return
+	}
+	if contract.Status != models.LeaseDraft && contract.Status != models.LeaseSent {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"สัญญานี้"+map[models.LeaseContractStatus]string{
+				models.LeaseSigned:    "ถูกเซ็นไปแล้ว",
+				models.LeaseCancelled: "ถูกยกเลิกแล้ว",
+			}[contract.Status], "bad_status")
+		return
+	}
+
+	var req models.SendLeaseContractRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	lineUserID := strings.TrimSpace(req.LineUserID)
+	if lineUserID == "" {
+		helpers.WriteError(w, http.StatusBadRequest, "กรุณาเลือกผู้รับ", "missing_recipient")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	settings, err := c.Settings.GetByApartment(ctx, ownerID, contract.ApartmentID)
+	if err != nil || settings == nil || !settings.Enabled || settings.ChannelAccessToken == "" {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"ยังไม่ได้ตั้งค่า LINE สำหรับหอพักนี้", "line_not_configured")
+		return
+	}
+
+	// Validate the chosen recipient belongs to THIS apartment's OA and still
+	// follows it — the security boundary that replaces room-resolution.
+	recipient, err := c.Users.Get(ctx, contract.ApartmentID, lineUserID)
+	if err != nil || recipient == nil || recipient.UnfollowedAt != nil {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"ผู้ใช้ LINE นี้ไม่ได้เป็นเพื่อนกับ OA ของหอพักนี้แล้ว", "invalid_recipient")
+		return
+	}
+
+	signURL := c.leaseSignURL(contractID.Hex())
+	periodLabel := formatThaiDateStr(contract.StartDate) + " – " + formatThaiDateStr(contract.EndDate)
+	messages := make([]helpers.LineMessage, 0, 2)
+	if custom := strings.TrimSpace(req.CustomMessage); custom != "" {
+		messages = append(messages, helpers.LineTextMessage(custom))
+	}
+	messages = append(messages, helpers.LeaseFlexMessage(helpers.LeaseFlexPayload{
+		BusinessName:   contract.HeaderSnapshot.BusinessName,
+		RoomNumber:     contract.RoomNumber,
+		TenantName:     contract.TenantName,
+		ContractNumber: contract.ContractNumber,
+		PeriodLabel:    periodLabel,
+		RentLine:       formatTHBInt(contract.RentAmount) + " บาท/เดือน",
+		SignURL:        signURL,
+	}))
+
+	if err := helpers.NewLineClient(settings.ChannelAccessToken).
+		Push(ctx, recipient.LineUserID, messages); err != nil {
+		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
+		return
+	}
+
+	if err := c.LeaseContracts.MarkSent(ctx, contractID, recipient.LineUserID, recipient.DisplayName); err != nil {
+		// Push already went out — log, don't fail the response over the stamp.
+		log.Printf("lease send: mark sent failed contract=%s: %v", contractID.Hex(), err)
+	}
+
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{
+		"sentTo":            recipient.LineUserID,
+		"sentToDisplayName": recipient.DisplayName,
+		"status":            models.LeaseSent,
+	})
+}
+
+// leaseSignURL mints the tenant-facing signing link (7-day token).
+func (c *LineUserController) leaseSignURL(contractID string) string {
+	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
+	token := helpers.SignBillShareToken(c.JWTSecret, contractID, "lease", expires)
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		return "/sign/" + token
+	}
+	return base + "/sign/" + token
+}
+
+// formatThaiDateStr renders a "2006-01-02" string as a Thai Buddhist-era
+// date ("1 สิงหาคม 2569"); returns the input unchanged when unparseable.
+func formatThaiDateStr(s string) string {
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return s
+	}
+	return formatThaiDateFromTime(t)
+}
+
+// resolveLeaseAccess mirrors resolveBillAccess for lease contracts.
+func (c *LineUserController) resolveLeaseAccess(
+	w http.ResponseWriter, r *http.Request, id bson.ObjectID,
+) (bson.ObjectID, *models.LeaseContract, bool) {
+	if c.LeaseContracts == nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบสัญญา", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	contract, err := c.LeaseContracts.GetByIDUnscoped(ctx, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบสัญญา", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดสัญญาไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, contract.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบสัญญา", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error lease=%s apartment=%s requester=%s: %v",
+				id.Hex(), contract.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, contract, true
+	}
+
+	if contract.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบสัญญา", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, contract, true
 }
 
 // ─── POST /move-in-bills/{billId}/send-line ─────────────────────────────────

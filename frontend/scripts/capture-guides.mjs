@@ -158,6 +158,39 @@ const SHOTS = [
   // Post-create / send-LINE view (BillPrintView) — reached safely via the bills
   // page's "ส่ง LINE ค้างชำระ" button (renders the send preview; does NOT send).
   { file: 'bill-send-line', url: ls('bills'), clickText: 'ส่ง LINE ค้างชำระ', waitAfter: 1800 },
+
+  // ── Lease contracts (สัญญาเช่า). Requires the scratch demo apartment seeded
+  //    by lease-seed.sh (SBH_APT + a signed contract + a draft + SBH_SIGN_TOKEN).
+  {
+    file: 'lease-template', url: ls('lease-template'), waitAfter: 1200,
+    crops: [
+      { file: 'lease-head', card: 'ข้อมูลหัวสัญญา' },
+      { file: 'lease-terms', card: 'เงื่อนไขสัญญา' },
+      { file: 'lease-clauses', card: 'ข้อสัญญา' },
+      { file: 'lease-reminder', card: 'แจ้งเตือนก่อนสัญญาหมดอายุ' },
+      { file: 'lease-signature', card: 'ลายเซ็นผู้ให้เช่า' },
+      { file: 'lease-preview', card: 'ตัวอย่างสัญญา' },
+    ],
+  },
+  { file: 'lease-contracts', url: ls('lease-contracts'), waitAfter: 1200 },
+  { file: 'lease-issue-modal', url: ls('lease-contracts'), clicks: ['ออกสัญญาใหม่'], modal: true },
+  // Send-link modal (recipient picker) — the seeded draft/sent row's send button.
+  { file: 'lease-send-modal', url: ls('lease-contracts'), clicks: ['ส่งซ้ำ'], waitAfter: 900, modal: true },
+  // Detail drawer — the signed contract is seeded LAST so it's the first
+  // (newest) row, making "ดู" land on it (shows the เซ็นแล้ว status).
+  { file: 'lease-detail', url: ls('lease-contracts'), clicks: ['ดู'], waitAfter: 1200, modal: true },
+  // Tenant-facing public signing page of the SENT contract (no auth): full doc
+  // + a crop of the sign action card (signature pad + consent + confirm button).
+  {
+    file: 'lease-sign', url: '/sign/' + (process.env.SBH_SIGN_TOKEN || ''), waitAfter: 1500,
+    crops: [{ file: 'lease-sign-card', sel: '.border-emerald-200' }],
+  },
+  // Public page of the SIGNED contract (green "signed" banner) → crop the
+  // two-party signature block (clean, not inside a scroll container).
+  {
+    file: 'lease-signed', url: '/sign/' + (process.env.SBH_SIGNED_TOKEN || ''), waitAfter: 1500,
+    crops: [{ file: 'lease-signed-block', sel: '.lease-signatures' }],
+  },
 ]
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -170,7 +203,7 @@ async function sanitize(page) {
       ' main img[alt*="QR"], main img[alt*="พร้อมเพย์"], main img[alt*="สลิป"] { filter: blur(10px) !important; }'
     document.head.appendChild(style)
     const NAMES = {
-      Peter: 'คุณสมชาย', tes: 'คุณสมหญิง', เตอร์: 'คุณสมชาย',
+      Peter: 'คุณสมชาย', tes: 'คุณสมหญิง', ปีเตอร์: 'คุณสมชาย',
       'Mangkaled Pongpumpiched': 'เจ้าของหอ', Mangkaled: 'เจ้าของหอ',
       'มังคเลศ พงศ์ภูมิพิเชฐ': 'เจ้าของหอ', มังคเลศ: 'เจ้าของหอ',
     }

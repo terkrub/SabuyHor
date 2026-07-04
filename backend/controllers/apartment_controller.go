@@ -49,6 +49,9 @@ type ApartmentController struct {
 	BillReminders          *repositories.BillReminderRepository
 	DueDateRequests        *repositories.DueDateChangeRequestRepository
 	SlipVerifications      *repositories.SlipVerificationRepository
+	LeaseTemplates         *repositories.LeaseTemplateRepository
+	LeaseContracts         *repositories.LeaseContractRepository
+	LeaseReminders         *repositories.LeaseReminderRepository
 }
 
 func NewApartmentController(
@@ -585,6 +588,15 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.SlipVerifications != nil {
 		bestEffort("slip_verifications", func() error { _, err := c.SlipVerifications.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LeaseTemplates != nil {
+		bestEffort("lease_templates", func() error { _, err := c.LeaseTemplates.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LeaseContracts != nil {
+		bestEffort("lease_contracts", func() error { _, err := c.LeaseContracts.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.LeaseReminders != nil {
+		bestEffort("lease_reminders", func() error { _, err := c.LeaseReminders.DeleteByApartment(ctx, id); return err })
 	}
 
 	if err := c.Apartments.DeleteOwned(ctx, ownerID, id); err != nil {

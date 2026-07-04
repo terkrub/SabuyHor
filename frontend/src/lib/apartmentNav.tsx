@@ -1,7 +1,9 @@
 import {
   ApartmentOutlined,
+  AuditOutlined,
   DashboardOutlined,
   FileAddOutlined,
+  FileProtectOutlined,
   FileSearchOutlined,
   FormOutlined,
   HistoryOutlined,
@@ -49,6 +51,8 @@ export const APARTMENT_NAV: ApartmentNavItem[] = [
   { key: 'bills', to: 'bills', label: 'ประวัติบิล', icon: <HistoryOutlined />, group: 'ops' },
 
   { key: 'create-bill', to: 'create-bill', label: 'สร้างบิล', icon: <FileAddOutlined />, group: 'docs' },
+  { key: 'lease-contracts', to: 'lease-contracts', label: 'สัญญาเช่า', icon: <FileProtectOutlined />, group: 'docs' },
+  { key: 'lease-template', to: 'lease-template', label: 'ตั้งค่าสัญญาเช่า', icon: <AuditOutlined />, group: 'docs' },
   { key: 'bill-template', to: 'bill-template', label: 'ตั้งค่าบิลรายเดือน', icon: <PrinterOutlined />, group: 'docs' },
   { key: 'reservation-template', to: 'reservation-template', label: 'ตั้งค่าใบจอง', icon: <FormOutlined />, group: 'docs' },
   { key: 'move-in-template', to: 'move-in-template', label: 'ตั้งค่าบิลแรกเข้า', icon: <LoginOutlined />, group: 'docs' },

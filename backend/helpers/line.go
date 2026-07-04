@@ -351,6 +351,109 @@ func BillFlexMessage(p BillFlexPayload) LineMessage {
 	}
 }
 
+// LeaseFlexPayload is the data for the lease-contract signing bubble.
+type LeaseFlexPayload struct {
+	BusinessName   string // apartment / business name
+	RoomNumber     string
+	TenantName     string
+	ContractNumber string
+	PeriodLabel    string // "1 ส.ค. 2569 – 31 ก.ค. 2570"
+	RentLine       string // "4,500.00 บาท/เดือน"
+	SignURL        string // public /sign/<token> link
+}
+
+// LeaseFlexMessage builds the "อ่านและเซ็นสัญญา" bubble sent to the tenant.
+// Teal header (vs the bills' navy) so contracts read as a different kind of
+// document in the chat history.
+func LeaseFlexMessage(p LeaseFlexPayload) LineMessage {
+	bodyContents := []any{
+		map[string]any{
+			"type":   "text",
+			"text":   p.BusinessName,
+			"weight": "bold",
+			"size":   "sm",
+			"color":  "#0f766e",
+			"wrap":   true,
+		},
+		map[string]any{
+			"type": "box", "layout": "baseline", "margin": "md",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "ห้อง", "size": "sm", "color": "#888888", "flex": 1},
+				map[string]any{"type": "text", "text": p.RoomNumber, "size": "sm", "weight": "bold", "flex": 3},
+			},
+		},
+	}
+	if p.TenantName != "" {
+		bodyContents = append(bodyContents, map[string]any{
+			"type": "box", "layout": "baseline",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "ผู้เช่า", "size": "sm", "color": "#888888", "flex": 1},
+				map[string]any{"type": "text", "text": p.TenantName, "size": "sm", "flex": 3, "wrap": true},
+			},
+		})
+	}
+	if p.PeriodLabel != "" {
+		bodyContents = append(bodyContents, map[string]any{
+			"type": "box", "layout": "baseline",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "ระยะเวลา", "size": "sm", "color": "#888888", "flex": 1},
+				map[string]any{"type": "text", "text": p.PeriodLabel, "size": "sm", "flex": 3, "wrap": true},
+			},
+		})
+	}
+	if p.RentLine != "" {
+		bodyContents = append(bodyContents,
+			map[string]any{"type": "separator", "margin": "md"},
+			map[string]any{
+				"type": "box", "layout": "baseline", "margin": "md",
+				"contents": []any{
+					map[string]any{"type": "text", "text": "ค่าเช่า", "weight": "bold", "size": "md", "flex": 1},
+					map[string]any{"type": "text", "text": p.RentLine, "weight": "bold", "size": "md", "color": "#0f766e", "align": "end", "flex": 2},
+				},
+			},
+		)
+	}
+	bodyContents = append(bodyContents, map[string]any{
+		"type": "text",
+		"text": "กดปุ่มด้านล่างเพื่ออ่านสัญญาฉบับเต็มและลงลายมือชื่ออิเล็กทรอนิกส์",
+		"size": "xs", "color": "#888888", "wrap": true, "margin": "md",
+	})
+
+	footer := map[string]any{
+		"type": "box", "layout": "vertical", "spacing": "sm",
+		"contents": []any{
+			map[string]any{
+				"type": "button", "style": "primary", "color": "#0f766e",
+				"action": map[string]any{
+					"type": "uri", "label": "อ่านและเซ็นสัญญา", "uri": p.SignURL,
+				},
+			},
+		},
+	}
+
+	bubble := map[string]any{
+		"type": "bubble",
+		"header": map[string]any{
+			"type": "box", "layout": "vertical",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "📄 สัญญาเช่า", "weight": "bold", "size": "lg", "color": "#ffffff"},
+				map[string]any{"type": "text", "text": p.ContractNumber, "size": "xs", "color": "#ccfbf1"},
+			},
+			"backgroundColor": "#0f766e",
+			"paddingAll":      "16px",
+		},
+		"body":   map[string]any{"type": "box", "layout": "vertical", "spacing": "sm", "contents": bodyContents},
+		"footer": footer,
+	}
+
+	altText := fmt.Sprintf("📄 สัญญาเช่า ห้อง %s · กดเพื่ออ่านและเซ็นสัญญา", p.RoomNumber)
+	return LineMessage{
+		"type":     "flex",
+		"altText":  altText,
+		"contents": bubble,
+	}
+}
+
 // BillImageFlexPayload is what BillImageFlexMessage needs: a rendered image
 // URL (for the hero), an optional PDF URL (for the download button), the
 // already-substituted custom message text, and a short summary line.

@@ -4,6 +4,7 @@ import {
   ClockCircleOutlined,
   EditOutlined,
   EnvironmentOutlined,
+  FileProtectOutlined,
   FileTextOutlined,
   HomeOutlined,
   LineChartOutlined,
@@ -24,6 +25,7 @@ import {
 } from '../lib/billTemplate'
 import { finance, type ApartmentFinanceSummary } from '../lib/finance'
 import { useApartmentCtx } from '../lib/layoutCtx'
+import { leaseContractsApi } from '../lib/leaseContract'
 import { lineSettingsApi, type LineSettings } from '../lib/lineSettings'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
 
@@ -107,6 +109,7 @@ export function ApartmentOverviewPage() {
     summary: ApartmentFinanceSummary | null
     bills: Bill[]
     pendingMoveOuts: number
+    leasesEndingSoon: number
     line: LineSettings | null
     minItems: { label: string; minCharge: number }[]
   } | null>(null)
@@ -120,7 +123,10 @@ export function ApartmentOverviewPage() {
       moveOutRequestsApi.list(apartmentId, 'pending').catch(() => []),
       lineSettingsApi.fetch(apartmentId).catch(() => null),
       billTemplateApi.fetch(apartmentId).catch(() => null),
-    ]).then(([summary, bills, moveOuts, line, template]) => {
+      leaseContractsApi
+        .list(apartmentId, { endingWithinDays: 30 })
+        .catch(() => ({ contracts: [], endingSoonCount: 0 })),
+    ]).then(([summary, bills, moveOuts, line, template, leases]) => {
       if (!alive) return
       if (!summary) void message.error('โหลดสรุปการเงินไม่สำเร็จ')
       // Minimum charges live on the bill-template items (e.g. ค่าน้ำขั้นต่ำ).
@@ -132,6 +138,7 @@ export function ApartmentOverviewPage() {
         summary,
         bills,
         pendingMoveOuts: moveOuts.length,
+        leasesEndingSoon: leases.endingSoonCount,
         line,
         minItems,
       })
@@ -144,6 +151,7 @@ export function ApartmentOverviewPage() {
   const loading = !data || data.forId !== apartmentId
   const summary = data?.summary ?? null
   const pendingMoveOuts = data?.pendingMoveOuts ?? 0
+  const leasesEndingSoon = data?.leasesEndingSoon ?? 0
   const line = data?.line ?? null
   const minItems = data?.minItems ?? []
 
@@ -375,6 +383,22 @@ export function ApartmentOverviewPage() {
           </span>
           <span className="text-sm font-medium text-amber-700">
             ตรวจสอบ <ArrowRightOutlined />
+          </span>
+        </button>
+      )}
+
+      {/* Leases ending soon */}
+      {leasesEndingSoon > 0 && (
+        <button
+          onClick={() => navigate(`/apartments/${apartmentId}/lease-contracts`)}
+          className="sbh-focus flex w-full items-center gap-3 rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-left"
+        >
+          <FileProtectOutlined className="text-lg text-orange-600" />
+          <span className="flex-1 text-sm text-orange-800">
+            สัญญาเช่าใกล้หมดอายุ {leasesEndingSoon} ฉบับ (ภายใน 30 วัน)
+          </span>
+          <span className="text-sm font-medium text-orange-700">
+            ดูรายละเอียด <ArrowRightOutlined />
           </span>
         </button>
       )}

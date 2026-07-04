@@ -44,6 +44,7 @@ const GUIDE_SLUGS = [
   'slip-verification',
   'tenant-requests',
   'team-members',
+  'lease-contracts',
 ]
 
 const ROUTES = [

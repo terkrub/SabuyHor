@@ -77,6 +77,21 @@ const MembersPage = lazy(() =>
 const PublicBillPage = lazy(() =>
   import('./pages/PublicBillPage').then((m) => ({ default: m.PublicBillPage })),
 )
+const PublicLeaseSignPage = lazy(() =>
+  import('./pages/PublicLeaseSignPage').then((m) => ({
+    default: m.PublicLeaseSignPage,
+  })),
+)
+const LeaseTemplatePage = lazy(() =>
+  import('./pages/LeaseTemplatePage').then((m) => ({
+    default: m.LeaseTemplatePage,
+  })),
+)
+const LeaseContractsPage = lazy(() =>
+  import('./pages/LeaseContractsPage').then((m) => ({
+    default: m.LeaseContractsPage,
+  })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
 )
@@ -131,6 +146,7 @@ function App() {
 
             {/* Public route — auth comes from the signed token in the URL. */}
             <Route path="/b/:token" element={<PublicBillPage />} />
+            <Route path="/sign/:token" element={<PublicLeaseSignPage />} />
 
             {/* Everything below is gated by ProtectedRoute (one auth gate for
                 the whole app) and split into two layouts: a light top bar for
@@ -154,6 +170,8 @@ function App() {
                   element={<ReservationTemplatePage />}
                 />
                 <Route path="move-in-template" element={<MoveInBillTemplatePage />} />
+                <Route path="lease-contracts" element={<LeaseContractsPage />} />
+                <Route path="lease-template" element={<LeaseTemplatePage />} />
                 <Route path="line-settings" element={<LineSettingsPage />} />
                 <Route path="line-users" element={<LineUsersPage />} />
                 <Route

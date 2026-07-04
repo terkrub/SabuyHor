@@ -59,6 +59,11 @@ func main() {
 	billRepo.Assets = billAssetRepo
 	moveInBillRepo.Assets = billAssetRepo
 	reservationRepo.Assets = billAssetRepo
+	// Lease contracts (สัญญาเช่า): template + issued contracts + reminder ledger.
+	leaseTemplateRepo := repositories.NewLeaseTemplateRepository(mongo.Database)
+	leaseContractRepo := repositories.NewLeaseContractRepository(mongo.Database)
+	leaseContractRepo.Assets = billAssetRepo
+	leaseReminderRepo := repositories.NewLeaseReminderRepository(mongo.Database)
 	lineSettingsRepo := repositories.NewApartmentLineSettingsRepository(mongo.Database)
 	lineUserRepo := repositories.NewApartmentLineUserRepository(mongo.Database)
 	lineLinkCodeRepo := repositories.NewRoomLineLinkCodeRepository(mongo.Database)
@@ -154,6 +159,15 @@ func main() {
 	if err := billReminderRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create bill_reminder indexes: %v", err)
 	}
+	if err := leaseTemplateRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create lease_template indexes: %v", err)
+	}
+	if err := leaseContractRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create lease_contract indexes: %v", err)
+	}
+	if err := leaseReminderRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create lease_reminder indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
@@ -191,6 +205,9 @@ func main() {
 	apartmentCtrl.BillReminders = billReminderRepo
 	apartmentCtrl.DueDateRequests = dueDateRequestRepo
 	apartmentCtrl.SlipVerifications = slipVerificationRepo
+	apartmentCtrl.LeaseTemplates = leaseTemplateRepo
+	apartmentCtrl.LeaseContracts = leaseContractRepo
+	apartmentCtrl.LeaseReminders = leaseReminderRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
@@ -258,6 +275,18 @@ func main() {
 	lineUserCtrl.Accounts = userRepo
 	lineUserCtrl.CreditsTx = creditsTxRepo
 	lineUserCtrl.ServiceCfg = serviceConfigRepo
+	// Lease-contract signing links go out through the LINE controller
+	// (owner-picked recipient; sending is free — no credit charge).
+	lineUserCtrl.LeaseContracts = leaseContractRepo
+
+	// Lease contracts (สัญญาเช่า) — template + issue + e-sign flow.
+	leaseCtrl := controllers.NewLeaseContractController(
+		leaseTemplateRepo, leaseContractRepo, apartmentRepo, roomRepo,
+		cfg.JWTSecret, cfg.PublicBaseURL)
+	leaseCtrl.Authz = apartmentAuthz
+	leaseCtrl.BillAssets = billAssetRepo
+	publicLeaseCtrl := controllers.NewPublicLeaseController(
+		leaseContractRepo, lineSettingsRepo, cfg.JWTSecret)
 
 	// Optional: wire up the LLM-powered LINE AI assistant. When
 	// LLM_API_KEY is unset the handler is nil and the webhook falls back
@@ -371,6 +400,8 @@ func main() {
 		SlipReview:         slipReviewCtrl,
 		ApartmentMember:    apartmentMemberCtrl,
 		Admin:              adminCtrl,
+		Lease:              leaseCtrl,
+		PublicLease:        publicLeaseCtrl,
 		JWTSecret:          cfg.JWTSecret,
 		AdminEmails:        cfg.AdminEmails,
 	})
@@ -481,6 +512,41 @@ func main() {
 		}
 	}()
 	log.Printf("slip image purge worker started (6h interval, 14d grace after settle)")
+
+	// Lease contract-end reminder worker. Pushes "สัญญาใกล้ครบกำหนด" to the
+	// tenant at the template's lead days (default 30) + a fixed 7-day nudge.
+	// Same safety net as the bill reminder worker: Bangkok-hours gate inside
+	// Tick + unique (contract_id, sent_on_day) dedup index.
+	leaseReminderWorker := &controllers.LeaseReminderWorker{
+		Contracts:    leaseContractRepo,
+		Templates:    leaseTemplateRepo,
+		LineUsers:    lineUserRepo,
+		LineSettings: lineSettingsRepo,
+		Reminders:    leaseReminderRepo,
+		Apartments:   apartmentRepo,
+	}
+	go func() {
+		// Stagger 45s (offset from the bill worker's 30s) so startup work
+		// doesn't race index builds or each other.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(45 * time.Second):
+		}
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			tickCtx, c := context.WithTimeout(context.Background(), 60*time.Second)
+			leaseReminderWorker.Tick(tickCtx)
+			c()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	log.Printf("lease reminder worker started (15m interval, 09:00-21:00 Asia/Bangkok, lead-days + 7d nudge)")
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)

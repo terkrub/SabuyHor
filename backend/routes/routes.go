@@ -31,6 +31,8 @@ type Dependencies struct {
 	SlipReview         *controllers.SlipReviewController
 	ApartmentMember    *controllers.ApartmentMemberController
 	Admin              *controllers.AdminController
+	Lease              *controllers.LeaseContractController
+	PublicLease        *controllers.PublicLeaseController
 	JWTSecret          string
 	AdminEmails        string
 }
@@ -115,6 +117,20 @@ func Register(deps Dependencies) http.Handler {
 	protected("GET /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.List)
 	protected("PATCH /api/move-in-bills/{id}/status", deps.MoveInBill.UpdateStatus)
 
+	// Lease contracts (สัญญาเช่า) — per-apartment template + issued contracts
+	// with e-signature. The tenant-facing signing flow lives on the PUBLIC
+	// routes below; sending the sign link via LINE is under LineUser.
+	if deps.Lease != nil {
+		protected("GET /api/apartments/{apartmentId}/lease-template", deps.Lease.GetTemplate)
+		protected("PUT /api/apartments/{apartmentId}/lease-template", deps.Lease.UpsertTemplate)
+		protected("POST /api/apartments/{apartmentId}/lease-contracts", deps.Lease.Create)
+		protected("GET /api/apartments/{apartmentId}/lease-contracts", deps.Lease.List)
+		protected("GET /api/lease-contracts/{id}", deps.Lease.Get)
+		protected("PATCH /api/lease-contracts/{id}/status", deps.Lease.UpdateStatus)
+		protected("GET /api/lease-contracts/{id}/share-link", deps.Lease.ShareLink)
+		protected("POST /api/lease-contracts/{id}/send-line", deps.LineUser.SendLeaseContract)
+	}
+
 	// Move-out approval queue — tenant-initiated via the LINE AI assistant,
 	// owner approves/rejects here.
 	protected("GET /api/apartments/{apartmentId}/move-out-requests", deps.MoveOutRequest.List)
@@ -198,6 +214,10 @@ func Register(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/line/webhook/{apartmentId}", deps.LineWebhook.Handle)
 	mux.HandleFunc("GET /api/public/bills/{token}", deps.BillShare.Handle)
 	mux.HandleFunc("GET /api/public/bill-attachments/{tokenWithExt}", deps.BillAttachment.Handle)
+	if deps.PublicLease != nil {
+		mux.HandleFunc("GET /api/public/lease-contracts/{token}", deps.PublicLease.Get)
+		mux.HandleFunc("POST /api/public/lease-contracts/{token}/sign", deps.PublicLease.Sign)
+	}
 
 	return mux
 }
