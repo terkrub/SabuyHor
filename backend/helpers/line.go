@@ -258,12 +258,110 @@ type BillFlexPayload struct {
 	GrandTotal   float64
 	DueNotice    string // optional, displayed beneath totals
 	ViewURL      string // public signed URL
+	// DueDateLabel is the Thai-formatted due date ("5 สิงหาคม 2569");
+	// rendered as its own row when present.
+	DueDateLabel string
+	// PenaltyAmount / PenaltyPerDay / DaysOverdue describe the live late
+	// fee. When PenaltyAmount > 0 the bubble shows a breakdown (base +
+	// penalty + net total) and an overdue alert band. Zero = clean bill.
+	PenaltyAmount float64
+	PenaltyPerDay float64
+	DaysOverdue   int
+}
+
+// flexInfoRow is a two-column label/value row (gray label left, value
+// right-aligned) shared by the bill bubbles — the "receipt" layout.
+func flexInfoRow(label, value, valueColor string, boldValue bool) map[string]any {
+	v := map[string]any{
+		"type": "text", "text": value, "size": "sm", "flex": 5,
+		"align": "end", "wrap": true, "color": "#1f2937",
+	}
+	if valueColor != "" {
+		v["color"] = valueColor
+	}
+	if boldValue {
+		v["weight"] = "bold"
+	}
+	return map[string]any{
+		"type": "box", "layout": "baseline", "spacing": "sm",
+		"contents": []any{
+			map[string]any{"type": "text", "text": label, "size": "sm", "color": "#8c8c8c", "flex": 3},
+			v,
+		},
+	}
+}
+
+// billBreakdownRows renders the money block shared by every bill bubble.
+// With no penalty it's a single net-total row; with a penalty it becomes
+//
+//	ยอดบิล                    4,100.00 บาท
+//	ค่าปรับล่าช้า 10 วัน       +1,000.00 บาท   (red)
+//	(100 บาท/วัน นับจากวันครบกำหนด)
+//	────────────────────────
+//	ยอดชำระทั้งสิ้น            5,100.00 บาท   (red)
+//
+// accent is the bubble's theme color, used for the total when the bill
+// is not overdue.
+func billBreakdownRows(base, penalty, perDay float64, daysOverdue int, accent string) []any {
+	rows := []any{map[string]any{"type": "separator", "margin": "lg"}}
+	totalColor := accent
+	if penalty > 0 {
+		totalColor = "#dc2626"
+		rows = append(rows,
+			map[string]any{
+				"type": "box", "layout": "baseline", "margin": "lg", "spacing": "sm",
+				"contents": []any{
+					map[string]any{"type": "text", "text": "ยอดบิล", "size": "sm", "color": "#8c8c8c", "flex": 3},
+					map[string]any{"type": "text", "text": formatTHB(base) + " บาท", "size": "sm", "align": "end", "flex": 5, "color": "#1f2937"},
+				},
+			},
+			map[string]any{
+				"type": "box", "layout": "baseline", "spacing": "sm",
+				"contents": []any{
+					map[string]any{"type": "text", "text": fmt.Sprintf("ค่าปรับล่าช้า %d วัน", daysOverdue), "size": "sm", "color": "#dc2626", "flex": 3, "wrap": true},
+					map[string]any{"type": "text", "text": "+" + formatTHB(penalty) + " บาท", "size": "sm", "align": "end", "flex": 5, "color": "#dc2626", "weight": "bold"},
+				},
+			},
+		)
+		if perDay > 0 {
+			rows = append(rows, map[string]any{
+				"type": "text", "text": fmt.Sprintf("(ค่าปรับ %s บาท/วัน นับจากวันครบกำหนด)", formatTHB(perDay)),
+				"size": "xxs", "color": "#9ca3af", "wrap": true,
+			})
+		}
+		rows = append(rows, map[string]any{"type": "separator", "margin": "md"})
+	}
+	rows = append(rows, map[string]any{
+		"type": "box", "layout": "baseline", "margin": "lg", "spacing": "sm",
+		"contents": []any{
+			map[string]any{"type": "text", "text": "ยอดชำระทั้งสิ้น", "weight": "bold", "size": "md", "flex": 3, "color": "#1f2937"},
+			map[string]any{"type": "text", "text": formatTHB(base+penalty) + " บาท", "weight": "bold", "size": "xl", "color": totalColor, "align": "end", "flex": 5},
+		},
+	})
+	return rows
+}
+
+// overdueAlertBand is the red "เกินกำหนด" strip shown inside bill bubbles
+// once a late fee applies.
+func overdueAlertBand(daysOverdue int) map[string]any {
+	return map[string]any{
+		"type": "box", "layout": "vertical", "margin": "lg",
+		"backgroundColor": "#fef2f2", "cornerRadius": "8px", "paddingAll": "10px",
+		"contents": []any{
+			map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("⚠️ เกินกำหนดชำระ %d วัน กรุณาชำระโดยเร็วที่สุด", daysOverdue),
+				"size": "xs", "color": "#b91c1c", "wrap": true,
+			},
+		},
+	}
 }
 
 // BillFlexMessage builds a Flex bubble that summarises a bill and links to
 // the public view page. This is what tenants see in their LINE chat.
 func BillFlexMessage(p BillFlexPayload) LineMessage {
-	totalLine := fmt.Sprintf("%s บาท", formatTHB(p.GrandTotal))
+	netTotal := p.GrandTotal + p.PenaltyAmount
+	totalLine := fmt.Sprintf("%s บาท", formatTHB(netTotal))
 
 	bodyContents := []any{
 		map[string]any{
@@ -274,43 +372,33 @@ func BillFlexMessage(p BillFlexPayload) LineMessage {
 			"color":  "#1e5a8a",
 			"wrap":   true,
 		},
-		map[string]any{
-			"type": "box", "layout": "baseline", "margin": "md",
-			"contents": []any{
-				map[string]any{"type": "text", "text": "ห้อง", "size": "sm", "color": "#888888", "flex": 1},
-				map[string]any{"type": "text", "text": p.RoomNumber, "size": "sm", "weight": "bold", "flex": 3},
-			},
-		},
-	}
-	if p.TenantName != "" {
-		bodyContents = append(bodyContents, map[string]any{
-			"type": "box", "layout": "baseline",
-			"contents": []any{
-				map[string]any{"type": "text", "text": "ผู้เช่า", "size": "sm", "color": "#888888", "flex": 1},
-				map[string]any{"type": "text", "text": p.TenantName, "size": "sm", "flex": 3, "wrap": true},
-			},
-		})
-	}
-	if p.PeriodLabel != "" {
-		bodyContents = append(bodyContents, map[string]any{
-			"type": "box", "layout": "baseline",
-			"contents": []any{
-				map[string]any{"type": "text", "text": "ช่วง", "size": "sm", "color": "#888888", "flex": 1},
-				map[string]any{"type": "text", "text": p.PeriodLabel, "size": "sm", "flex": 3, "wrap": true},
-			},
-		})
-	}
-	bodyContents = append(bodyContents,
 		map[string]any{"type": "separator", "margin": "md"},
 		map[string]any{
-			"type": "box", "layout": "baseline", "margin": "md",
-			"contents": []any{
-				map[string]any{"type": "text", "text": "ยอดรวม", "weight": "bold", "size": "md", "flex": 1},
-				map[string]any{"type": "text", "text": totalLine, "weight": "bold", "size": "lg", "color": "#1e5a8a", "align": "end", "flex": 2},
-			},
+			"type": "box", "layout": "vertical", "margin": "md", "spacing": "sm",
+			"contents": func() []any {
+				rows := []any{flexInfoRow("ห้อง", p.RoomNumber, "#1f2937", true)}
+				if p.TenantName != "" {
+					rows = append(rows, flexInfoRow("ผู้เช่า", p.TenantName, "", false))
+				}
+				if p.PeriodLabel != "" {
+					rows = append(rows, flexInfoRow("งวด", p.PeriodLabel, "", false))
+				}
+				if p.DueDateLabel != "" {
+					dueColor := ""
+					if p.DaysOverdue > 0 {
+						dueColor = "#dc2626"
+					}
+					rows = append(rows, flexInfoRow("กำหนดชำระ", p.DueDateLabel, dueColor, p.DaysOverdue > 0))
+				}
+				return rows
+			}(),
 		},
-	)
-	if strings.TrimSpace(p.DueNotice) != "" {
+	}
+	bodyContents = append(bodyContents,
+		billBreakdownRows(p.GrandTotal, p.PenaltyAmount, p.PenaltyPerDay, p.DaysOverdue, "#1e5a8a")...)
+	if p.PenaltyAmount > 0 {
+		bodyContents = append(bodyContents, overdueAlertBand(p.DaysOverdue))
+	} else if strings.TrimSpace(p.DueNotice) != "" {
 		bodyContents = append(bodyContents, map[string]any{
 			"type": "text", "text": "⚠️ " + p.DueNotice, "size": "xs", "color": "#b91c1c", "wrap": true, "margin": "md",
 		})
@@ -344,6 +432,9 @@ func BillFlexMessage(p BillFlexPayload) LineMessage {
 	}
 
 	altText := fmt.Sprintf("%s ห้อง %s · %s", p.HeaderTitle, p.RoomNumber, totalLine)
+	if p.DaysOverdue > 0 {
+		altText = fmt.Sprintf("%s ห้อง %s · %s (เกินกำหนด %d วัน)", p.HeaderTitle, p.RoomNumber, totalLine, p.DaysOverdue)
+	}
 	return LineMessage{
 		"type":     "flex",
 		"altText":  altText,
@@ -472,6 +563,13 @@ type BillImageFlexPayload struct {
 	// FallbackViewURL points at the public bill page (always included as a
 	// secondary "ดูบิลฉบับเต็ม" button).
 	FallbackViewURL string
+	// DueDateLabel + penalty trio: same semantics as BillFlexPayload —
+	// PenaltyAmount > 0 turns the totals row into a full breakdown with
+	// an overdue alert band.
+	DueDateLabel  string
+	PenaltyAmount float64
+	PenaltyPerDay float64
+	DaysOverdue   int
 }
 
 // BillImageFlexMessage builds a Flex bubble that combines:
@@ -482,9 +580,10 @@ type BillImageFlexPayload struct {
 // If ImageURL is empty, this falls back to a body-only bubble (still includes
 // the custom message and totals).
 func BillImageFlexMessage(p BillImageFlexPayload) LineMessage {
-	totalLine := fmt.Sprintf("%s บาท", formatTHB(p.GrandTotal))
+	netTotal := p.GrandTotal + p.PenaltyAmount
+	totalLine := fmt.Sprintf("%s บาท", formatTHB(netTotal))
 
-	// Body: custom message (if any) → totals row.
+	// Body: custom message (if any) → info rows → money breakdown.
 	bodyContents := []any{}
 	if msg := strings.TrimSpace(p.CustomMessage); msg != "" {
 		bodyContents = append(bodyContents, map[string]any{
@@ -499,13 +598,24 @@ func BillImageFlexMessage(p BillImageFlexPayload) LineMessage {
 			map[string]any{"type": "text", "text": p.BillNumber, "size": "xs", "color": "#888888", "align": "end", "flex": 5},
 		},
 	})
-	bodyContents = append(bodyContents, map[string]any{
-		"type": "box", "layout": "baseline", "margin": "sm",
-		"contents": []any{
-			map[string]any{"type": "text", "text": "ยอดรวม", "weight": "bold", "size": "md", "flex": 1},
-			map[string]any{"type": "text", "text": totalLine, "weight": "bold", "size": "lg", "color": "#1e5a8a", "align": "end", "flex": 2},
-		},
-	})
+	if p.DueDateLabel != "" {
+		dueColor := "#1f2937"
+		if p.DaysOverdue > 0 {
+			dueColor = "#dc2626"
+		}
+		bodyContents = append(bodyContents, map[string]any{
+			"type": "box", "layout": "baseline", "margin": "sm", "spacing": "sm",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "กำหนดชำระ", "size": "sm", "color": "#8c8c8c", "flex": 3},
+				map[string]any{"type": "text", "text": p.DueDateLabel, "size": "sm", "align": "end", "flex": 5, "color": dueColor, "weight": "bold"},
+			},
+		})
+	}
+	bodyContents = append(bodyContents,
+		billBreakdownRows(p.GrandTotal, p.PenaltyAmount, p.PenaltyPerDay, p.DaysOverdue, "#1e5a8a")...)
+	if p.PenaltyAmount > 0 {
+		bodyContents = append(bodyContents, overdueAlertBand(p.DaysOverdue))
+	}
 
 	// Footer buttons: PDF (primary) + View (secondary). At least one is
 	// always present.
@@ -566,6 +676,97 @@ func BillImageFlexMessage(p BillImageFlexPayload) LineMessage {
 	}
 
 	altText := fmt.Sprintf("%s ห้อง %s · %s", p.HeaderTitle, p.RoomNumber, totalLine)
+	if p.DaysOverdue > 0 {
+		altText = fmt.Sprintf("%s ห้อง %s · %s (เกินกำหนด %d วัน)", p.HeaderTitle, p.RoomNumber, totalLine, p.DaysOverdue)
+	}
+	return LineMessage{
+		"type":     "flex",
+		"altText":  altText,
+		"contents": bubble,
+	}
+}
+
+// BillReminderFlexPayload feeds the overdue-reminder bubble pushed by the
+// bill reminder worker (day 5, 10, 15, … past due).
+type BillReminderFlexPayload struct {
+	BusinessName  string
+	RoomNumber    string
+	PeriodLabel   string // "มิถุนายน 2569"
+	BillNumber    string
+	GrandTotal    float64 // base bill total (before penalty)
+	PenaltyAmount float64
+	PenaltyPerDay float64
+	DaysOverdue   int
+	DueDateLabel  string // Thai date the bill fell due
+	ViewURL       string // public signed bill link
+}
+
+// BillReminderFlexMessage builds the red overdue-reminder bubble. Unlike the
+// blue "new bill" bubbles this one leads with urgency: days-overdue badge in
+// the header, breakdown with the growing late fee, and a pay/view button.
+// The caller pairs it with the apartment's payment QR image in the same push.
+func BillReminderFlexMessage(p BillReminderFlexPayload) LineMessage {
+	netTotal := p.GrandTotal + p.PenaltyAmount
+	totalLine := fmt.Sprintf("%s บาท", formatTHB(netTotal))
+
+	bodyContents := []any{
+		map[string]any{
+			"type": "text", "text": p.BusinessName, "weight": "bold", "size": "sm",
+			"color": "#b91c1c", "wrap": true,
+		},
+		map[string]any{"type": "separator", "margin": "md"},
+		map[string]any{
+			"type": "box", "layout": "vertical", "margin": "md", "spacing": "sm",
+			"contents": func() []any {
+				rows := []any{flexInfoRow("ห้อง", p.RoomNumber, "#1f2937", true)}
+				if p.PeriodLabel != "" {
+					rows = append(rows, flexInfoRow("งวด", p.PeriodLabel, "", false))
+				}
+				if p.DueDateLabel != "" {
+					rows = append(rows, flexInfoRow("ครบกำหนดเมื่อ", p.DueDateLabel, "#dc2626", true))
+				}
+				return rows
+			}(),
+		},
+	}
+	bodyContents = append(bodyContents,
+		billBreakdownRows(p.GrandTotal, p.PenaltyAmount, p.PenaltyPerDay, p.DaysOverdue, "#dc2626")...)
+	bodyContents = append(bodyContents, map[string]any{
+		"type": "text",
+		"text": "หากชำระแล้ว กรุณาส่งสลิปในแชทนี้ได้เลยค่ะ 🙏",
+		"size": "xs", "color": "#8c8c8c", "wrap": true, "margin": "lg",
+	})
+
+	bubble := map[string]any{
+		"type": "bubble",
+		"header": map[string]any{
+			"type": "box", "layout": "vertical",
+			"contents": []any{
+				map[string]any{"type": "text", "text": "🔔 แจ้งเตือนค้างชำระ", "weight": "bold", "size": "lg", "color": "#ffffff"},
+				map[string]any{"type": "text", "text": fmt.Sprintf("เกินกำหนด %d วัน · %s", p.DaysOverdue, p.BillNumber), "size": "xs", "color": "#fecaca"},
+			},
+			"backgroundColor": "#b91c1c",
+			"paddingAll":      "16px",
+		},
+		"body": map[string]any{"type": "box", "layout": "vertical", "spacing": "sm", "contents": bodyContents},
+	}
+	// LINE rejects uri actions that aren't absolute — a caller with no
+	// public base URL simply gets a button-less bubble.
+	if strings.HasPrefix(p.ViewURL, "http") {
+		bubble["footer"] = map[string]any{
+			"type": "box", "layout": "vertical", "spacing": "sm",
+			"contents": []any{
+				map[string]any{
+					"type": "button", "style": "primary", "color": "#dc2626",
+					"action": map[string]any{
+						"type": "uri", "label": "ดูบิล / ชำระเงิน", "uri": p.ViewURL,
+					},
+				},
+			},
+		}
+	}
+
+	altText := fmt.Sprintf("🔔 แจ้งเตือนค้างชำระ ห้อง %s · %s (เกินกำหนด %d วัน)", p.RoomNumber, totalLine, p.DaysOverdue)
 	return LineMessage{
 		"type":     "flex",
 		"altText":  altText,

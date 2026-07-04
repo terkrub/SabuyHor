@@ -449,6 +449,14 @@ export type GeneratedBill = {
    *  block. Bills predating this feature leave it undefined and the
    *  print view falls back to the existing dueNotice line. */
   dueDate?: string
+  /** Live late-fee trio, copied from the annotated Bill when building a
+   *  print/send view. penaltyAmount > 0 turns the totals footer into a
+   *  breakdown (รวมค่าบิล + ค่าปรับ + ยอดชำระทั้งสิ้น) so the rendered
+   *  image and public page match the LINE flex. Preview bills (fresh
+   *  generator output) leave these undefined. */
+  penaltyAmount?: number
+  daysOverdue?: number
+  penaltyPerDay?: number
 }
 
 // ─── Persisted Bills & Meter Readings ───────────────────────────────────────

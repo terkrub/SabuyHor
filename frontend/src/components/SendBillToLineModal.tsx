@@ -204,6 +204,12 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
       billNumber: b.billNumber,
       lines: b.lines,
       grandTotal: b.grandTotal,
+      dueDate: b.dueDate,
+      // Overdue resend: the captured bill image must show the live late
+      // fee + net total, matching the flex breakdown the backend adds.
+      penaltyAmount: b.penaltyAmount,
+      daysOverdue: b.daysOverdue,
+      penaltyPerDay: b.penaltyPerDay,
     }
   }, [bill])
 
@@ -255,7 +261,8 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
               description={
                 <ul className="ml-4 list-disc text-xs">
                   <li>ข้อความด้านล่าง (แก้ไขได้ก่อนส่ง)</li>
-                  <li>ภาพบิลในแชท LINE</li>
+                  <li>ภาพบิล + ยอดชำระ (รวมค่าปรับหากเกินกำหนด)</li>
+                  <li>QR สำหรับสแกนจ่าย (ถ้าตั้งค่าไว้ในแม่แบบบิล)</li>
                   <li>ปุ่มดาวน์โหลด PDF + ปุ่มดูบิลในเว็บ</li>
                 </ul>
               }
@@ -357,6 +364,8 @@ function buildVars(bill: Props['bill']) {
       ยอดรวม: thb.format(b.grandTotal),
       กำหนดชำระ: b.templateSnapshot.dueNotice,
       ชื่อหอพัก: b.templateSnapshot.businessName,
+      ค่าปรับ: thb.format(b.penaltyAmount ?? 0),
+      ยอดรวมสุทธิ: thb.format(b.grandTotal + (b.penaltyAmount ?? 0)),
     }
   }
   const b = bill.data
@@ -368,5 +377,9 @@ function buildVars(bill: Props['bill']) {
     ยอดรวม: thb.format(b.grandTotal),
     กำหนดชำระ: b.templateSnapshot.notice,
     ชื่อหอพัก: b.templateSnapshot.businessName,
+    // Move-in bills carry no late fee — zero-fill so a template using the
+    // penalty placeholders never leaks a literal "{ค่าปรับ}".
+    ค่าปรับ: thb.format(0),
+    ยอดรวมสุทธิ: thb.format(b.grandTotal),
   }
 }

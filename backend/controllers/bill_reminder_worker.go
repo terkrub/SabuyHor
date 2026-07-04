@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"sabuyhor/backend/helpers"
@@ -38,6 +39,14 @@ type BillReminderWorker struct {
 	LineUsers    *repositories.ApartmentLineUserRepository
 	LineSettings *repositories.ApartmentLineSettingsRepository
 	Reminders    *repositories.BillReminderRepository
+	// Attachments + JWTSecret + BaseURL power the rich reminder: a signed
+	// public bill link on the flex button and the payment-QR image bubble
+	// (reused attachment — never duplicated bytes). When Attachments is nil
+	// or JWTSecret is empty the reminder degrades gracefully (no QR / no
+	// link URL respectively).
+	Attachments *repositories.BillAttachmentRepository
+	JWTSecret   string
+	BaseURL     string
 }
 
 // Tick runs one sweep. Safe to call frequently — the time-of-day gate
@@ -129,8 +138,7 @@ func (w *BillReminderWorker) sweepApartment(
 			continue
 		}
 
-		text := buildReminderText(b, days, penalty, settings.MessageMonthlyBill, apt.Name)
-		msgs := []helpers.LineMessage{helpers.LineTextMessage(text)}
+		msgs := w.buildReminderMessages(ctx, apt, b, days, penalty, perDay, dueDate)
 
 		// Best-effort: dedup row goes FIRST. If the insert succeeds
 		// we own the slot for today; if it duplicates, somebody
@@ -167,62 +175,70 @@ func (w *BillReminderWorker) sweepApartment(
 	return sent
 }
 
-// buildReminderText renders the LINE message body. Keep it short —
-// tenants read these on a phone, so the structure is:
-//   1. Headline ("overdue X days")
-//   2. Identifying info (apartment / room / month)
-//   3. Money breakdown (base, fine, total)
-// Owner's custom MessageMonthlyBill is NOT used here — that template
-// is the "new bill" announcement, not a follow-up. A separate
-// template would be nicer but adds settings surface for v1.
-func buildReminderText(b *models.Bill, days int, penalty float64, _ string, aptName string) string {
-	thaiMonth := thaiMonthName(b.Month)
-	total := b.GrandTotal + penalty
-
-	header := fmt.Sprintf("🔔 แจ้งเตือนค่าบิลค้างชำระ (%d วัน)", days)
-	apt := aptName
-	if apt == "" {
-		apt = "หอพัก"
+// buildReminderMessages assembles the overdue push:
+//  1. the red reminder flex — days-overdue badge, money breakdown with
+//     the growing late fee, and a "ดูบิล / ชำระเงิน" button on a signed
+//     public bill link
+//  2. the apartment's payment QR as its own image bubble (long-press →
+//     scan), with its caption when the owner set one
+//
+// Still ONE push call — LINE's monthly quota counts recipients per push,
+// not message objects, so the richer reminder costs the same as the old
+// plain-text one. Owner's custom MessageMonthlyBill is NOT used here —
+// that template is the "new bill" announcement, not a follow-up.
+func (w *BillReminderWorker) buildReminderMessages(
+	ctx context.Context,
+	apt *models.Apartment,
+	b *models.Bill,
+	days int,
+	penalty, perDay float64,
+	dueDate string,
+) []helpers.LineMessage {
+	aptName := apt.Name
+	if aptName == "" {
+		aptName = "หอพัก"
 	}
-	body := fmt.Sprintf(
-		"\n\n%s · ห้อง %s"+
-			"\nงวด %s %d"+
-			"\n\nค่าบิล: %s บาท"+
-			"\nค่าปรับ %d วัน: %s บาท"+
-			"\nรวมต้องชำระ: %s บาท"+
-			"\n\nกรุณาชำระโดยเร็วที่สุดค่ะ 🙏",
-		apt, b.RoomNumber,
-		thaiMonth, b.Year+543,
-		formatTHB(b.GrandTotal),
-		days, formatTHB(penalty),
-		formatTHB(total),
-	)
-	return header + body
-}
 
-// formatTHB renders a THB amount with thousand separators and 2 dp.
-// Tiny helper kept private — Intl-style formatting in Go.
-func formatTHB(v float64) string {
-	// Two-pass: round to cents, then insert commas. Keeps things
-	// deterministic regardless of locale.
-	cents := int64(v*100 + 0.5)
-	sign := ""
-	if cents < 0 {
-		sign = "-"
-		cents = -cents
+	// Absolute HTTPS URLs are mandatory for flex buttons / image messages —
+	// with no BaseURL configured we degrade to a link-less, QR-less bubble
+	// rather than have LINE reject the whole push.
+	base := strings.TrimRight(w.BaseURL, "/")
+	viewURL := ""
+	if w.JWTSecret != "" && base != "" {
+		expires := time.Now().UTC().Add(7 * 24 * time.Hour)
+		token := helpers.SignBillShareToken(w.JWTSecret, b.ID.Hex(), "monthly", expires)
+		viewURL = base + "/b/" + token
 	}
-	whole := cents / 100
-	frac := cents % 100
-	// Comma the whole part.
-	s := fmt.Sprintf("%d", whole)
-	withCommas := ""
-	for i, r := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			withCommas += ","
+
+	msgs := []helpers.LineMessage{
+		helpers.BillReminderFlexMessage(helpers.BillReminderFlexPayload{
+			BusinessName:  aptName,
+			RoomNumber:    b.RoomNumber,
+			PeriodLabel:   fmt.Sprintf("%s %d", thaiMonthName(b.Month), b.Year+543),
+			BillNumber:    b.BillNumber,
+			GrandTotal:    b.GrandTotal,
+			PenaltyAmount: penalty,
+			PenaltyPerDay: perDay,
+			DaysOverdue:   days,
+			DueDateLabel:  formatThaiDateStr(dueDate),
+			ViewURL:       viewURL,
+		}),
+	}
+
+	if base != "" {
+		qrURL, err := storeBillQRAttachment(ctx, w.Attachments, w.JWTSecret, w.BaseURL,
+			apt.OwnerID, apt.ID, b.ID, b.TemplateSnapshot.QrDataURL)
+		if err != nil {
+			log.Printf("reminder worker: qr attachment bill=%s: %v", b.ID.Hex(), err)
 		}
-		withCommas += string(r)
+		if qrURL != "" {
+			if cap := strings.TrimSpace(b.TemplateSnapshot.QrCaption); cap != "" {
+				msgs = append(msgs, helpers.LineTextMessage(cap))
+			}
+			msgs = append(msgs, helpers.LineImageMessage(qrURL, qrURL))
+		}
 	}
-	return fmt.Sprintf("%s%s.%02d", sign, withCommas, frac)
+	return msgs
 }
 
 // bangkokLocationForReminders memoizes Asia/Bangkok lookup with a UTC+7

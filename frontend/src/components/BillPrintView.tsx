@@ -369,17 +369,51 @@ export function BillPrintView({ bills, onBack, autoSendAll, creditPerBill, onCre
               ))}
             </tbody>
             <tfoot>
-              <tr className="bg-[#1e5a8a]/5 font-bold">
-                <td
-                  colSpan={5}
-                  className="px-3 py-3 text-right text-[#1e5a8a]"
-                >
-                  รวมทั้งสิ้น
-                </td>
-                <td className="px-3 py-3 text-right text-base text-[#1e5a8a] sm:text-lg">
-                  {thb.format(bill.grandTotal)}
-                </td>
-              </tr>
+              {(bill.penaltyAmount ?? 0) > 0 ? (
+                <>
+                  {/* Overdue: break the total into base + late fee so the
+                      rendered image / public page matches the LINE flex. */}
+                  <tr className="bg-[#1e5a8a]/5">
+                    <td colSpan={5} className="px-3 py-2 text-right text-slate-600">
+                      รวมค่าบิล
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold">
+                      {thb.format(bill.grandTotal)}
+                    </td>
+                  </tr>
+                  <tr className="bg-red-50">
+                    <td colSpan={5} className="px-3 py-2 text-right text-red-600">
+                      ค่าปรับชำระล่าช้า
+                      {bill.daysOverdue
+                        ? ` (ค้าง ${bill.daysOverdue} วัน${bill.penaltyPerDay ? ` × ${thb.format(bill.penaltyPerDay)} บาท/วัน` : ''})`
+                        : ''}
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold text-red-600">
+                      +{thb.format(bill.penaltyAmount ?? 0)}
+                    </td>
+                  </tr>
+                  <tr className="bg-red-50/60 font-bold">
+                    <td colSpan={5} className="px-3 py-3 text-right text-red-700">
+                      ยอดชำระทั้งสิ้น
+                    </td>
+                    <td className="px-3 py-3 text-right text-base text-red-700 sm:text-lg">
+                      {thb.format(bill.grandTotal + (bill.penaltyAmount ?? 0))}
+                    </td>
+                  </tr>
+                </>
+              ) : (
+                <tr className="bg-[#1e5a8a]/5 font-bold">
+                  <td
+                    colSpan={5}
+                    className="px-3 py-3 text-right text-[#1e5a8a]"
+                  >
+                    รวมทั้งสิ้น
+                  </td>
+                  <td className="px-3 py-3 text-right text-base text-[#1e5a8a] sm:text-lg">
+                    {thb.format(bill.grandTotal)}
+                  </td>
+                </tr>
+              )}
             </tfoot>
           </table>
         </div>

@@ -15,6 +15,10 @@ export const SUPPORTED_PLACEHOLDERS = [
   'ยอดรวม',
   'กำหนดชำระ',
   'ชื่อหอพัก',
+  // Live late-fee pair — renders 0.00 / the base total on bills that
+  // aren't overdue. Backend mirrors these in renderMonthlyBillTemplate.
+  'ค่าปรับ',
+  'ยอดรวมสุทธิ',
 ] as const
 
 export type Placeholder = (typeof SUPPORTED_PLACEHOLDERS)[number]
@@ -41,4 +45,6 @@ export const SAMPLE_VARS: Required<TemplateVars> = {
   ยอดรวม: '4,500.00',
   กำหนดชำระ: 'กรุณาชำระภายในวันที่ 5 ของเดือน',
   ชื่อหอพัก: 'M-HOUSE',
+  ค่าปรับ: '0.00',
+  ยอดรวมสุทธิ: '4,500.00',
 }

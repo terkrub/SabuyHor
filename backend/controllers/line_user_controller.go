@@ -457,6 +457,16 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Live penalty BEFORE building the message: the flex breakdown and the
+	// {ค่าปรับ}/{ยอดรวมสุทธิ} placeholders must reflect what the tenant owes
+	// today, not the frozen bill total. Legacy bills (pre-snapshot) fall
+	// back to current apartment settings — same rule as the bill list.
+	var apt *models.Apartment
+	if c.Apartments != nil {
+		apt, _ = c.Apartments.GetOwned(ctx, ownerID, bill.ApartmentID)
+	}
+	annotateBillPenaltyWithApt(bill, apt)
+
 	periodLabel := buildMonthLabel(bill.Month, bill.Year)
 	customMessage := strings.TrimSpace(req.CustomMessage)
 	if customMessage == "" {
@@ -465,7 +475,8 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 
 	imageURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", req.ImageDataURL)
 	pdfURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", req.PDFDataURL)
-	qrURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "monthly", bill.TemplateSnapshot.QrDataURL)
+	qrURL, _ := storeBillQRAttachment(ctx, c.Attachments, c.JWTSecret, c.BaseURL,
+		ownerID, bill.ApartmentID, billID, bill.TemplateSnapshot.QrDataURL)
 
 	messages, err := c.buildBillMessages(billMessageInputs{
 		HeaderTitle:   "🏠 บิลค่าเช่า",
@@ -482,6 +493,10 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		ViewURL:       c.billViewURL(billID.Hex(), "monthly"),
 		QRURL:         qrURL,
 		QRCaption:     bill.TemplateSnapshot.QrCaption,
+		DueDateLabel:  formatThaiDateStr(bill.DueDate),
+		PenaltyAmount: bill.PenaltyAmount,
+		PenaltyPerDay: bill.PenaltyPerDay,
+		DaysOverdue:   bill.DaysOverdue,
 	})
 	if err != nil {
 		helpers.WriteError(w, http.StatusBadRequest, err.Error(), "build_messages_failed")
@@ -713,7 +728,8 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 
 	imageURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", req.ImageDataURL)
 	pdfURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", req.PDFDataURL)
-	qrURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveIn", bill.TemplateSnapshot.QrDataURL)
+	qrURL, _ := storeBillQRAttachment(ctx, c.Attachments, c.JWTSecret, c.BaseURL,
+		ownerID, bill.ApartmentID, billID, bill.TemplateSnapshot.QrDataURL)
 
 	messages, err := c.buildBillMessages(billMessageInputs{
 		HeaderTitle:   "🏠 บิลแรกเข้า",
@@ -785,6 +801,13 @@ type billMessageInputs struct {
 	// without zooming into the bill thumbnail.
 	QRURL     string
 	QRCaption string
+	// DueDateLabel + penalty trio flow into the flex breakdown so a
+	// resend of an overdue bill shows the late fee and the true net
+	// total, not the stale base amount.
+	DueDateLabel  string
+	PenaltyAmount float64
+	PenaltyPerDay float64
+	DaysOverdue   int
 }
 
 // buildBillMessages decides between the rich (image+PDF) Flex or the
@@ -809,19 +832,27 @@ func (c *LineUserController) buildBillMessages(in billMessageInputs) ([]helpers.
 			ImageURL:        in.ImageURL,
 			PDFURL:          in.PDFURL,
 			FallbackViewURL: in.ViewURL,
+			DueDateLabel:    in.DueDateLabel,
+			PenaltyAmount:   in.PenaltyAmount,
+			PenaltyPerDay:   in.PenaltyPerDay,
+			DaysOverdue:     in.DaysOverdue,
 		}))
 	} else {
 		// No image rendered — fall back to the link-only Flex.
 		out = append(out, helpers.BillFlexMessage(helpers.BillFlexPayload{
-			HeaderTitle:  in.HeaderTitle,
-			BusinessName: in.BusinessName,
-			RoomNumber:   in.RoomNumber,
-			TenantName:   in.TenantName,
-			PeriodLabel:  in.PeriodLabel,
-			BillNumber:   in.BillNumber,
-			GrandTotal:   in.GrandTotal,
-			DueNotice:    in.DueNotice,
-			ViewURL:      in.ViewURL,
+			HeaderTitle:   in.HeaderTitle,
+			BusinessName:  in.BusinessName,
+			RoomNumber:    in.RoomNumber,
+			TenantName:    in.TenantName,
+			PeriodLabel:   in.PeriodLabel,
+			BillNumber:    in.BillNumber,
+			GrandTotal:    in.GrandTotal,
+			DueNotice:     in.DueNotice,
+			ViewURL:       in.ViewURL,
+			DueDateLabel:  in.DueDateLabel,
+			PenaltyAmount: in.PenaltyAmount,
+			PenaltyPerDay: in.PenaltyPerDay,
+			DaysOverdue:   in.DaysOverdue,
 		}))
 	}
 
@@ -867,6 +898,10 @@ func (c *LineUserController) renderMonthlyBillTemplate(
 		"ยอดรวม":      formatTHBString(bill.GrandTotal),
 		"กำหนดชำระ":   bill.TemplateSnapshot.DueNotice,
 		"ชื่อหอพัก":   bill.TemplateSnapshot.BusinessName,
+		// Live-computed extras (caller annotates the bill first). On a
+		// bill that isn't overdue these render as "0.00" / the base total.
+		"ค่าปรับ":      formatTHBString(bill.PenaltyAmount),
+		"ยอดรวมสุทธิ":  formatTHBString(bill.GrandTotal + bill.PenaltyAmount),
 	})
 }
 
@@ -888,6 +923,10 @@ func (c *LineUserController) renderMoveInBillTemplate(
 		"ยอดรวม":      formatTHBString(bill.GrandTotal),
 		"กำหนดชำระ":   bill.TemplateSnapshot.Notice,
 		"ชื่อหอพัก":   bill.TemplateSnapshot.BusinessName,
+		// Move-in bills carry no late fee — zero-fill so a shared template
+		// using the penalty placeholders never leaks a literal "{ค่าปรับ}".
+		"ค่าปรับ":      formatTHBString(0),
+		"ยอดรวมสุทธิ":  formatTHBString(bill.GrandTotal),
 	})
 }
 
@@ -947,6 +986,77 @@ func (c *LineUserController) storeAttachment(
 		return "/api/public/bill-attachments/" + token + "." + suffix, nil
 	}
 	return base + "/api/public/bill-attachments/" + token + "." + suffix, nil
+}
+
+// storeBillQRAttachment returns a public signed URL for the bill's payment
+// QR, reusing the previously-stored copy when one exists. The QR comes from
+// the bill's frozen template snapshot, so its bytes never change per bill —
+// storing it once and re-signing a fresh link keeps resends and the every-
+// 5-days overdue reminders from duplicating image bytes in Mongo (inline
+// image growth is the #1 storage cost). Package-level so the reminder
+// worker can share it with the owner send paths.
+//
+// Empty dataURL returns ("", nil) — callers just skip the QR bubble.
+func storeBillQRAttachment(
+	ctx context.Context,
+	attachments *repositories.BillAttachmentRepository,
+	jwtSecret, baseURL string,
+	ownerID, apartmentID, billID bson.ObjectID,
+	dataURL string,
+) (string, error) {
+	if attachments == nil || strings.TrimSpace(dataURL) == "" {
+		return "", nil
+	}
+
+	qrPublicURL := func(attID, suffix string) string {
+		tokenExp := time.Now().UTC().Add(90 * 24 * time.Hour)
+		token := helpers.SignAttachmentToken(jwtSecret, attID, suffix, tokenExp)
+		base := strings.TrimRight(baseURL, "/")
+		return base + "/api/public/bill-attachments/" + token + "." + suffix
+	}
+
+	// Reuse path: an unexpired QR for this bill already exists — extend its
+	// TTL to match the fresh 90-day link and re-sign.
+	if existing, err := attachments.FindReusable(ctx, billID, "qr"); err == nil && existing != nil {
+		suffix := "png"
+		if existing.MimeType == "image/jpeg" || existing.MimeType == "image/jpg" {
+			suffix = "jpg"
+		}
+		_ = attachments.ExtendExpiry(ctx, existing.ID, time.Now().UTC().Add(90*24*time.Hour))
+		return qrPublicURL(existing.ID.Hex(), suffix), nil
+	}
+
+	mime, raw, err := decodeDataURL(dataURL)
+	if err != nil {
+		return "", err
+	}
+	const maxAttachmentBytes = 4 * 1024 * 1024
+	if len(raw) > maxAttachmentBytes {
+		return "", fmt.Errorf("qr attachment too large: %d bytes", len(raw))
+	}
+	suffix := ""
+	switch mime {
+	case "image/png":
+		suffix = "png"
+	case "image/jpeg", "image/jpg":
+		suffix = "jpg"
+	default:
+		return "", fmt.Errorf("unsupported qr mime type: %s", mime)
+	}
+
+	att := &models.BillAttachment{
+		OwnerID:     ownerID,
+		ApartmentID: apartmentID,
+		BillID:      billID,
+		Kind:        "qr",
+		MimeType:    mime,
+		Data:        raw,
+		ExpiresAt:   time.Now().UTC().Add(90 * 24 * time.Hour),
+	}
+	if err := attachments.Create(ctx, att); err != nil {
+		return "", err
+	}
+	return qrPublicURL(att.ID.Hex(), suffix), nil
 }
 
 // decodeDataURL splits a `data:<mime>;base64,<payload>` URL into mime + bytes.

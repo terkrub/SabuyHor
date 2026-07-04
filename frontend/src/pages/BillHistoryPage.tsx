@@ -290,6 +290,11 @@ export function BillHistoryPage() {
       lines: bill.lines,
       grandTotal: bill.grandTotal,
       dueDate: bill.dueDate,
+      // Live penalty (server-annotated) — flows into the totals breakdown
+      // and the captured image sent to LINE.
+      penaltyAmount: bill.penaltyAmount,
+      daysOverdue: bill.daysOverdue,
+      penaltyPerDay: bill.penaltyPerDay,
     }
   }
 

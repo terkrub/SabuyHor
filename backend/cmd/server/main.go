@@ -360,7 +360,7 @@ func main() {
 		slipVerificationRepo, billRepo, financeRepo, roomRepo, lineSettingsRepo, apartmentRepo)
 	slipReviewCtrl.Authz = apartmentAuthz
 
-	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret)
+	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret, apartmentRepo)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
 	// Platform admin back-office (gated by the ADMIN_EMAILS allowlist).
@@ -431,6 +431,10 @@ func main() {
 		LineUsers:    lineUserRepo,
 		LineSettings: lineSettingsRepo,
 		Reminders:    billReminderRepo,
+		// Rich reminders: signed public bill link + reused payment-QR image.
+		Attachments: billAttachmentRepo,
+		JWTSecret:   cfg.JWTSecret,
+		BaseURL:     cfg.PublicBaseURL,
 	}
 	go func() {
 		// Stagger 30s after start so we don't race indexes-being-built.

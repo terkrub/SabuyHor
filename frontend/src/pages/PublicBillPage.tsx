@@ -85,5 +85,11 @@ function billToGeneratedBill(bill: Bill): GeneratedBill {
     billNumber: bill.billNumber,
     lines: bill.lines,
     grandTotal: bill.grandTotal,
+    dueDate: bill.dueDate,
+    // The public API annotates live penalty on pending bills — surface it
+    // so the tenant sees today's late fee + net total, matching the flex.
+    penaltyAmount: bill.penaltyAmount,
+    daysOverdue: bill.daysOverdue,
+    penaltyPerDay: bill.penaltyPerDay,
   }
 }

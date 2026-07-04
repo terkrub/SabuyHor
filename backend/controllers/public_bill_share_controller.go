@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"sabuyhor/backend/helpers"
+	"sabuyhor/backend/models"
 	"sabuyhor/backend/repositories"
 )
 
@@ -23,17 +24,23 @@ type PublicBillShareController struct {
 	Bills      *repositories.BillRepository
 	MoveInBill *repositories.MoveInBillRepository
 	JWTSecret  string
+	// Apartments powers the legacy-bill penalty fallback (bills predating
+	// the per-bill penalty snapshot inherit current apartment settings).
+	// Optional — nil just means legacy bills show no penalty here.
+	Apartments *repositories.ApartmentRepository
 }
 
 func NewPublicBillShareController(
 	bills *repositories.BillRepository,
 	moveInBill *repositories.MoveInBillRepository,
 	jwtSecret string,
+	apartments *repositories.ApartmentRepository,
 ) *PublicBillShareController {
 	return &PublicBillShareController{
 		Bills:      bills,
 		MoveInBill: moveInBill,
 		JWTSecret:  jwtSecret,
+		Apartments: apartments,
 	}
 }
 
@@ -72,6 +79,14 @@ func (c *PublicBillShareController) Handle(w http.ResponseWriter, r *http.Reques
 			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
 			return
 		}
+		// Live penalty so the tenant opening the link sees today's late
+		// fee + net total, matching the LINE flex they tapped. Apartment
+		// fetch is best-effort (legacy-snapshot fallback only).
+		var apt *models.Apartment
+		if c.Apartments != nil {
+			apt, _ = c.Apartments.GetByIDUnscoped(ctx, bill.ApartmentID)
+		}
+		annotateBillPenaltyWithApt(bill, apt)
 		helpers.WriteJSON(w, http.StatusOK, map[string]any{
 			"kind": "monthly",
 			"bill": bill,
