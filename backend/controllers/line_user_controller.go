@@ -2,7 +2,9 @@ package controllers
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -1008,24 +1010,6 @@ func storeBillQRAttachment(
 		return "", nil
 	}
 
-	qrPublicURL := func(attID, suffix string) string {
-		tokenExp := time.Now().UTC().Add(90 * 24 * time.Hour)
-		token := helpers.SignAttachmentToken(jwtSecret, attID, suffix, tokenExp)
-		base := strings.TrimRight(baseURL, "/")
-		return base + "/api/public/bill-attachments/" + token + "." + suffix
-	}
-
-	// Reuse path: an unexpired QR for this bill already exists — extend its
-	// TTL to match the fresh 90-day link and re-sign.
-	if existing, err := attachments.FindReusable(ctx, billID, "qr"); err == nil && existing != nil {
-		suffix := "png"
-		if existing.MimeType == "image/jpeg" || existing.MimeType == "image/jpg" {
-			suffix = "jpg"
-		}
-		_ = attachments.ExtendExpiry(ctx, existing.ID, time.Now().UTC().Add(90*24*time.Hour))
-		return qrPublicURL(existing.ID.Hex(), suffix), nil
-	}
-
 	mime, raw, err := decodeDataURL(dataURL)
 	if err != nil {
 		return "", err
@@ -1044,19 +1028,42 @@ func storeBillQRAttachment(
 		return "", fmt.Errorf("unsupported qr mime type: %s", mime)
 	}
 
+	// Hash the DECODED bytes so reuse is bound to the QR's actual content,
+	// not just (bill_id, kind). A bill regenerate can swap the snapshot QR
+	// on the same bill _id; without this a resend / reminder would serve the
+	// stale QR (money misdirected to an old account). Changed QR ⇒ hash miss
+	// ⇒ fresh copy stored.
+	sum := sha256.Sum256(raw)
+	contentHash := hex.EncodeToString(sum[:])
+
+	qrPublicURL := func(attID string) string {
+		tokenExp := time.Now().UTC().Add(90 * 24 * time.Hour)
+		token := helpers.SignAttachmentToken(jwtSecret, attID, suffix, tokenExp)
+		base := strings.TrimRight(baseURL, "/")
+		return base + "/api/public/bill-attachments/" + token + "." + suffix
+	}
+
+	// Reuse path: an unexpired QR with the SAME bytes already exists — extend
+	// its TTL to match the fresh 90-day link and re-sign.
+	if existing, err := attachments.FindReusable(ctx, billID, "qr", contentHash); err == nil && existing != nil {
+		_ = attachments.ExtendExpiry(ctx, existing.ID, time.Now().UTC().Add(90*24*time.Hour))
+		return qrPublicURL(existing.ID.Hex()), nil
+	}
+
 	att := &models.BillAttachment{
 		OwnerID:     ownerID,
 		ApartmentID: apartmentID,
 		BillID:      billID,
 		Kind:        "qr",
 		MimeType:    mime,
+		ContentHash: contentHash,
 		Data:        raw,
 		ExpiresAt:   time.Now().UTC().Add(90 * 24 * time.Hour),
 	}
 	if err := attachments.Create(ctx, att); err != nil {
 		return "", err
 	}
-	return qrPublicURL(att.ID.Hex(), suffix), nil
+	return qrPublicURL(att.ID.Hex()), nil
 }
 
 // decodeDataURL splits a `data:<mime>;base64,<payload>` URL into mime + bytes.

@@ -64,7 +64,11 @@ type Props = {
 // preview to owner with editable message → POST to backend.
 export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }: Props) {
   const { message } = AntApp.useApp()
-  const { reloadUser } = useApartmentCtx()
+  // The header credit pill reads apartment.ownerCredits (the wallet bills +
+  // sends are charged to), NOT user.credits — so refreshing the profile
+  // alone leaves a stale balance on screen. Reload BOTH so the deduction
+  // shows in real time. See ApartmentLayout's `credits` derivation.
+  const { reloadUser, reloadApartment } = useApartmentCtx()
 
   const [settings, setSettings] = useState<LineSettings | null>(null)
   const [loading, setLoading] = useState(false)
@@ -169,7 +173,11 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
         await lineSendApi.sendMoveInBill(bill.data.id, payload)
       }
       void message.success('ส่งบิลทาง LINE สำเร็จ')
-      reloadUser() // sending deducts credits — refresh the header balance
+      // Sending deducts credits from the owner wallet — refresh both the
+      // apartment (drives the header pill) and the profile so the balance
+      // updates immediately without a page reload.
+      reloadApartment()
+      reloadUser()
       onSent?.()
       onClose()
     } catch (err: any) {

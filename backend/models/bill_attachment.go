@@ -22,6 +22,14 @@ type BillAttachment struct {
 	Kind string `bson:"kind" json:"kind"`
 	// MimeType is "image/png" or "application/pdf".
 	MimeType string `bson:"mime_type" json:"mimeType"`
+	// ContentHash is the hex SHA-256 of Data. Only set for reusable
+	// attachments (currently kind "qr") — it's how storeBillQRAttachment
+	// decides a stored copy still matches the bill's CURRENT snapshot QR.
+	// A bill regenerate replaces the snapshot in place (same _id) and can
+	// swap the payment QR, so matching on (bill_id, kind) alone would serve
+	// an outdated QR; the hash guards against that. Empty on legacy /
+	// image / pdf attachments.
+	ContentHash string `bson:"content_hash,omitempty" json:"-"`
 	// Data holds the raw bytes. BSON binary, max 16MB per document — typical
 	// renderings are well under 1MB so this is fine.
 	Data []byte `bson:"data" json:"-"`

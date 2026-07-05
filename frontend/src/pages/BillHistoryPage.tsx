@@ -154,7 +154,14 @@ function renderDueDateCell(b: Bill) {
 export function BillHistoryPage() {
   const { id: apartmentId } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const { reloadUser } = useApartmentCtx()
+  const { reloadUser, reloadApartment } = useApartmentCtx()
+  // The header credit pill reads apartment.ownerCredits, so a LINE send
+  // (which charges the owner wallet) must refresh the apartment too — not
+  // just the profile — for the deduction to show in real time.
+  const refreshBalance = useCallback(() => {
+    reloadApartment()
+    reloadUser()
+  }, [reloadApartment, reloadUser])
   const { message, modal } = AntApp.useApp()
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
@@ -1258,7 +1265,7 @@ export function BillHistoryPage() {
           <BillPrintView
             bills={[previewBill]}
             onBack={() => setPreviewBill(null)}
-            onCreditsChanged={reloadUser}
+            onCreditsChanged={refreshBalance}
           />
         )}
       </Modal>
@@ -1284,7 +1291,7 @@ export function BillHistoryPage() {
           <BillPrintView
             bills={bulkSendBills}
             autoSendAll
-            onCreditsChanged={reloadUser}
+            onCreditsChanged={refreshBalance}
             onBack={() => {
               setBulkSendBills(null)
               void fetchBills()
@@ -1328,6 +1335,7 @@ export function BillHistoryPage() {
         apartmentId={apartmentId ?? ''}
         bill={sendingBill}
         onClose={() => setSendingBill(null)}
+        onSent={refreshBalance}
       />
 
       {/* Edit due-date — for admins to push a single bill's due date

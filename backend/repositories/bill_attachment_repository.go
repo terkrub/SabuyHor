@@ -31,6 +31,16 @@ func (r *BillAttachmentRepository) EnsureIndexes(ctx context.Context) error {
 			Options: options.Index().SetName("bill_kind_mime"),
 		},
 		{
+			// Backs FindReusable's (bill_id, kind, content_hash) lookup for
+			// QR dedup.
+			Keys: bson.D{
+				{Key: "bill_id", Value: 1},
+				{Key: "kind", Value: 1},
+				{Key: "content_hash", Value: 1},
+			},
+			Options: options.Index().SetName("bill_kind_hash"),
+		},
+		{
 			Keys:    bson.D{{Key: "expires_at", Value: 1}},
 			Options: options.Index().SetName("ttl").SetExpireAfterSeconds(0),
 		},
@@ -73,21 +83,31 @@ func (r *BillAttachmentRepository) GetByIDPublic(
 	return &a, nil
 }
 
-// FindReusable returns the newest unexpired attachment for (billID, kind),
-// or ErrNotFound. Used to avoid re-storing the identical payment-QR bytes
-// on every resend / overdue reminder — the QR is frozen on the bill's
-// template snapshot, so one stored copy serves every send.
+// FindReusable returns the newest unexpired attachment for
+// (billID, kind, contentHash), or ErrNotFound. Used to avoid re-storing
+// identical payment-QR bytes on every resend / overdue reminder.
+//
+// contentHash is REQUIRED — matching on (bill_id, kind) alone is unsafe
+// because a bill regenerate replaces the snapshot in place (same _id) and
+// can swap the payment QR, which would otherwise let us serve a stale QR.
+// Binding reuse to the hash means a changed QR simply misses and stores a
+// fresh copy.
 func (r *BillAttachmentRepository) FindReusable(
 	ctx context.Context,
 	billID bson.ObjectID,
 	kind string,
+	contentHash string,
 ) (*models.BillAttachment, error) {
+	if contentHash == "" {
+		return nil, ErrNotFound
+	}
 	var a models.BillAttachment
 	err := r.coll.FindOne(ctx,
 		bson.M{
-			"bill_id":    billID,
-			"kind":       kind,
-			"expires_at": bson.M{"$gt": time.Now().UTC()},
+			"bill_id":      billID,
+			"kind":         kind,
+			"content_hash": contentHash,
+			"expires_at":   bson.M{"$gt": time.Now().UTC()},
 		},
 		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}}),
 	).Decode(&a)
