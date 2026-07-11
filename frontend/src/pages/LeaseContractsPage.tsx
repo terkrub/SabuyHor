@@ -24,6 +24,8 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { LeaseContractView } from '../components/LeaseContractView'
+import { LeasePdfViewer } from '../components/LeasePdfViewer'
+import { buildLeaseFieldTexts } from '../lib/leaseSignedPdf'
 import {
   leaseContractsApi,
   leaseStatusDisplay,
@@ -226,13 +228,21 @@ export function LeaseContractsPage() {
   }
 
   async function handleDownloadPdf() {
-    if (!viewRef.current || !viewContract) return
+    if (!viewContract) return
     setPdfLoading(true)
     try {
-      const { exportBillsToPdf } = await import('../lib/pdfExport')
-      await exportBillsToPdf(viewRef.current, [
-        `lease-${viewContract.roomNumber}-${viewContract.startDate}.pdf`,
-      ])
+      const isPdf =
+        viewContract.mode === 'pdf' || !!viewContract.pdfSnapshot?.pdfDataUrl
+      if (isPdf) {
+        // Stamp the stored signatures into the owner's uploaded PDF.
+        const { downloadSignedLeasePdf } = await import('../lib/leaseSignedPdf')
+        await downloadSignedLeasePdf(viewContract)
+      } else if (viewRef.current) {
+        const { exportBillsToPdf } = await import('../lib/pdfExport')
+        await exportBillsToPdf(viewRef.current, [
+          `lease-${viewContract.roomNumber}-${viewContract.startDate}.pdf`,
+        ])
+      }
     } catch (err: any) {
       void message.error(err.message ?? 'สร้าง PDF ไม่สำเร็จ')
     } finally {
@@ -573,11 +583,31 @@ export function LeaseContractsPage() {
           </Button>
         }
       >
-        {viewContract && (
-          <div ref={viewRef}>
-            <LeaseContractView contract={viewContract} className="my-0 shadow-none" />
-          </div>
-        )}
+        {viewContract &&
+          (viewContract.mode === 'pdf' || viewContract.pdfSnapshot?.pdfDataUrl ? (
+            viewContract.pdfSnapshot?.pdfDataUrl ? (
+              <LeasePdfViewer
+                pdfDataUrl={viewContract.pdfSnapshot.pdfDataUrl}
+                fields={viewContract.pdfSnapshot.signatureFields ?? []}
+                tenantSignatureDataUrl={
+                  viewContract.status === 'signed'
+                    ? viewContract.tenantSignatureDataUrl
+                    : undefined
+                }
+                ownerSignatureDataUrl={viewContract.headerSnapshot.ownerSignatureDataUrl}
+                fieldTexts={buildLeaseFieldTexts(viewContract)}
+                showPlaceholders={viewContract.status !== 'signed'}
+              />
+            ) : (
+              <div className="p-6 text-center text-sm text-slate-500">
+                ไม่พบไฟล์ PDF ของสัญญานี้
+              </div>
+            )
+          ) : (
+            <div ref={viewRef}>
+              <LeaseContractView contract={viewContract} className="my-0 shadow-none" />
+            </div>
+          ))}
       </Drawer>
     </div>
   )

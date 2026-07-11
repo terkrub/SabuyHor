@@ -31,6 +31,13 @@ type BillAssetRepository struct {
 	cache map[string]string // hash -> data URL; process-local (logos are few)
 }
 
+// maxCachedAssetBytes bounds what the in-process cache holds. Logos/signatures
+// are small, but lease contracts now store whole PDFs here (up to a few MB) —
+// caching those would let memory grow with distinct uploaded contracts. Larger
+// blobs still persist to Mongo; they just re-fetch on read instead of pinning
+// megabytes in the map.
+const maxCachedAssetBytes = 256 * 1024
+
 func NewBillAssetRepository(db *mongo.Database) *BillAssetRepository {
 	return &BillAssetRepository{
 		coll:  db.Collection("bill_assets"),
@@ -66,9 +73,11 @@ func (r *BillAssetRepository) Put(ctx context.Context, dataURL string) (string, 
 	if err != nil {
 		return "", err
 	}
-	r.mu.Lock()
-	r.cache[hash] = dataURL
-	r.mu.Unlock()
+	if len(dataURL) <= maxCachedAssetBytes {
+		r.mu.Lock()
+		r.cache[hash] = dataURL
+		r.mu.Unlock()
+	}
 	return hash, nil
 }
 
@@ -96,9 +105,11 @@ func (r *BillAssetRepository) Get(ctx context.Context, hash string) (string, err
 	if err != nil {
 		return "", err
 	}
-	r.mu.Lock()
-	r.cache[hash] = doc.DataURL
-	r.mu.Unlock()
+	if len(doc.DataURL) <= maxCachedAssetBytes {
+		r.mu.Lock()
+		r.cache[hash] = doc.DataURL
+		r.mu.Unlock()
+	}
 	return doc.DataURL, nil
 }
 

@@ -84,6 +84,38 @@ func scrubForPublic(c *models.LeaseContract) *models.LeaseContract {
 	return c
 }
 
+// sanitizeLeaseFieldValues keeps only values whose key is a real LeaseFieldInput
+// field ID on this contract, trims + caps each value, and bounds the count —
+// so the public sign endpoint can't be used to stash arbitrary keyed blobs.
+func sanitizeLeaseFieldValues(c *models.LeaseContract, in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	inputIDs := make(map[string]bool)
+	for _, f := range c.PDFSnapshot.SignatureFields {
+		if f.FieldType() == models.LeaseFieldInput {
+			inputIDs[f.ID] = true
+		}
+	}
+	if len(inputIDs) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for id, v := range in {
+		if !inputIDs[id] {
+			continue
+		}
+		out[id] = truncateStr(strings.TrimSpace(v), 500)
+		if len(out) >= 120 { // matches maxLeaseSignatureFields ceiling
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Get — GET /api/public/lease-contracts/{token}. Returns the full contract:
 // the tenant must read exactly what they are about to sign.
 func (c *PublicLeaseController) Get(w http.ResponseWriter, r *http.Request) {
@@ -126,12 +158,16 @@ func (c *PublicLeaseController) Sign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Keep only values for THIS contract's actual input fields, trimmed and
+	// length-capped — a tenant can't inject arbitrary keys or huge payloads.
+	fieldValues := sanitizeLeaseFieldValues(contract, req.FieldValues)
+
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	now := time.Now().UTC()
 	signed, err := c.Contracts.SignIfSent(ctx, contract.ID,
-		sig, clientIP(r), truncateStr(r.UserAgent(), 512), leaseConsentText, now)
+		sig, clientIP(r), truncateStr(r.UserAgent(), 512), leaseConsentText, fieldValues, now)
 	if errors.Is(err, repositories.ErrNotFound) {
 		// Lost the atomic race — re-read to say why.
 		fresh, ferr := c.Contracts.GetByIDPublic(ctx, contract.ID)

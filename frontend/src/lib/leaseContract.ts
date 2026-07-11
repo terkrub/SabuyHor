@@ -13,7 +13,54 @@ export type LeaseClause = {
   body: string
 }
 
+// Owner picks a lease source per apartment: the built-in Thai-clause editor,
+// or their OWN uploaded PDF with placed signature fields.
+export type LeaseMode = 'clauses' | 'pdf'
+export type LeaseSignRole = 'tenant' | 'owner'
+// Placed-field kind: a drawn signature, text auto-filled from contract data,
+// or free text the tenant types on the sign page.
+export type LeaseFieldType = 'signature' | 'autofill' | 'input'
+
+// A placed field on the uploaded PDF. Coordinates are NORMALISED (0..1) with a
+// top-left origin relative to the page — resolution-independent so the same
+// field renders/stamps correctly at any zoom.
+export type LeaseSignatureField = {
+  id: string
+  page: number // 1-based
+  x: number
+  y: number
+  w: number
+  h: number
+  // Defaults to 'signature' when absent (back-compat).
+  type?: LeaseFieldType
+  role?: LeaseSignRole // signature fields
+  variable?: string // autofill fields — one of LEASE_AUTOFILL_VARS
+  label?: string // input fields — shown to the tenant
+}
+
+// Autofill variables an owner can bind a text box to (mirror the backend
+// whitelist). Values are resolved from the contract at view/download time.
+export const LEASE_AUTOFILL_VARS = [
+  'ชื่อผู้เช่า',
+  'เบอร์โทรผู้เช่า',
+  'เลขบัตรประชาชนผู้เช่า',
+  'ที่อยู่ผู้เช่า',
+  'ห้อง',
+  'ชื่อหอพัก',
+  'ที่อยู่หอพัก',
+  'ค่าเช่า',
+  'เงินประกัน',
+  'ระยะเวลาเช่า',
+  'วันเริ่มสัญญา',
+  'วันสิ้นสุดสัญญา',
+  'วันครบกำหนดชำระ',
+  'ชื่อผู้ให้เช่า',
+  'เลขที่สัญญา',
+  'วันที่ทำสัญญา',
+] as const
+
 export type LeaseTemplate = {
+  mode: LeaseMode
   title: string
   businessName: string
   address: string
@@ -22,6 +69,10 @@ export type LeaseTemplate = {
   lessorName: string
   ownerSignatureDataUrl: string
   clauses: LeaseClause[]
+  // PDF mode:
+  pdfDataUrl?: string
+  pdfFileName?: string
+  signatureFields?: LeaseSignatureField[]
   defaultContractMonths: number
   penaltyText: string
   reminderEnabled: boolean
@@ -38,6 +89,12 @@ export type LeaseHeaderSnapshot = {
   logoSize?: number
   lessorName: string
   ownerSignatureDataUrl: string
+}
+
+export type LeasePdfSnapshot = {
+  pdfDataUrl?: string
+  pdfFileName?: string
+  signatureFields?: LeaseSignatureField[]
 }
 
 export type LeaseContract = {
@@ -58,8 +115,13 @@ export type LeaseContract = {
   endDate: string
   dueDay: number
   penaltyText: string
+  mode?: LeaseMode
   clauses?: LeaseClause[]
   headerSnapshot: LeaseHeaderSnapshot
+  pdfSnapshot?: LeasePdfSnapshot
+  /** Tenant-typed values for `input` fields (fieldId → value), captured at
+   *  sign and stamped into the PDF at view/download. */
+  fieldValues?: Record<string, string>
   status: LeaseContractStatus
   sentAt?: string
   sentToLineUserId?: string
@@ -96,6 +158,7 @@ export const LEASE_PLACEHOLDERS = [
 ] as const
 
 export const DEFAULT_LEASE_TEMPLATE: LeaseTemplate = {
+  mode: 'clauses',
   title: 'สัญญาเช่าห้องพัก',
   businessName: '',
   address: '',
@@ -211,7 +274,11 @@ export function loadLeaseTemplate(
 export function saveLeaseTemplate(apartmentId: string, tpl: LeaseTemplate) {
   if (!apartmentId) return
   try {
-    window.localStorage.setItem(storageKey(apartmentId), JSON.stringify(tpl))
+    // Never cache the uploaded PDF bytes in localStorage (quota ~5 MB); keep
+    // only the lightweight fields + placements. The server is the source of
+    // truth for the PDF — it's re-fetched on load.
+    const light: LeaseTemplate = { ...tpl, pdfDataUrl: '' }
+    window.localStorage.setItem(storageKey(apartmentId), JSON.stringify(light))
   } catch {
     /* non-fatal */
   }
@@ -219,6 +286,10 @@ export function saveLeaseTemplate(apartmentId: string, tpl: LeaseTemplate) {
 
 export function newLeaseClauseId(): string {
   return 'cl_' + Math.random().toString(36).slice(2, 9)
+}
+
+export function newSignatureFieldId(): string {
+  return 'sf_' + Math.random().toString(36).slice(2, 9)
 }
 
 // ─── Client-side preview substitution ───────────────────────────────────────
@@ -302,6 +373,7 @@ type ServerLeaseTemplate = LeaseTemplate & {
 function templateFromServer(t: ServerLeaseTemplate | null): LeaseTemplate | null {
   if (!t) return null
   return {
+    mode: t.mode === 'pdf' ? 'pdf' : 'clauses',
     title: t.title ?? '',
     businessName: t.businessName ?? '',
     address: t.address ?? '',
@@ -313,6 +385,20 @@ function templateFromServer(t: ServerLeaseTemplate | null): LeaseTemplate | null
       id: c.id || newLeaseClauseId(),
       title: c.title ?? '',
       body: c.body ?? '',
+    })),
+    pdfDataUrl: t.pdfDataUrl ?? '',
+    pdfFileName: t.pdfFileName ?? '',
+    signatureFields: (t.signatureFields ?? []).map((f) => ({
+      id: f.id || newSignatureFieldId(),
+      page: f.page,
+      x: f.x,
+      y: f.y,
+      w: f.w,
+      h: f.h,
+      type: f.type ?? 'signature',
+      role: f.role === 'owner' ? 'owner' : 'tenant',
+      variable: f.variable,
+      label: f.label,
     })),
     defaultContractMonths:
       t.defaultContractMonths && t.defaultContractMonths > 0
@@ -409,11 +495,72 @@ export const publicLeaseApi = {
   },
   async sign(
     token: string,
-    input: { signatureDataUrl: string; consentAccepted: boolean },
+    input: {
+      signatureDataUrl: string
+      consentAccepted: boolean
+      fieldValues?: Record<string, string>
+    },
   ): Promise<{ contract: LeaseContract }> {
     return api(`/public/lease-contracts/${token}/sign`, {
       method: 'POST',
       body: JSON.stringify(input),
     })
   },
+}
+
+// ─── Autofill value resolution (client-side, from the contract itself) ──────
+
+const AUTOFILL_THAI_MONTHS = [
+  'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
+]
+function autofillThaiDate(yyyymmdd?: string): string {
+  if (!yyyymmdd) return ''
+  const [y, m, d] = yyyymmdd.split('-').map(Number)
+  if (!y || !m || !d) return yyyymmdd
+  return `${d} ${AUTOFILL_THAI_MONTHS[m - 1]} ${y + 543}`
+}
+function autofillThaiDateFromISO(iso?: string): string {
+  if (!iso) return ''
+  const t = new Date(iso)
+  if (Number.isNaN(t.getTime())) return ''
+  return `${t.getDate()} ${AUTOFILL_THAI_MONTHS[t.getMonth()]} ${t.getFullYear() + 543}`
+}
+const autofillThb = new Intl.NumberFormat('th-TH')
+
+/** Resolve an autofill field's variable to its printed value from the
+ *  contract's own data. Empty string when unknown/blank. */
+export function leaseAutofillValue(c: LeaseContract, variable?: string): string {
+  switch (variable) {
+    case 'ชื่อผู้เช่า': return c.tenantName || ''
+    case 'เบอร์โทรผู้เช่า': return c.tenantPhone || ''
+    case 'เลขบัตรประชาชนผู้เช่า': return c.tenantIdCard || ''
+    case 'ที่อยู่ผู้เช่า': return c.tenantAddress || ''
+    case 'ห้อง': return c.roomNumber || ''
+    case 'ชื่อหอพัก': return c.headerSnapshot?.businessName || ''
+    case 'ที่อยู่หอพัก': return c.headerSnapshot?.address || ''
+    case 'ค่าเช่า': return autofillThb.format(c.rentAmount ?? 0)
+    case 'เงินประกัน': return autofillThb.format(c.depositAmount ?? 0)
+    case 'ระยะเวลาเช่า': return String(c.contractMonths ?? '')
+    case 'วันเริ่มสัญญา': return autofillThaiDate(c.startDate)
+    case 'วันสิ้นสุดสัญญา': return autofillThaiDate(c.endDate)
+    case 'วันครบกำหนดชำระ': return String(c.dueDay ?? '')
+    case 'ชื่อผู้ให้เช่า': return c.headerSnapshot?.lessorName || ''
+    case 'เลขที่สัญญา': return c.contractNumber || ''
+    case 'วันที่ทำสัญญา': return autofillThaiDateFromISO(c.signedAt || c.createdAt)
+    default: return ''
+  }
+}
+
+/** The display string a field shows in the viewer/stamp: signature → '',
+ *  autofill → resolved value, input → the tenant's typed value. */
+export function leaseFieldText(
+  c: LeaseContract,
+  f: LeaseSignatureField,
+  overrideInputs?: Record<string, string>,
+): string {
+  const type = f.type ?? 'signature'
+  if (type === 'autofill') return leaseAutofillValue(c, f.variable)
+  if (type === 'input') return (overrideInputs?.[f.id] ?? c.fieldValues?.[f.id] ?? '')
+  return ''
 }

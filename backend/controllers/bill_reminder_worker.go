@@ -13,25 +13,30 @@ import (
 )
 
 // BillReminderWorker pushes a LINE reminder for every overdue bill
-// whose daysOverdue is a positive multiple of 5 (day 5, 10, 15, …),
-// once per calendar day. Tick(ctx) is the single entry point — call
-// it from a ticker in main.go.
+// EVERY DAY it stays overdue (day 1, 2, 3, …), once per calendar day,
+// so the tenant sees the penalty grow. Tick(ctx) is the single entry
+// point — call it from a ticker in main.go.
 //
 // Safety guarantees:
 //   - Idempotent: the bill_reminders unique (bill_id, sent_on_day)
 //     index makes double-sends impossible even on a flapping ticker.
+//     Combined with the daily cadence this means at most ONE ping per
+//     overdue bill per day, never more.
 //   - Time-of-day gated: only fires between 09:00 and 21:00 Asia/
 //     Bangkok so tenants don't get pinged at 3 AM. Outside that
 //     window, Tick is a no-op.
 //   - Skips apartments with auto_reminder_enabled = false (owner
 //     can pause without disabling penalties).
+//   - Only bills that actually accrue a penalty qualify: ComputePenalty
+//     returns 0 days when the owner has penalties disabled, so a daily
+//     reminder never spams a bill that isn't growing a late fee.
 //   - Skips bills with no linked LINE user (nothing to push to).
 //
-// Why "every 5 days while overdue" and not a more elaborate schedule?
-// Simpler config + matches what the user asked for. If someone wants
-// a more elaborate cadence later, expose a per-apartment "intervals"
-// array; for now, 5 is a constant.
-const reminderIntervalDays = 5
+// Cadence note: daily reminders raise LINE push volume (each overdue
+// bill = 1 push/day). The monthly OA push quota is the real ceiling —
+// see the ai-rate-limits memory. reminderIntervalDays is kept as a
+// tunable knob; set it back to 5/7/etc. to space reminders out again.
+const reminderIntervalDays = 1
 
 type BillReminderWorker struct {
 	Apartments   *repositories.ApartmentRepository
@@ -116,9 +121,12 @@ func (w *BillReminderWorker) sweepApartment(
 		// snapshot, use the apartment's current settings instead
 		// of computing zero. Matches the bill list / detail
 		// behavior — without this, legacy bills would silently
-		// skip the every-5-days ping.
+		// skip the daily ping.
 		dueDate, perDay, enabled := resolveBillPenaltyTerms(b, apt)
 		days, penalty := helpers.ComputePenalty(dueDate, perDay, enabled, now)
+		// days <= 0 → not overdue (or penalties disabled) → nothing to
+		// remind about. days%interval gates the cadence: interval 1 fires
+		// every overdue day; bump it to space reminders out.
 		if days <= 0 || days%reminderIntervalDays != 0 {
 			continue
 		}

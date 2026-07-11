@@ -1,0 +1,443 @@
+import { App as AntApp, Button, Input, Segmented, Select, Space, Tag } from 'antd'
+import {
+  DeleteOutlined,
+  FilePdfOutlined,
+  LeftOutlined,
+  RightOutlined,
+  UploadOutlined,
+} from '@ant-design/icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  LEASE_AUTOFILL_VARS,
+  type LeaseFieldType,
+  type LeaseSignatureField,
+  type LeaseSignRole,
+  newSignatureFieldId,
+} from '../lib/leaseContract'
+import { checkStampablePdf, fileToDataUrl, getPdfPageCount, renderPdfPage } from '../lib/leasePdf'
+
+type Props = {
+  pdfDataUrl: string
+  pdfFileName: string
+  fields: LeaseSignatureField[]
+  // Patch keys MUST match LeaseTemplate (signatureFields, not fields) — the
+  // parent merges this straight into the template via a shallow spread.
+  onChange: (patch: {
+    pdfDataUrl?: string
+    pdfFileName?: string
+    signatureFields?: LeaseSignatureField[]
+  }) => void
+}
+
+const MAX_PDF_BYTES = 4 * 1024 * 1024 // raw; the data URL is ~1.37× this
+
+type BoxStyle = { label: string; color: string; bg: string; border: string }
+const SIG_STYLE: Record<LeaseSignRole, BoxStyle> = {
+  tenant: { label: '✍️ ผู้เช่า', color: '#0f766e', bg: 'rgba(15,118,110,0.14)', border: '#0f766e' },
+  owner: { label: '✍️ ผู้ให้เช่า', color: '#b45309', bg: 'rgba(180,83,9,0.14)', border: '#b45309' },
+}
+const AUTOFILL_STYLE_BASE = { color: '#1d4ed8', bg: 'rgba(29,78,216,0.12)', border: '#1d4ed8' }
+const INPUT_STYLE_BASE = { color: '#7c3aed', bg: 'rgba(124,58,237,0.12)', border: '#7c3aed' }
+
+// Visual style + short label for a placed field, by type.
+function boxStyle(f: LeaseSignatureField): BoxStyle {
+  const type = f.type ?? 'signature'
+  if (type === 'autofill') return { ...AUTOFILL_STYLE_BASE, label: `⚙︎ ${f.variable ?? 'ตัวแปร'}` }
+  if (type === 'input') return { ...INPUT_STYLE_BASE, label: `⌨︎ ${f.label ?? 'ผู้เช่ากรอก'}` }
+  return SIG_STYLE[f.role === 'owner' ? 'owner' : 'tenant']
+}
+
+// Default box size when a field is first dropped (fractions of the page).
+const DEFAULT_W = 0.26
+const DEFAULT_H = 0.07
+const MIN_W = 0.06
+const MIN_H = 0.025
+
+/**
+ * Owner-facing PDF signature-field editor. Upload a contract PDF, page through
+ * it, and drop draggable/resizable signature boxes (tenant or owner) anywhere
+ * on any page. Coordinates are stored NORMALISED (0..1, top-left origin) so
+ * the tenant sign page and the pdf-lib stamp reproduce them exactly.
+ */
+export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange }: Props) {
+  const { message } = AntApp.useApp()
+  const [pageNum, setPageNum] = useState(1)
+  const [numPages, setNumPages] = useState(0)
+  const [addType, setAddType] = useState<LeaseFieldType>('signature')
+  const [addRole, setAddRole] = useState<LeaseSignRole>('tenant')
+  const [addVariable, setAddVariable] = useState<string>(LEASE_AUTOFILL_VARS[0])
+  const [addLabel, setAddLabel] = useState<string>('')
+  const [rendering, setRendering] = useState(false)
+
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const canvasSlotRef = useRef<HTMLDivElement | null>(null)
+  const [wrapWidth, setWrapWidth] = useState(0)
+  const [pageSize, setPageSize] = useState<{ w: number; h: number } | null>(null)
+
+  // Track the editor's available width so the page canvas fits responsively.
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0
+      if (w > 0) setWrapWidth(Math.min(w, 720))
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [pdfDataUrl])
+
+  // Page count when a PDF loads / changes.
+  useEffect(() => {
+    let alive = true
+    if (!pdfDataUrl) {
+      setNumPages(0)
+      setPageSize(null)
+      return
+    }
+    getPdfPageCount(pdfDataUrl)
+      .then((n) => {
+        if (!alive) return
+        setNumPages(n)
+        setPageNum((p) => Math.min(Math.max(1, p), n))
+      })
+      .catch(() => {
+        if (alive) void message.error('อ่านไฟล์ PDF ไม่สำเร็จ')
+      })
+    return () => {
+      alive = false
+    }
+  }, [pdfDataUrl, message])
+
+  // Render the current page whenever the doc, page, or width changes.
+  useEffect(() => {
+    let alive = true
+    const slot = canvasSlotRef.current
+    if (!pdfDataUrl || !slot || wrapWidth <= 0 || numPages === 0) return
+    setRendering(true)
+    renderPdfPage(pdfDataUrl, pageNum, wrapWidth)
+      .then(({ canvas, cssWidth, cssHeight }) => {
+        if (!alive) return
+        slot.replaceChildren(canvas)
+        setPageSize({ w: cssWidth, h: cssHeight })
+      })
+      .catch(() => {
+        if (alive) void message.error('แสดงหน้า PDF ไม่สำเร็จ')
+      })
+      .finally(() => {
+        if (alive) setRendering(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [pdfDataUrl, pageNum, wrapWidth, numPages, message])
+
+  const pageFields = useMemo(
+    () => fields.filter((f) => f.page === pageNum),
+    [fields, pageNum],
+  )
+
+  const setFields = useCallback(
+    (next: LeaseSignatureField[]) => onChange({ signatureFields: next }),
+    [onChange],
+  )
+
+  async function handleUpload(file: File) {
+    if (file.type !== 'application/pdf') {
+      void message.error('กรุณาเลือกไฟล์ PDF')
+      return
+    }
+    if (file.size > MAX_PDF_BYTES) {
+      void message.error('ไฟล์ใหญ่เกินไป (สูงสุด ~4 MB)')
+      return
+    }
+    try {
+      const dataUrl = await fileToDataUrl(file)
+      const problem = await checkStampablePdf(dataUrl)
+      if (problem) {
+        void message.error(problem)
+        return
+      }
+      // A new document invalidates old placements.
+      onChange({ pdfDataUrl: dataUrl, pdfFileName: file.name, signatureFields: [] })
+      setPageNum(1)
+    } catch {
+      void message.error('อ่านไฟล์ไม่สำเร็จ')
+    }
+  }
+
+  function addField() {
+    if (addType === 'input' && !addLabel.trim()) {
+      void message.warning('ตั้งชื่อช่องให้ผู้เช่ากรอกก่อน (เช่น เลขบัตรประชาชน)')
+      return
+    }
+    // Text fields default shorter than signature boxes.
+    const isSig = addType === 'signature'
+    const f: LeaseSignatureField = {
+      id: newSignatureFieldId(),
+      page: pageNum,
+      x: 0.12,
+      y: 0.5,
+      w: isSig ? DEFAULT_W : 0.3,
+      h: isSig ? DEFAULT_H : 0.035,
+      type: addType,
+      ...(addType === 'signature' ? { role: addRole } : {}),
+      ...(addType === 'autofill' ? { variable: addVariable } : {}),
+      ...(addType === 'input' ? { label: addLabel.trim() } : {}),
+    }
+    setFields([...fields, f])
+  }
+
+  function updateField(id: string, patch: Partial<LeaseSignatureField>) {
+    setFields(fields.map((f) => (f.id === id ? { ...f, ...patch } : f)))
+  }
+  function removeField(id: string) {
+    setFields(fields.filter((f) => f.id !== id))
+  }
+
+  // ── Pointer drag / resize (fractions of the rendered page) ──────────────
+  const dragRef = useRef<{
+    id: string
+    mode: 'move' | 'resize'
+    startX: number
+    startY: number
+    origin: LeaseSignatureField
+  } | null>(null)
+
+  function onFieldPointerDown(
+    e: React.PointerEvent,
+    field: LeaseSignatureField,
+    mode: 'move' | 'resize',
+  ) {
+    e.preventDefault()
+    e.stopPropagation()
+    ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+    dragRef.current = {
+      id: field.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: field,
+    }
+  }
+
+  function onFieldPointerMove(e: React.PointerEvent) {
+    const d = dragRef.current
+    if (!d || !pageSize) return
+    const dx = (e.clientX - d.startX) / pageSize.w
+    const dy = (e.clientY - d.startY) / pageSize.h
+    if (d.mode === 'move') {
+      const x = clamp(d.origin.x + dx, 0, 1 - d.origin.w)
+      const y = clamp(d.origin.y + dy, 0, 1 - d.origin.h)
+      updateField(d.id, { x, y })
+    } else {
+      const w = clamp(d.origin.w + dx, MIN_W, 1 - d.origin.x)
+      const h = clamp(d.origin.h + dy, MIN_H, 1 - d.origin.y)
+      updateField(d.id, { w, h })
+    }
+  }
+
+  function onFieldPointerUp(e: React.PointerEvent) {
+    if (dragRef.current) {
+      try {
+        ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
+      dragRef.current = null
+    }
+  }
+
+  const isSigField = (f: LeaseSignatureField) => (f.type ?? 'signature') === 'signature'
+  const tenantCount = fields.filter((f) => isSigField(f) && f.role === 'tenant').length
+  const ownerCount = fields.filter((f) => isSigField(f) && f.role === 'owner').length
+  const textCount = fields.filter((f) => !isSigField(f)).length
+
+  if (!pdfDataUrl) {
+    return (
+      <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center transition hover:border-emerald-400 hover:bg-emerald-50/40">
+        <FilePdfOutlined className="text-3xl text-slate-400" />
+        <div className="text-sm font-medium text-slate-700">อัปโหลดไฟล์ PDF สัญญาของคุณ</div>
+        <div className="text-xs text-slate-500">รองรับไฟล์ PDF สูงสุด ~4 MB — แล้วลากวางช่องลายเซ็นบนเอกสาร</div>
+        <input
+          type="file"
+          accept="application/pdf"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            if (f) void handleUpload(f)
+            e.target.value = ''
+          }}
+        />
+      </label>
+    )
+  }
+
+  return (
+    <div ref={wrapRef} className="space-y-3">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Space size={4} wrap>
+          <Tag icon={<FilePdfOutlined />} color="red" className="max-w-[220px] truncate">
+            {pdfFileName || 'สัญญา.pdf'}
+          </Tag>
+          <label className="cursor-pointer text-xs text-emerald-700 hover:underline">
+            <UploadOutlined /> เปลี่ยนไฟล์
+            <input
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) void handleUpload(f)
+                e.target.value = ''
+              }}
+            />
+          </label>
+        </Space>
+        <Space size={4}>
+          <Button
+            size="small"
+            icon={<LeftOutlined />}
+            disabled={pageNum <= 1}
+            onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+          />
+          <span className="text-xs text-slate-600">
+            หน้า {pageNum} / {numPages || '…'}
+          </span>
+          <Button
+            size="small"
+            icon={<RightOutlined />}
+            disabled={pageNum >= numPages}
+            onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+          />
+        </Space>
+      </div>
+
+      {/* Add-field controls */}
+      <div className="space-y-2 rounded-lg bg-slate-50 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-slate-500">ประเภทช่อง:</span>
+          <Segmented
+            size="small"
+            value={addType}
+            onChange={(v) => setAddType(v as LeaseFieldType)}
+            options={[
+              { label: '✍️ ลายเซ็น', value: 'signature' },
+              { label: '⚙︎ เติมอัตโนมัติ', value: 'autofill' },
+              { label: '⌨︎ ผู้เช่ากรอก', value: 'input' },
+            ]}
+          />
+          <span className="ml-auto text-xs text-slate-500">
+            ลายเซ็นผู้เช่า {tenantCount} · ผู้ให้เช่า {ownerCount} · ข้อความ {textCount}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {addType === 'signature' && (
+            <Segmented
+              size="small"
+              value={addRole}
+              onChange={(v) => setAddRole(v as LeaseSignRole)}
+              options={[
+                { label: 'ผู้เช่า', value: 'tenant' },
+                { label: 'ผู้ให้เช่า', value: 'owner' },
+              ]}
+            />
+          )}
+          {addType === 'autofill' && (
+            <Select
+              size="small"
+              value={addVariable}
+              onChange={setAddVariable}
+              style={{ minWidth: 200 }}
+              options={LEASE_AUTOFILL_VARS.map((v) => ({ label: v, value: v }))}
+            />
+          )}
+          {addType === 'input' && (
+            <Input
+              size="small"
+              value={addLabel}
+              onChange={(e) => setAddLabel(e.target.value)}
+              placeholder="ชื่อช่อง เช่น เลขบัตรประชาชน, ที่อยู่, อายุ"
+              style={{ maxWidth: 260 }}
+              onPressEnter={addField}
+            />
+          )}
+          <Button size="small" type="primary" onClick={addField} style={{ background: '#0f766e' }}>
+            + วางบนหน้านี้
+          </Button>
+        </div>
+        <div className="text-[11px] text-slate-400">
+          {addType === 'signature' && 'ช่องลายเซ็น — ผู้เช่าวาดลายเซ็นตอนเซ็น (ผู้ให้เช่าใช้ลายเซ็นที่บันทึกไว้)'}
+          {addType === 'autofill' && 'เติมอัตโนมัติจากข้อมูลสัญญา เช่น ชื่อผู้เช่า ห้อง วันที่ — ไม่ต้องพิมพ์เอง'}
+          {addType === 'input' && 'ช่องให้ผู้เช่าพิมพ์เอง เช่น เลขบัตรประชาชน ที่อยู่ อายุ ตอนเซ็นสัญญา'}
+        </div>
+      </div>
+
+      {/* Page + overlay */}
+      <div className="flex justify-center overflow-auto rounded-lg border border-slate-200 bg-slate-100 p-2">
+        <div
+          className="relative shadow-sm"
+          style={pageSize ? { width: pageSize.w, height: pageSize.h } : undefined}
+        >
+          <div ref={canvasSlotRef} />
+          {rendering && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/60 text-xs text-slate-500">
+              กำลังโหลดหน้า…
+            </div>
+          )}
+          {pageSize &&
+            pageFields.map((f) => {
+              const meta = boxStyle(f)
+              return (
+                <div
+                  key={f.id}
+                  onPointerDown={(e) => onFieldPointerDown(e, f, 'move')}
+                  onPointerMove={onFieldPointerMove}
+                  onPointerUp={onFieldPointerUp}
+                  className="absolute flex touch-none items-center justify-center rounded"
+                  style={{
+                    left: `${f.x * 100}%`,
+                    top: `${f.y * 100}%`,
+                    width: `${f.w * 100}%`,
+                    height: `${f.h * 100}%`,
+                    background: meta.bg,
+                    border: `1.5px dashed ${meta.border}`,
+                    cursor: 'move',
+                  }}
+                >
+                  <span className="pointer-events-none select-none truncate px-1 text-[10px] font-medium" style={{ color: meta.color }}>
+                    {meta.label}
+                  </span>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => removeField(f.id)}
+                    className="absolute -right-2 -top-2 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] leading-none text-white shadow"
+                    aria-label="ลบช่อง"
+                  >
+                    <DeleteOutlined style={{ fontSize: 9 }} />
+                  </button>
+                  <span
+                    onPointerDown={(e) => onFieldPointerDown(e, f, 'resize')}
+                    onPointerMove={onFieldPointerMove}
+                    onPointerUp={onFieldPointerUp}
+                    className="absolute -bottom-1 -right-1 h-3 w-3 cursor-se-resize rounded-sm border border-white shadow"
+                    style={{ background: meta.border }}
+                  />
+                </div>
+              )
+            })}
+        </div>
+      </div>
+      <p className="text-xs text-slate-500">
+        ลากกล่องเพื่อย้าย · ลากมุมขวาล่างเพื่อปรับขนาด · กด × เพื่อลบ. ต้องมีช่อง
+        <span className="font-medium text-emerald-700"> ลายเซ็นผู้เช่า </span>
+        อย่างน้อย 1 จุด. ช่อง <span style={{ color: '#1d4ed8' }}>เติมอัตโนมัติ</span> จะถูกกรอกจากข้อมูลสัญญาตอนออก และช่อง <span style={{ color: '#7c3aed' }}>ผู้เช่ากรอก</span> ผู้เช่าจะพิมพ์เองตอนเซ็น
+      </p>
+    </div>
+  )
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(Math.max(v, lo), Math.max(lo, hi))
+}

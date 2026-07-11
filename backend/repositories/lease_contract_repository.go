@@ -65,6 +65,10 @@ func (r *LeaseContractRepository) EnsureIndexes(ctx context.Context) error {
 func (r *LeaseContractRepository) hydrate(ctx context.Context, c *models.LeaseContract) {
 	hydrateLogo(ctx, r.Assets, c.HeaderSnapshot.LogoAssetID, &c.HeaderSnapshot.LogoDataURL)
 	hydrateLogo(ctx, r.Assets, c.HeaderSnapshot.OwnerSignatureAssetID, &c.HeaderSnapshot.OwnerSignatureDataURL)
+	// PDF-mode contracts carry the uploaded document deduped in bill_assets
+	// (hydrateLogo is asset-store generic — it just resolves a hash to its
+	// stored data URL, PDF or image alike).
+	hydrateLogo(ctx, r.Assets, c.PDFSnapshot.PdfAssetID, &c.PDFSnapshot.PdfDataURL)
 }
 
 func (r *LeaseContractRepository) Create(
@@ -93,8 +97,11 @@ var leaseListProjection = bson.M{
 	"tenant_id_card":                           0,
 	"header_snapshot.owner_signature_data_url": 0,
 	"header_snapshot.logo_data_url":            0,
-	"consent_text":                             0,
-	"signed_user_agent":                        0,
+	// The uploaded PDF (inline on legacy/undeduped docs) is the heaviest
+	// blob — never ship it in list rows.
+	"pdf_snapshot.pdf_data_url": 0,
+	"consent_text":              0,
+	"signed_user_agent":         0,
 }
 
 func (r *LeaseContractRepository) ListByApartment(
@@ -232,21 +239,26 @@ func (r *LeaseContractRepository) SignIfSent(
 	ctx context.Context,
 	id bson.ObjectID,
 	signatureDataURL, ip, userAgent, consentText string,
+	fieldValues map[string]string,
 	at time.Time,
 ) (*models.LeaseContract, error) {
+	set := bson.M{
+		"status":                    models.LeaseSigned,
+		"signed_at":                 at,
+		"tenant_signature_data_url": signatureDataURL,
+		"signed_ip":                 ip,
+		"signed_user_agent":         userAgent,
+		"consent_text":              consentText,
+		"updated_at":                at,
+	}
+	if len(fieldValues) > 0 {
+		set["field_values"] = fieldValues
+	}
 	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
 	var updated models.LeaseContract
 	err := r.coll.FindOneAndUpdate(ctx,
 		bson.M{"_id": id, "status": models.LeaseSent},
-		bson.M{"$set": bson.M{
-			"status":                    models.LeaseSigned,
-			"signed_at":                 at,
-			"tenant_signature_data_url": signatureDataURL,
-			"signed_ip":                 ip,
-			"signed_user_agent":         userAgent,
-			"consent_text":              consentText,
-			"updated_at":                at,
-		}},
+		bson.M{"$set": set},
 		opts,
 	).Decode(&updated)
 	if errors.Is(err, mongo.ErrNoDocuments) {

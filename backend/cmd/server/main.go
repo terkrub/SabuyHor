@@ -310,6 +310,11 @@ func main() {
 			MaintenanceImages: maintenanceAttachmentRepo,
 			LineSettings:      lineSettingsRepo,
 			BillTemplate:      billTemplateRepo,
+			// send_my_bill: push the real bill bubble + QR + link when a
+			// tenant asks for their bill.
+			Attachments: billAttachmentRepo,
+			JWTSecret:   cfg.JWTSecret,
+			BaseURL:     cfg.PublicBaseURL,
 		}
 		log.Printf("line ai assistant enabled (model=%s base=%s)", cfg.LLMModel, cfg.LLMBaseURL)
 	}
@@ -421,10 +426,11 @@ func main() {
 	}()
 
 	// Auto-reminder worker — pushes a LINE message to the tenant
-	// every 5 overdue days (day 5, 10, 15, …) for any pending bill.
-	// Ticks every minute but only does work between 09:00–21:00
-	// Bangkok time, with a unique (bill_id, day) dedup index so
-	// concurrent ticks can't double-send.
+	// EVERY overdue day (day 1, 2, 3, …) for any pending bill that's
+	// accruing a penalty, so they watch the late fee grow. Ticks every
+	// 15 min but only does work between 09:00–21:00 Bangkok time, with a
+	// unique (bill_id, day) dedup index so concurrent ticks (and the
+	// daily cadence) can't double-send within a day.
 	reminderWorker := &controllers.BillReminderWorker{
 		Apartments:   apartmentRepo,
 		Bills:        billRepo,

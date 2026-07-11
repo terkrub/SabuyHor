@@ -66,6 +66,7 @@ func (r *LeaseTemplateRepository) Upsert(
 	set := bson.M{
 		"owner_id":                 ownerID,
 		"apartment_id":             apartmentID,
+		"mode":                     tpl.Mode,
 		"title":                    tpl.Title,
 		"business_name":            tpl.BusinessName,
 		"address":                  tpl.Address,
@@ -74,11 +75,16 @@ func (r *LeaseTemplateRepository) Upsert(
 		"lessor_name":              tpl.LessorName,
 		"owner_signature_data_url": tpl.OwnerSignatureDataURL,
 		"clauses":                  tpl.Clauses,
-		"default_contract_months":  tpl.DefaultContractMonths,
-		"penalty_text":             tpl.PenaltyText,
-		"reminder_enabled":         tpl.ReminderEnabled,
-		"reminder_lead_days":       tpl.ReminderLeadDays,
-		"updated_at":               now,
+		// PDF-mode fields — MUST be persisted or the whole uploaded-PDF flow
+		// silently vanishes on save (explicit $set omits anything not listed).
+		"pdf_data_url":            tpl.PdfDataURL,
+		"pdf_file_name":           tpl.PdfFileName,
+		"signature_fields":        tpl.SignatureFields,
+		"default_contract_months": tpl.DefaultContractMonths,
+		"penalty_text":            tpl.PenaltyText,
+		"reminder_enabled":        tpl.ReminderEnabled,
+		"reminder_lead_days":      tpl.ReminderLeadDays,
+		"updated_at":              now,
 	}
 
 	opts := options.FindOneAndUpdate().

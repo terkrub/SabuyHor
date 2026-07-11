@@ -56,6 +56,14 @@ type LineAIHandler struct {
 	// "ค่าน้ำหน่วยละเท่าไหร่ มีขั้นต่ำมั้ย" accurately. Optional; nil
 	// degrades gracefully (the AI just won't mention min_charge).
 	BillTemplate *repositories.BillTemplateRepository
+	// Attachments + JWTSecret + BaseURL power the `send_my_bill` tool: it
+	// pushes the same rich bill bubble + payment-QR + public link the owner
+	// send / resend / overdue reminder produce, so a tenant who asks "ขอบิล"
+	// receives the real document, not just a text summary. When any is unset
+	// the tool is not registered (the AI falls back to text answers).
+	Attachments *repositories.BillAttachmentRepository
+	JWTSecret   string
+	BaseURL     string
 }
 
 const thaiMonthsForAI = "มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม"
@@ -622,6 +630,62 @@ func statesWrongRent(reply, roomNumber string, currentRent int64) bool {
 
 // ─── Tools ──────────────────────────────────────────────────────────────────
 
+// buildTenantBillMessages renders the tenant-facing bill delivery for the
+// send_my_bill tool: the bill bubble (with live penalty breakdown) followed
+// by the payment-QR image bubble. Mirrors the overdue reminder's fully
+// server-side approach (no browser-rendered image) so it works without a
+// client. Annotates the live penalty on `bill` as a side effect so the
+// caller can report the true total-due back to the model.
+func (h *LineAIHandler) buildTenantBillMessages(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	bill *models.Bill,
+	apartment *models.Apartment,
+) []helpers.LineMessage {
+	annotateBillPenaltyWithApt(bill, apartment)
+
+	base := strings.TrimRight(h.BaseURL, "/")
+	viewURL := ""
+	if h.JWTSecret != "" && base != "" {
+		token := helpers.SignBillShareToken(h.JWTSecret, bill.ID.Hex(), "monthly",
+			time.Now().UTC().Add(30*24*time.Hour))
+		viewURL = base + "/b/" + token
+	}
+
+	msgs := []helpers.LineMessage{
+		helpers.BillFlexMessage(helpers.BillFlexPayload{
+			HeaderTitle:   "🏠 บิลค่าเช่า",
+			BusinessName:  bill.TemplateSnapshot.BusinessName,
+			RoomNumber:    bill.RoomNumber,
+			TenantName:    bill.TenantName,
+			PeriodLabel:   fmt.Sprintf("%s %d", thaiMonthName(bill.Month), bill.Year+543),
+			BillNumber:    bill.BillNumber,
+			GrandTotal:    bill.GrandTotal,
+			DueNotice:     bill.TemplateSnapshot.DueNotice,
+			ViewURL:       viewURL,
+			DueDateLabel:  formatThaiDateStr(bill.DueDate),
+			PenaltyAmount: bill.PenaltyAmount,
+			PenaltyPerDay: bill.PenaltyPerDay,
+			DaysOverdue:   bill.DaysOverdue,
+		}),
+	}
+
+	// Payment QR as its own image bubble (long-press → scan). Reuses the
+	// stored copy (content-hash deduped) so repeated asks don't duplicate
+	// image bytes. Best-effort — a QR failure never blocks the bill bubble.
+	qrURL, err := storeBillQRAttachment(ctx, h.Attachments, h.JWTSecret, h.BaseURL,
+		ownerID, apartmentID, bill.ID, bill.TemplateSnapshot.QrDataURL)
+	if err != nil {
+		log.Printf("ai send_my_bill: qr attachment bill=%s: %v", bill.ID.Hex(), err)
+	} else if qrURL != "" {
+		if capt := strings.TrimSpace(bill.TemplateSnapshot.QrCaption); capt != "" {
+			msgs = append(msgs, helpers.LineTextMessage(capt))
+		}
+		msgs = append(msgs, helpers.LineImageMessage(qrURL, qrURL))
+	}
+	return msgs
+}
+
 // tenantTools returns the declarations and handler map for all tools the
 // AI can use. Closures capture ownerID + the resolved room/apartment, so
 // any IDs the model produces in tool args are ignored — the scope is
@@ -833,6 +897,104 @@ func (h *LineAIHandler) tenantTools(
 			}
 			return out, nil
 		},
+	}
+
+	// ─── Send my bill (delivers the REAL bill bubble + QR) ────────────────
+	//
+	// When the tenant asks to RECEIVE their bill ("ขอบิล", "ส่งบิลมาหน่อย",
+	// "ขอ QR จ่ายเงิน"), push the same rich bill bubble + payment QR +
+	// public link the owner send / resend / overdue reminder produce — not a
+	// text summary. The bill is fetched by roomID and pushed to lineUserID,
+	// both closure-bound server-side, so a tenant can never pull or receive
+	// another room's bill. Gated on the attachment store + public URL config.
+	if h.Attachments != nil && h.LineSettings != nil && h.JWTSecret != "" && h.BaseURL != "" {
+		declarations = append(declarations, helpers.LLMFunctionDeclaration{
+			Name: "send_my_bill",
+			Description: "ส่ง 'ใบบิลจริง' เข้าแชทให้ผู้เช่า — การ์ดสรุปบิล + QR พร้อมเพย์สำหรับสแกนจ่าย + ปุ่มดูบิลฉบับเต็ม (เหมือนที่เจ้าของหอส่ง). " +
+				"ใช้เมื่อผู้เช่า 'ขอรับบิล/ขอ QR จ่ายเงิน' จริง ๆ เช่น 'ขอบิลเดือนนี้', 'ส่งบิลมาหน่อย', 'ขอคิวอาร์จ่ายเงิน', 'ขอใบแจ้งหนี้'. " +
+				"⚠️ อย่าเรียกเมื่อผู้เช่าแค่ 'ถาม' เกี่ยวกับบิล (เช่น 'ทำไมค่าน้ำแพง', 'ค้างกี่วัน', 'ยอดเท่าไหร่') — กรณีถามให้ใช้ get_my_bills แล้วตอบเป็นข้อความ. " +
+				"ระบบรู้ห้องของผู้เช่าอยู่แล้ว ไม่ต้องส่งเลขห้อง. ถ้าไม่ระบุเดือน จะส่งบิลค้างชำระล่าสุด (ถ้าไม่มีค้าง จะส่งบิลล่าสุด). " +
+				"เมื่อเรียกสำเร็จ การ์ดบิลถูกส่งให้ผู้เช่าแล้ว — ตอบยืนยันสั้น ๆ พอ ไม่ต้องพิมพ์รายละเอียดบิลซ้ำ",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"month": map[string]interface{}{
+						"type":        "integer",
+						"description": "เดือนของบิลที่ต้องการ (1-12). เว้นว่าง = บิลค้างชำระล่าสุด",
+					},
+				},
+			},
+		})
+
+		handlers["send_my_bill"] = func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+			// Bound to roomID — a tenant can only ever reach their own bills.
+			bills, err := h.Bills.ListByRoom(ctx, ownerID, roomID, "all", 12)
+			if err != nil {
+				return nil, fmt.Errorf("query failed: %w", err)
+			}
+			if len(bills) == 0 {
+				return map[string]interface{}{
+					"sent": false, "reason": "no_bill",
+					"hint": "ยังไม่มีบิลในระบบสำหรับห้องนี้ — แจ้งผู้เช่าว่ายังไม่มีบิล และให้ติดต่อเจ้าของหอ",
+				}, nil
+			}
+
+			// Pick: requested month → else latest pending → else latest.
+			var chosen *models.Bill
+			if v, ok := args["month"].(float64); ok && v >= 1 && v <= 12 {
+				m := int(v)
+				for i := range bills {
+					if bills[i].Month == m {
+						chosen = &bills[i]
+						break
+					}
+				}
+				if chosen == nil {
+					return map[string]interface{}{
+						"sent": false, "reason": "month_not_found",
+						"hint": fmt.Sprintf("ไม่พบบิลเดือน%s ในระบบ — แจ้งผู้เช่าและถามว่าต้องการเดือนอื่นไหม", thaiMonthName(m)),
+					}, nil
+				}
+			} else {
+				for i := range bills {
+					if bills[i].Status == models.BillStatusPending {
+						chosen = &bills[i]
+						break
+					}
+				}
+				if chosen == nil {
+					chosen = &bills[0] // latest of any status
+				}
+			}
+
+			// Channel token needed to push — absence isn't an error, just tell
+			// the tenant to contact the owner.
+			settings, err := h.LineSettings.GetByApartment(ctx, ownerID, apartmentID)
+			if err != nil || settings == nil || !settings.Enabled || settings.ChannelAccessToken == "" {
+				return map[string]interface{}{
+					"sent": false, "reason": "line_unavailable",
+					"hint": "ส่งบิลอัตโนมัติไม่ได้ตอนนี้ — แจ้งผู้เช่าให้ติดต่อเจ้าของหอ",
+				}, nil
+			}
+
+			msgs := h.buildTenantBillMessages(ctx, ownerID, apartmentID, chosen, apartment)
+			if err := helpers.NewLineClient(settings.ChannelAccessToken).Push(ctx, lineUserID, msgs); err != nil {
+				return nil, fmt.Errorf("push failed: %w", err)
+			}
+			log.Printf("ai send_my_bill: sent bill=%s apartment=%s line=%s", chosen.ID.Hex(), apartmentID.Hex(), lineUserID)
+
+			// buildTenantBillMessages annotated the live penalty on `chosen`.
+			return map[string]interface{}{
+				"sent":          true,
+				"billNumber":    chosen.BillNumber,
+				"monthThai":     thaiMonthName(chosen.Month),
+				"status":        string(chosen.Status),
+				"grandTotal":    chosen.GrandTotal,
+				"penaltyAmount": chosen.PenaltyAmount,
+				"totalDue":      chosen.GrandTotal + chosen.PenaltyAmount,
+				"note":          "ส่งการ์ดบิล + QR เข้าแชทให้ผู้เช่าแล้ว — ตอบยืนยันสั้น ๆ พอ ไม่ต้องอ่านรายละเอียดซ้ำ",
+			}, nil
+		}
 	}
 
 	// ─── Move-out request (gated write tool) ──────────────────────────────

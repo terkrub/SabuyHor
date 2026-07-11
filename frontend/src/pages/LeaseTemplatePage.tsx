@@ -7,12 +7,14 @@ import {
   UploadOutlined,
 } from '@ant-design/icons'
 import {
+  Alert,
   App as AntApp,
   Button,
   Card,
   Collapse,
   Input,
   InputNumber,
+  Segmented,
   Skeleton,
   Slider,
   Switch,
@@ -22,6 +24,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { LeaseContractView, type LeaseViewData } from '../components/LeaseContractView'
+import { LeasePdfFieldEditor } from '../components/LeasePdfFieldEditor'
 import { SignaturePad } from '../components/SignaturePad'
 import {
   DEFAULT_LEASE_TEMPLATE,
@@ -144,7 +147,20 @@ export function LeaseTemplatePage() {
 
   async function handleSave() {
     if (!tpl || !apartmentId) return
-    if (!tpl.ownerSignatureDataUrl) {
+    if (tpl.mode === 'pdf') {
+      const fields = tpl.signatureFields ?? []
+      if (!tpl.pdfDataUrl) {
+        void message.error('กรุณาอัปโหลดไฟล์ PDF สัญญาก่อนบันทึก')
+        return
+      }
+      if (!fields.some((f) => f.role === 'tenant')) {
+        void message.error('กรุณาวางช่องลายเซ็นผู้เช่าอย่างน้อย 1 จุดบน PDF')
+        return
+      }
+      if (fields.some((f) => f.role === 'owner') && !tpl.ownerSignatureDataUrl) {
+        void message.warning('คุณวางช่องผู้ให้เช่าไว้ — อย่าลืมเซ็นลายเซ็นผู้ให้เช่าด้านล่าง')
+      }
+    } else if (!tpl.ownerSignatureDataUrl) {
       void message.warning('อย่าลืมเซ็นลายเซ็นผู้ให้เช่า — ต้องมีก่อนออกสัญญาจริง')
     }
     setSaving(true)
@@ -220,9 +236,41 @@ export function LeaseTemplatePage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      {/* Contract source: built-in editable clauses, or the owner's own PDF. */}
+      <Card size="small" className="mb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <Text strong className="text-sm">รูปแบบสัญญา</Text>
+          <Segmented
+            value={tpl.mode}
+            onChange={(v) => update({ mode: v as LeaseTemplate['mode'] })}
+            options={[
+              { label: 'แม่แบบสำเร็จรูป (แก้ไขข้อสัญญาได้)', value: 'clauses' },
+              { label: 'อัปโหลด PDF ของฉันเอง', value: 'pdf' },
+            ]}
+          />
+          <Text type="secondary" className="text-xs">
+            {tpl.mode === 'pdf'
+              ? 'อัปโหลดไฟล์สัญญาของคุณ แล้วลากวางช่องลายเซ็นบนเอกสาร'
+              : 'ใช้ข้อสัญญามาตรฐานที่แก้ไขได้ พร้อมลายเซ็นอิเล็กทรอนิกส์'}
+          </Text>
+        </div>
+      </Card>
+
+      <div className={`grid gap-6 ${tpl.mode === 'pdf' ? '' : 'lg:grid-cols-2'}`}>
         {/* ── Editor column ── */}
         <div className="space-y-4">
+          {tpl.mode === 'pdf' && (
+            <Card size="small" title="📄 ไฟล์สัญญา + ช่องลายเซ็น">
+              <LeasePdfFieldEditor
+                pdfDataUrl={tpl.pdfDataUrl ?? ''}
+                pdfFileName={tpl.pdfFileName ?? ''}
+                fields={tpl.signatureFields ?? []}
+                onChange={(patch) => update(patch)}
+              />
+            </Card>
+          )}
+
+          {tpl.mode !== 'pdf' && (
           <Card size="small" title="🏠 ข้อมูลหัวสัญญา">
             <div className="space-y-3">
               <div>
@@ -283,6 +331,7 @@ export function LeaseTemplatePage() {
               </div>
             </div>
           </Card>
+          )}
 
           <Card size="small" title="⚙️ เงื่อนไขสัญญา">
             <div className="grid grid-cols-2 gap-3">
@@ -296,6 +345,7 @@ export function LeaseTemplatePage() {
                   onChange={(v) => update({ defaultContractMonths: v ?? 12 })}
                 />
               </div>
+              {tpl.mode !== 'pdf' && (
               <div>
                 <Text type="secondary" className="text-xs">ข้อความค่าปรับ ({'{ค่าปรับ}'})</Text>
                 <Input
@@ -304,9 +354,11 @@ export function LeaseTemplatePage() {
                   placeholder="เช่น ค่าปรับวันละ 100 บาท"
                 />
               </div>
+              )}
             </div>
           </Card>
 
+          {tpl.mode !== 'pdf' && (
           <Card
             size="small"
             title="📋 ข้อสัญญา"
@@ -366,6 +418,7 @@ export function LeaseTemplatePage() {
               ))}
             </div>
           </Card>
+          )}
 
           <Card size="small" title="🔔 แจ้งเตือนก่อนสัญญาหมดอายุ">
             <div className="flex flex-wrap items-center gap-4">
@@ -392,6 +445,7 @@ export function LeaseTemplatePage() {
 
           <Card size="small" title="✍️ ลายเซ็นผู้ให้เช่า">
             <div className="space-y-3">
+              {tpl.mode !== 'pdf' && (
               <div>
                 <Text type="secondary" className="text-xs">
                   ชื่อผู้ให้เช่า (พิมพ์ใต้ลายเซ็นบนสัญญา)
@@ -402,9 +456,12 @@ export function LeaseTemplatePage() {
                   placeholder="เช่น นายเจ้าของ หอดี"
                 />
               </div>
+              )}
               <div>
                 <Text type="secondary" className="text-xs">
-                  เซ็นครั้งเดียว ระบบจะประทับลงทุกสัญญาที่ออกในนามผู้ให้เช่า
+                  {tpl.mode === 'pdf'
+                    ? 'เซ็นครั้งเดียว ระบบจะประทับลงทุกช่อง "ผู้ให้เช่า" ที่วางบน PDF (ไม่บังคับหากไม่ได้วางช่องผู้ให้เช่า)'
+                    : 'เซ็นครั้งเดียว ระบบจะประทับลงทุกสัญญาที่ออกในนามผู้ให้เช่า'}
                 </Text>
                 <SignaturePad
                   key={sigKey}
@@ -415,8 +472,9 @@ export function LeaseTemplatePage() {
             </div>
           </Card>
 
-          {/* Inline preview on smaller screens (desktop shows it side-by-side)
-              — same collapsed-by-default pattern as the bill template pages. */}
+          {/* Inline clause preview on smaller screens. In PDF mode the field
+              editor above already IS the live preview of the document. */}
+          {tpl.mode !== 'pdf' && (
           <div className="lg:hidden">
             <Collapse
               size="small"
@@ -436,9 +494,20 @@ export function LeaseTemplatePage() {
               ]}
             />
           </div>
+          )}
+
+          {tpl.mode === 'pdf' && (
+            <Alert
+              type="info"
+              showIcon
+              message="ตัวอย่างเอกสารจริงคือไฟล์ PDF ด้านบน"
+              description="ช่องลายเซ็นที่คุณวางจะแสดงให้ผู้เช่าเห็นบนไฟล์เดียวกันตอนเซ็น และลายเซ็นจะถูกประทับลงตำแหน่งเดิมอัตโนมัติ"
+            />
+          )}
         </div>
 
-        {/* ── Live preview column (desktop) ── */}
+        {/* ── Live clause preview column (desktop, clause mode only) ── */}
+        {tpl.mode !== 'pdf' && (
         <div className="hidden lg:block">
           <div className="sticky top-4 self-start">
             <Card
@@ -456,6 +525,7 @@ export function LeaseTemplatePage() {
             </Card>
           </div>
         </div>
+        )}
       </div>
     </div>
   )

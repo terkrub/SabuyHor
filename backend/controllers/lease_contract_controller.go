@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -28,10 +29,40 @@ const (
 	maxLeaseClauses    = 50
 	maxLeaseClauseBody = 5000
 	maxLeaseClauseTitle = 200
+	// maxLeasePDFBytes caps the uploaded contract PDF (data-URL length —
+	// base64 is ~1.37× the raw bytes, so this is ~4 MB of PDF). Kept well
+	// under Mongo's 16 MB doc limit even after snapshotting.
+	maxLeasePDFBytes = 6 * 1024 * 1024
+	// maxLeaseSignatureFields bounds how many fields an owner can place —
+	// generous (a long multi-page contract), but not unbounded.
+	maxLeaseSignatureFields = 120
 	// leaseSignTokenTTL — short window encourages immediate signing; the
 	// owner can always re-send (free) to mint a fresh link.
 	leaseSignTokenTTL = 7 * 24 * time.Hour
 )
+
+// leaseAutofillVars is the whitelist of variables an autofill field may bind
+// to. Values are resolved from the contract's own data at view/download (all
+// client-side, so the server just validates the KEY). Mirrors the clause
+// placeholders + a few contract-level extras.
+var leaseAutofillVars = map[string]bool{
+	"ชื่อผู้เช่า":       true,
+	"เบอร์โทรผู้เช่า":   true,
+	"เลขบัตรประชาชนผู้เช่า": true,
+	"ที่อยู่ผู้เช่า":    true,
+	"ห้อง":              true,
+	"ชื่อหอพัก":         true,
+	"ที่อยู่หอพัก":      true,
+	"ค่าเช่า":           true,
+	"เงินประกัน":        true,
+	"ระยะเวลาเช่า":      true,
+	"วันเริ่มสัญญา":     true,
+	"วันสิ้นสุดสัญญา":   true,
+	"วันครบกำหนดชำระ":   true,
+	"ชื่อผู้ให้เช่า":    true,
+	"เลขที่สัญญา":       true,
+	"วันที่ทำสัญญา":     true,
+}
 
 // LeaseContractController owns the per-apartment lease template and the
 // issued lease contracts (สัญญาเช่า). Follows MoveInBillController's shape.
@@ -139,6 +170,88 @@ func buildLeaseTemplateFromUpsert(req models.UpsertLeaseTemplateRequest) (*model
 		return nil, "ข้อสัญญามากเกินไป", "too_many_clauses"
 	}
 
+	// PDF mode: validate + normalise the uploaded contract + placed fields.
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = models.LeaseModeClauses
+	}
+	var (
+		pdfDataURL string
+		fields     []models.LeaseSignatureField
+	)
+	if mode == models.LeaseModePDF {
+		if req.PdfDataURL == "" {
+			return nil, "กรุณาอัปโหลดไฟล์ PDF สัญญา", "pdf_required"
+		}
+		if !strings.HasPrefix(req.PdfDataURL, "data:application/pdf") {
+			return nil, "ไฟล์ต้องเป็น PDF เท่านั้น", "invalid_pdf"
+		}
+		if len(req.PdfDataURL) > maxLeasePDFBytes {
+			return nil, "ไฟล์ PDF มีขนาดใหญ่เกินไป (สูงสุด ~4 MB)", "pdf_too_large"
+		}
+		if len(req.SignatureFields) == 0 {
+			return nil, "กรุณาวางช่องลายเซ็นผู้เช่าอย่างน้อย 1 จุดบน PDF", "no_signature_field"
+		}
+		if len(req.SignatureFields) > maxLeaseSignatureFields {
+			return nil, "วางช่องมากเกินไป", "too_many_fields"
+		}
+		hasTenant := false
+		fields = make([]models.LeaseSignatureField, 0, len(req.SignatureFields))
+		for _, f := range req.SignatureFields {
+			if f.Page < 1 || f.Page > 500 {
+				return nil, "หน้าของช่องไม่ถูกต้อง", "invalid_field_page"
+			}
+			// Normalised coords must sit within the page (0..1) and be a
+			// real box. A tiny epsilon of slack absorbs float rounding.
+			if f.X < -0.001 || f.Y < -0.001 || f.W <= 0 || f.H <= 0 ||
+				f.X+f.W > 1.001 || f.Y+f.H > 1.001 {
+				return nil, "ตำแหน่งช่องไม่ถูกต้อง", "invalid_field_bounds"
+			}
+			id := strings.TrimSpace(f.ID)
+			if id == "" {
+				id = "sf_" + bson.NewObjectID().Hex()[:8]
+			}
+			typ := strings.TrimSpace(f.Type)
+			if typ == "" {
+				typ = models.LeaseFieldSignature
+			}
+			out := models.LeaseSignatureField{ID: id, Page: f.Page, X: f.X, Y: f.Y, W: f.W, H: f.H, Type: typ}
+			switch typ {
+			case models.LeaseFieldSignature:
+				role := strings.TrimSpace(f.Role)
+				if role != models.LeaseSignRoleTenant && role != models.LeaseSignRoleOwner {
+					return nil, "บทบาทช่องลายเซ็นไม่ถูกต้อง", "invalid_field_role"
+				}
+				out.Role = role
+				if role == models.LeaseSignRoleTenant {
+					hasTenant = true
+				}
+			case models.LeaseFieldAutofill:
+				v := strings.TrimSpace(f.Variable)
+				if !leaseAutofillVars[v] {
+					return nil, "ตัวแปรช่องเติมอัตโนมัติไม่ถูกต้อง", "invalid_field_variable"
+				}
+				out.Variable = v
+			case models.LeaseFieldInput:
+				label := strings.TrimSpace(f.Label)
+				if label == "" {
+					return nil, "กรุณาตั้งชื่อช่องให้ผู้เช่ากรอก", "missing_field_label"
+				}
+				if len(label) > 200 {
+					return nil, "ชื่อช่องยาวเกินไป", "field_label_too_long"
+				}
+				out.Label = label
+			default:
+				return nil, "ประเภทช่องไม่ถูกต้อง", "invalid_field_type"
+			}
+			fields = append(fields, out)
+		}
+		if !hasTenant {
+			return nil, "ต้องมีช่องลายเซ็นผู้เช่าอย่างน้อย 1 จุด", "no_tenant_field"
+		}
+		pdfDataURL = req.PdfDataURL
+	}
+
 	clauses := make([]models.LeaseClause, 0, len(req.Clauses))
 	for _, cl := range req.Clauses {
 		title := strings.TrimSpace(cl.Title)
@@ -175,6 +288,7 @@ func buildLeaseTemplateFromUpsert(req models.UpsertLeaseTemplateRequest) (*model
 	}
 
 	return &models.LeaseTemplate{
+		Mode:         mode,
 		Title:        strings.TrimSpace(req.Title),
 		BusinessName: strings.TrimSpace(req.BusinessName),
 		Address:      strings.TrimSpace(req.Address),
@@ -185,6 +299,9 @@ func buildLeaseTemplateFromUpsert(req models.UpsertLeaseTemplateRequest) (*model
 		LessorName:            strings.TrimSpace(req.LessorName),
 		OwnerSignatureDataURL: helpers.CompressLogoDataURL(req.OwnerSignatureDataURL, 512, 85),
 		Clauses:               clauses,
+		PdfDataURL:            pdfDataURL,
+		PdfFileName:           strings.TrimSpace(req.PdfFileName),
+		SignatureFields:       fields,
 		DefaultContractMonths: months,
 		PenaltyText:           strings.TrimSpace(req.PenaltyText),
 		ReminderEnabled:       req.ReminderEnabled,
@@ -209,10 +326,9 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	// 1. Template must exist, carry clauses, and have the owner's signature —
-	// a contract without the lessor's signature can't be counter-signed.
+	// 1. Template must exist and be complete for its mode.
 	tpl, err := c.Templates.GetByApartment(ctx, ownerID, apartmentID)
-	if errors.Is(err, repositories.ErrNotFound) || (err == nil && len(tpl.Clauses) == 0) {
+	if errors.Is(err, repositories.ErrNotFound) || tpl == nil {
 		helpers.WriteError(w, http.StatusBadRequest,
 			"กรุณาตั้งค่าเทมเพลตสัญญาเช่าก่อน (เมนู ตั้งค่าสัญญาเช่า)", "no_template")
 		return
@@ -221,7 +337,25 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดเทมเพลตไม่สำเร็จ", "load_failed")
 		return
 	}
-	if strings.TrimSpace(tpl.OwnerSignatureDataURL) == "" {
+	mode := tpl.Mode
+	if mode == "" {
+		mode = models.LeaseModeClauses
+	}
+	if mode == models.LeaseModePDF {
+		if tpl.PdfDataURL == "" || len(tpl.SignatureFields) == 0 {
+			helpers.WriteError(w, http.StatusBadRequest,
+				"กรุณาอัปโหลด PDF และวางช่องลายเซ็นในหน้าตั้งค่าสัญญาก่อน", "no_pdf_template")
+			return
+		}
+	} else if len(tpl.Clauses) == 0 {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"กรุณาตั้งค่าเทมเพลตสัญญาเช่าก่อน (เมนู ตั้งค่าสัญญาเช่า)", "no_template")
+		return
+	}
+	// Owner signature is required when the document will carry it: always in
+	// clause mode (fixed ผู้ให้เช่า block), and in PDF mode only when the owner
+	// placed an owner-signature field to stamp it into.
+	if strings.TrimSpace(tpl.OwnerSignatureDataURL) == "" && needsOwnerSignature(mode, tpl.SignatureFields) {
 		helpers.WriteError(w, http.StatusBadRequest,
 			"กรุณาบันทึกลายเซ็นผู้ให้เช่าในหน้าตั้งค่าสัญญาก่อน", "no_signature")
 		return
@@ -298,8 +432,9 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 		dueDay = 5
 	}
 
-	// 4. Render clauses with the variable map — the stored contract holds
-	// final text, so the tenant signs exactly what the DB says.
+	// 4. Render clauses (clause mode) — the stored contract holds final text
+	// so the tenant signs exactly what the DB says. In PDF mode there are no
+	// clauses; the frozen PDF + fields are the document.
 	vars := map[string]string{
 		"ชื่อผู้เช่า":      tenantName,
 		"เบอร์โทรผู้เช่า":  tenantPhone,
@@ -316,20 +451,19 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 		"ชื่อผู้ให้เช่า":   tpl.LessorName,
 	}
 	rendered := make([]models.LeaseClause, 0, len(tpl.Clauses))
-	for _, cl := range tpl.Clauses {
-		rendered = append(rendered, models.LeaseClause{
-			ID:    cl.ID,
-			Title: helpers.RenderTemplate(cl.Title, vars),
-			Body:  helpers.RenderTemplate(cl.Body, vars),
-		})
+	if mode == models.LeaseModeClauses {
+		for _, cl := range tpl.Clauses {
+			rendered = append(rendered, models.LeaseClause{
+				ID:    cl.ID,
+				Title: helpers.RenderTemplate(cl.Title, vars),
+				Body:  helpers.RenderTemplate(cl.Body, vars),
+			})
+		}
 	}
 
 	contractNumber := "CT-" + room.Number + "-" + startDate
 
-	// 5. Content hash — the printable identity of this exact text.
-	contentHash := leaseContentHash(contractNumber, tenantName, startDate, endDate, rent, deposit, rendered)
-
-	// 6. Header snapshot with logo + owner signature deduped to bill_assets.
+	// 5. Header snapshot with logo + owner signature deduped to bill_assets.
 	logoURL, logoAssetID := tpl.LogoDataURL, ""
 	sigURL, sigAssetID := tpl.OwnerSignatureDataURL, ""
 	if c.BillAssets != nil {
@@ -339,6 +473,30 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 		if h, err := c.BillAssets.Put(ctx, tpl.OwnerSignatureDataURL); err == nil && h != "" {
 			sigURL, sigAssetID = "", h
 		}
+	}
+
+	// 6. PDF snapshot (PDF mode) — dedup the uploaded contract into bill_assets
+	// and freeze the placed fields. The content hash covers the PDF asset +
+	// fields so the evidence binds to exactly this document + layout.
+	var pdfSnap models.LeasePDFSnapshot
+	var contentHash string
+	if mode == models.LeaseModePDF {
+		pdfURL, pdfAssetID := tpl.PdfDataURL, ""
+		if c.BillAssets != nil {
+			if h, err := c.BillAssets.Put(ctx, tpl.PdfDataURL); err == nil && h != "" {
+				pdfURL, pdfAssetID = "", h
+			}
+		}
+		pdfSnap = models.LeasePDFSnapshot{
+			PdfDataURL:      pdfURL,
+			PdfAssetID:      pdfAssetID,
+			PdfFileName:     tpl.PdfFileName,
+			SignatureFields: tpl.SignatureFields,
+		}
+		contentHash = leasePDFContentHash(contractNumber, tenantName, startDate, endDate,
+			rent, deposit, firstNonEmpty(pdfAssetID, hashDataURL(tpl.PdfDataURL)), tpl.SignatureFields)
+	} else {
+		contentHash = leaseContentHash(contractNumber, tenantName, startDate, endDate, rent, deposit, rendered)
 	}
 
 	contract := &models.LeaseContract{
@@ -358,6 +516,7 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 		EndDate:        endDate,
 		DueDay:         dueDay,
 		PenaltyText:    tpl.PenaltyText,
+		Mode:           mode,
 		Clauses:        rendered,
 		HeaderSnapshot: models.LeaseHeaderSnapshot{
 			Title:                 firstNonEmpty(tpl.Title, "สัญญาเช่าห้องพัก"),
@@ -370,6 +529,7 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 			OwnerSignatureDataURL: sigURL,
 			OwnerSignatureAssetID: sigAssetID,
 		},
+		PDFSnapshot:     pdfSnap,
 		Status:          models.LeaseDraft,
 		ContentHash:     contentHash,
 		CreatedByUserID: requesterID(r),
@@ -386,7 +546,25 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 	// as the bill create paths.
 	created.HeaderSnapshot.LogoDataURL = tpl.LogoDataURL
 	created.HeaderSnapshot.OwnerSignatureDataURL = tpl.OwnerSignatureDataURL
+	if mode == models.LeaseModePDF {
+		created.PDFSnapshot.PdfDataURL = tpl.PdfDataURL
+	}
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{"contract": created})
+}
+
+// needsOwnerSignature reports whether the owner's signature image is required
+// to issue: always in clause mode; in PDF mode only when an owner-role field
+// was placed (otherwise the owner's signature is never stamped anywhere).
+func needsOwnerSignature(mode string, fields []models.LeaseSignatureField) bool {
+	if mode != models.LeaseModePDF {
+		return true
+	}
+	for _, f := range fields {
+		if f.Role == models.LeaseSignRoleOwner {
+			return true
+		}
+	}
+	return false
 }
 
 // ─── GET /apartments/{apartmentId}/lease-contracts ──────────────────────────
@@ -553,6 +731,45 @@ func leaseContentHash(
 		b.WriteString(cl.Body)
 	}
 	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// leasePDFContentHash is the PDF-mode identity: parties + dates + amounts +
+// the PDF's own hash (pdfDigest) + the placed field layout. Any change to the
+// uploaded document or where signatures land produces a different hash, so the
+// signature evidence binds to exactly this file and layout.
+func leasePDFContentHash(
+	contractNumber, tenantName, startDate, endDate string,
+	rent, deposit int64,
+	pdfDigest string,
+	fields []models.LeaseSignatureField,
+) string {
+	var b strings.Builder
+	b.WriteString(contractNumber)
+	b.WriteString("\n")
+	b.WriteString(tenantName)
+	b.WriteString("\n")
+	b.WriteString(startDate)
+	b.WriteString("|")
+	b.WriteString(endDate)
+	b.WriteString("\n")
+	b.WriteString(strconv.FormatInt(rent, 10))
+	b.WriteString("|")
+	b.WriteString(strconv.FormatInt(deposit, 10))
+	b.WriteString("\npdf:")
+	b.WriteString(pdfDigest)
+	for _, f := range fields {
+		fmt.Fprintf(&b, "\n%s|%s|%s|%s|%d|%.4f|%.4f|%.4f|%.4f",
+			f.FieldType(), f.Role, f.Variable, f.Label, f.Page, f.X, f.Y, f.W, f.H)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// hashDataURL returns a hex SHA-256 of a data URL — the fallback "pdf digest"
+// when the bill-asset store isn't wired (so the asset id is empty).
+func hashDataURL(dataURL string) string {
+	sum := sha256.Sum256([]byte(dataURL))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -65,7 +65,7 @@ func TestLeaseSignIfSentAtomic(t *testing.T) {
 	}
 
 	// Draft is not signable.
-	if _, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,AAA", "1.2.3.4", "ua", "consent", time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,AAA", "1.2.3.4", "ua", "consent", nil, time.Now().UTC()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("signing a draft should fail with ErrNotFound, got %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestLeaseSignIfSentAtomic(t *testing.T) {
 	if err := repo.MarkSent(ctx, created.ID, "Uabc", "ผู้เช่าทดสอบ"); err != nil {
 		t.Fatalf("mark sent: %v", err)
 	}
-	signed, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,AAA", "1.2.3.4", "ua", "consent", time.Now().UTC())
+	signed, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,AAA", "1.2.3.4", "ua", "consent", nil, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("first sign: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestLeaseSignIfSentAtomic(t *testing.T) {
 	}
 
 	// …and the second sign loses.
-	if _, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,BBB", "5.6.7.8", "ua2", "consent", time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.SignIfSent(ctx, created.ID, "data:image/png;base64,BBB", "5.6.7.8", "ua2", "consent", nil, time.Now().UTC()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second sign should fail with ErrNotFound, got %v", err)
 	}
 	// The first signature must be untouched.
@@ -118,7 +118,7 @@ func TestLeaseSignIfSentAtomic(t *testing.T) {
 	if _, err := repo.Cancel(ctx, ownerID, c2.ID, "เปลี่ยนเงื่อนไข"); err != nil {
 		t.Fatalf("cancel c2: %v", err)
 	}
-	if _, err := repo.SignIfSent(ctx, c2.ID, "data:image/png;base64,CCC", "9.9.9.9", "ua", "consent", time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.SignIfSent(ctx, c2.ID, "data:image/png;base64,CCC", "9.9.9.9", "ua", "consent", nil, time.Now().UTC()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("signing a cancelled contract should fail, got %v", err)
 	}
 	// Cancel is terminal — cancelling again must also report ErrNotFound.
