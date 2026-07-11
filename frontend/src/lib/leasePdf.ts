@@ -6,10 +6,15 @@
 //   - stamp the drawn signature(s) into the placed fields, producing a signed
 //     PDF (pdf-lib)
 //
-// The worker URL is a tiny string import (Vite emits the worker as its own
-// asset); the multi-hundred-KB pdfjs / pdf-lib bundles are dynamic-imported
-// inside the functions so they never touch the main app chunk.
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+// The pdf.js worker is bundled INLINE (Vite base64-embeds it into this chunk)
+// rather than emitted as a separate `.mjs` file. This deliberately avoids the
+// classic prod bug where a static host serves `.mjs` as application/octet-
+// stream — browsers reject that for module scripts and pdf.js falls back to a
+// broken "fake worker" ("อ่านไฟล์ PDF ไม่สำเร็จ"). Inline = no separate fetch,
+// no Content-Type dependency, and it works identically in dev and prod. The
+// multi-hundred-KB pdfjs / pdf-lib bundles are still dynamic-imported inside
+// the functions so they never touch the main app chunk.
+import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
 import type { LeaseSignatureField } from './leaseContract'
 
 /** Decode a `data:...;base64,xxx` URL into raw bytes. */
@@ -61,7 +66,12 @@ let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null
 async function getPdfjs() {
   if (!pdfjsPromise) {
     pdfjsPromise = import('pdfjs-dist').then((m) => {
-      m.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+      // One shared inline worker for the whole session. pdf.js multiplexes
+      // multiple documents over a single workerPort, so this serves every
+      // render + stamp. NOTE: because the port is shared, callers must NOT
+      // call loadingTask.destroy() (that tears the worker down for everyone —
+      // see the render helpers, which use doc.cleanup() instead).
+      m.GlobalWorkerOptions.workerPort = new PdfWorker()
       return m
     })
   }
@@ -86,8 +96,7 @@ export async function renderPdfPage(
   targetCssWidth: number,
 ): Promise<RenderedPage> {
   const pdfjs = await getPdfjs()
-  const task = pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) })
-  const doc = await task.promise
+  const doc = await pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) }).promise
   try {
     const page = await doc.getPage(pageNumber)
     const base = page.getViewport({ scale: 1 })
@@ -108,19 +117,20 @@ export async function renderPdfPage(
     await page.render({ canvasContext: ctx, viewport, canvas }).promise
     return { canvas, cssWidth, cssHeight }
   } finally {
-    void task.destroy()
+    // Free page/font resources but keep the SHARED worker alive (destroy()
+    // would tear it down for every other render).
+    void doc.cleanup()
   }
 }
 
 /** Number of pages in a PDF data URL. */
 export async function getPdfPageCount(pdfDataUrl: string): Promise<number> {
   const pdfjs = await getPdfjs()
-  const task = pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) })
-  const doc = await task.promise
+  const doc = await pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) }).promise
   try {
     return doc.numPages
   } finally {
-    void task.destroy()
+    void doc.cleanup()
   }
 }
 
