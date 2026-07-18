@@ -446,14 +446,27 @@ func (a *AuthController) writeAuthResponse(w http.ResponseWriter, status int, us
 }
 
 // writeOTPError maps a Boost SMS provider error to an HTTP status + Thai message.
+// When the provider supplied its own user-facing message (e.g. the attempts-
+// remaining hint on a wrong code), that is preferred over the generic string.
 func writeOTPError(w http.ResponseWriter, err error) {
+	provMsg := ""
+	var oe *helpers.OTPError
+	if errors.As(err, &oe) {
+		provMsg = oe.Msg
+	}
+	orDefault := func(def string) string {
+		if provMsg != "" {
+			return provMsg
+		}
+		return def
+	}
 	switch {
 	case errors.Is(err, helpers.ErrOTPRateLimited):
 		helpers.WriteError(w, http.StatusTooManyRequests, "ขอรหัส OTP บ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่", "otp_rate_limited")
 	case errors.Is(err, helpers.ErrOTPBadCode):
-		helpers.WriteError(w, http.StatusBadRequest, "รหัส OTP ไม่ถูกต้อง กรุณาลองใหม่", "otp_bad_code")
+		helpers.WriteError(w, http.StatusBadRequest, orDefault("รหัส OTP ไม่ถูกต้อง กรุณาลองใหม่"), "otp_bad_code")
 	case errors.Is(err, helpers.ErrOTPExpiredOrLocked):
-		helpers.WriteError(w, http.StatusGone, "รหัส OTP หมดอายุหรือกรอกผิดเกินกำหนด กรุณาขอรหัสใหม่", "otp_expired")
+		helpers.WriteError(w, http.StatusGone, orDefault("รหัส OTP หมดอายุหรือกรอกผิดเกินกำหนด กรุณาขอรหัสใหม่"), "otp_expired")
 	case errors.Is(err, helpers.ErrOTPNotFound):
 		helpers.WriteError(w, http.StatusBadRequest, "ไม่พบรหัส OTP นี้ กรุณาขอรหัสใหม่", "otp_not_found")
 	case errors.Is(err, helpers.ErrSMSInsufficient), errors.Is(err, helpers.ErrOTPNotConfigured):
