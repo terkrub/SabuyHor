@@ -49,6 +49,11 @@ import {
   type GeneratedBill,
 } from '../lib/billTemplate'
 import { BillPrintView } from '../components/BillPrintView'
+import {
+  apartmentProfileApi,
+  applyProfile,
+  type ApartmentProfile,
+} from '../lib/apartmentProfile'
 import { BillGeneratorPanel } from '../components/BillGeneratorPanel'
 
 const { Title, Paragraph, Text } = Typography
@@ -245,6 +250,7 @@ export function BillTemplatePage() {
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<BillTemplate | null>(null)
+  const [profile, setProfile] = useState<ApartmentProfile | null>(null)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState(initialTab)
   // /create-bill and /bill-template render this same component, so React reuses
@@ -279,12 +285,14 @@ export function BillTemplatePage() {
 
     async function load() {
       try {
-        const [ap, remote] = await Promise.all([
+        const [ap, remote, prof] = await Promise.all([
           apartments.get(apartmentId),
           billTemplateApi.fetch(apartmentId).catch(() => null),
+          apartmentProfileApi.fetch(apartmentId).catch(() => null),
         ])
         if (!alive) return
         setApartment(ap)
+        setProfile(prof)
         const initialPenalty: PenaltySettings = {
           dueDay: ap.dueDay ?? 5,
           penaltyPerDay: ap.penaltyPerDay ?? 100,
@@ -889,11 +897,15 @@ export function BillTemplatePage() {
   )
 
   // ─── PREVIEW PANEL ────────────────────────────────────────────────────
+  // Fill blank shared fields (logo/bank/QR) from the shared apartment profile so
+  // the preview matches what an issued bill will show (the backend resolves the
+  // same way at issue time).
+  const previewTpl = tpl ? applyProfile(tpl, profile) : tpl
 
   const previewPanel = (
     <div className="overflow-auto">
       <div className="bill-preview-scale">
-        <BillPreview tpl={tpl} grandTotal={grandTotal} />
+        <BillPreview tpl={previewTpl} grandTotal={grandTotal} />
       </div>
     </div>
   )

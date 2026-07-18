@@ -37,6 +37,11 @@ import {
   saveLeaseTemplate,
   type LeaseTemplate,
 } from '../lib/leaseContract'
+import {
+  apartmentProfileApi,
+  applyProfile,
+  type ApartmentProfile,
+} from '../lib/apartmentProfile'
 
 const { Text } = Typography
 const { TextArea } = Input
@@ -46,6 +51,7 @@ export function LeaseTemplatePage() {
   const { message } = AntApp.useApp()
 
   const [tpl, setTpl] = useState<LeaseTemplate | null>(null)
+  const [profile, setProfile] = useState<ApartmentProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   // Bumped when an EXTERNAL template copy replaces state (server fetch,
@@ -61,6 +67,9 @@ export function LeaseTemplatePage() {
     setLoading(true)
     // Local cache renders instantly; the server copy (when present) wins.
     setTpl(loadLeaseTemplate(apartmentId))
+    apartmentProfileApi.fetch(apartmentId).then((prof) => {
+      if (alive) setProfile(prof)
+    }).catch(() => {})
     leaseTemplateApi
       .fetch(apartmentId)
       .then((server) => {
@@ -188,6 +197,10 @@ export function LeaseTemplatePage() {
   }
   if (!tpl) return null
 
+  // Merge shared identity (business/address/logo) from the apartment profile so
+  // the preview matches the issued contract (backend resolves the same way).
+  const shared = applyProfile(tpl, profile)
+
   const preview: LeaseViewData = {
     contractNumber: 'CT-101-2569',
     roomNumber: SAMPLE_LEASE_VARS['ห้อง'],
@@ -203,15 +216,15 @@ export function LeaseTemplatePage() {
       'ระยะเวลาเช่า': String(tpl.defaultContractMonths),
       'ค่าปรับ': tpl.penaltyText || SAMPLE_LEASE_VARS['ค่าปรับ'],
       'ชื่อผู้ให้เช่า': tpl.lessorName || SAMPLE_LEASE_VARS['ชื่อผู้ให้เช่า'],
-      'ชื่อหอพัก': tpl.businessName || SAMPLE_LEASE_VARS['ชื่อหอพัก'],
-      'ที่อยู่หอพัก': tpl.address || SAMPLE_LEASE_VARS['ที่อยู่หอพัก'],
+      'ชื่อหอพัก': shared.businessName || SAMPLE_LEASE_VARS['ชื่อหอพัก'],
+      'ที่อยู่หอพัก': shared.address || SAMPLE_LEASE_VARS['ที่อยู่หอพัก'],
     }),
     headerSnapshot: {
       title: tpl.title,
-      businessName: tpl.businessName,
-      address: tpl.address,
-      logoDataUrl: tpl.logoDataUrl,
-      logoSize: tpl.logoSize,
+      businessName: shared.businessName,
+      address: shared.address,
+      logoDataUrl: shared.logoDataUrl,
+      logoSize: shared.logoSize,
       lessorName: tpl.lessorName,
       ownerSignatureDataUrl: tpl.ownerSignatureDataUrl,
     },

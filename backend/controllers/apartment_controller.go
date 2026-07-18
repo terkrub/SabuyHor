@@ -52,6 +52,7 @@ type ApartmentController struct {
 	LeaseTemplates         *repositories.LeaseTemplateRepository
 	LeaseContracts         *repositories.LeaseContractRepository
 	LeaseReminders         *repositories.LeaseReminderRepository
+	ApartmentProfiles      *repositories.ApartmentProfileRepository
 }
 
 func NewApartmentController(
@@ -558,6 +559,9 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.ReservationTemplates != nil {
 		bestEffort("reservation_templates", func() error { _, err := c.ReservationTemplates.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.ApartmentProfiles != nil {
+		bestEffort("apartment_profiles", func() error { _, err := c.ApartmentProfiles.DeleteByApartment(ctx, ownerID, id); return err })
 	}
 	if c.LineSettings != nil {
 		bestEffort("line_settings", func() error { _, err := c.LineSettings.DeleteByApartment(ctx, ownerID, id); return err })

@@ -35,6 +35,11 @@ import {
   type ReservationTemplate,
   type ReservationItem,
 } from '../lib/reservationTemplate'
+import {
+  apartmentProfileApi,
+  applyProfile,
+  type ApartmentProfile,
+} from '../lib/apartmentProfile'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -79,6 +84,7 @@ export function ReservationTemplatePage() {
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<ReservationTemplate | null>(null)
+  const [profile, setProfile] = useState<ApartmentProfile | null>(null)
   const [saving, setSaving] = useState(false)
   const initialRef = useRef<ReservationTemplate | null>(null)
 
@@ -87,12 +93,14 @@ export function ReservationTemplatePage() {
     let alive = true
     async function load() {
       try {
-        const [ap, remote] = await Promise.all([
+        const [ap, remote, prof] = await Promise.all([
           apartments.get(apartmentId),
           reservationTemplateApi.fetch(apartmentId).catch(() => null),
+          apartmentProfileApi.fetch(apartmentId).catch(() => null),
         ])
         if (!alive) return
         setApartment(ap)
+        setProfile(prof)
         const local = loadReservationTemplate(apartmentId, {
           businessName: ap.name,
           address: ap.address ?? '',
@@ -380,7 +388,7 @@ export function ReservationTemplatePage() {
 
   const previewPanel = (
     <div className="overflow-auto">
-      <ReservationPreview tpl={tpl} grandTotal={grandTotal} />
+      <ReservationPreview tpl={tpl ? applyProfile(tpl, profile) : tpl} grandTotal={grandTotal} />
     </div>
   )
 

@@ -52,6 +52,7 @@ func main() {
 	reservationTemplateRepo := repositories.NewReservationTemplateRepository(mongo.Database)
 	reservationRepo := repositories.NewReservationRepository(mongo.Database)
 	moveInTemplateRepo := repositories.NewMoveInTemplateRepository(mongo.Database)
+	apartmentProfileRepo := repositories.NewApartmentProfileRepository(mongo.Database)
 	moveInBillRepo := repositories.NewMoveInBillRepository(mongo.Database)
 	// Content-addressed store that dedups bill/move-in/reservation logos out of
 	// each snapshot — wired into the three repos (hydrate-on-read) and their
@@ -117,6 +118,17 @@ func main() {
 	}
 	if err := reservationTemplateRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create reservation_template indexes: %v", err)
+	}
+	if err := apartmentProfileRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create apartment_profile indexes: %v", err)
+	}
+	// One-time (idempotent) backfill: extract the shared identity+payment fields
+	// out of the per-apartment templates into the shared profile, and clear them on
+	// the templates so they inherit it. Skips apartments already migrated.
+	if n, err := migrateApartmentProfiles(ctx, mongo.Database); err != nil {
+		log.Printf("warning: apartment-profile migration: %v", err)
+	} else if n > 0 {
+		log.Printf("apartment-profile migration: backfilled %d apartment profile(s)", n)
 	}
 	if err := reservationRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create reservation indexes: %v", err)
@@ -236,6 +248,7 @@ func main() {
 	apartmentCtrl.LeaseTemplates = leaseTemplateRepo
 	apartmentCtrl.LeaseContracts = leaseContractRepo
 	apartmentCtrl.LeaseReminders = leaseReminderRepo
+	apartmentCtrl.ApartmentProfiles = apartmentProfileRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
@@ -272,12 +285,15 @@ func main() {
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage finance entries.
 	financeCtrl.Authz = apartmentAuthz
+	apartmentProfileCtrl := controllers.NewApartmentProfileController(apartmentProfileRepo, apartmentRepo)
+	apartmentProfileCtrl.Authz = apartmentAuthz
 	billTemplateCtrl := controllers.NewBillTemplateController(billTemplateRepo, apartmentRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can edit the bill template.
 	billTemplateCtrl.Authz = apartmentAuthz
 	billCtrl := controllers.NewBillController(billRepo, meterReadingRepo, billTemplateRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
 	billCtrl.Authz = apartmentAuthz
+	billCtrl.Profiles = apartmentProfileRepo
 	// Credit charge on fresh bill creation (owner's pool; rate from service config).
 	billCtrl.Users = userRepo
 	billCtrl.CreditsTx = creditsTxRepo
@@ -287,11 +303,13 @@ func main() {
 	// Multi-user authz chokepoint — Members + CoOwners can manage reservations.
 	reservationCtrl.Authz = apartmentAuthz
 	reservationCtrl.BillAssets = billAssetRepo
+	reservationCtrl.Profiles = apartmentProfileRepo
 	moveInBillCtrl := controllers.NewMoveInBillController(moveInTemplateRepo, moveInBillRepo, reservationRepo, meterReadingRepo, financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage move-in
 	// templates and bills.
 	moveInBillCtrl.Authz = apartmentAuthz
 	moveInBillCtrl.BillAssets = billAssetRepo
+	moveInBillCtrl.Profiles = apartmentProfileRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
@@ -313,6 +331,7 @@ func main() {
 		cfg.JWTSecret, cfg.PublicBaseURL)
 	leaseCtrl.Authz = apartmentAuthz
 	leaseCtrl.BillAssets = billAssetRepo
+	leaseCtrl.Profiles = apartmentProfileRepo
 	publicLeaseCtrl := controllers.NewPublicLeaseController(
 		leaseContractRepo, lineSettingsRepo, cfg.JWTSecret)
 
@@ -418,6 +437,7 @@ func main() {
 		Room:               roomCtrl,
 		Finance:            financeCtrl,
 		BillTemplate:       billTemplateCtrl,
+		ApartmentProfile:   apartmentProfileCtrl,
 		Bill:               billCtrl,
 		Reservation:        reservationCtrl,
 		MoveInBill:         moveInBillCtrl,

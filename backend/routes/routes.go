@@ -16,6 +16,7 @@ type Dependencies struct {
 	Room               *controllers.RoomController
 	Finance            *controllers.FinanceController
 	BillTemplate       *controllers.BillTemplateController
+	ApartmentProfile   *controllers.ApartmentProfileController
 	Bill               *controllers.BillController
 	Reservation        *controllers.ReservationController
 	MoveInBill         *controllers.MoveInBillController
@@ -94,6 +95,10 @@ func Register(deps Dependencies) http.Handler {
 	protected("DELETE /api/finance/{id}", deps.Finance.Delete)
 
 	// Bill template — per-apartment customisation for invoice generation.
+	if deps.ApartmentProfile != nil {
+		protected("GET /api/apartments/{apartmentId}/profile", deps.ApartmentProfile.Get)
+		protected("PUT /api/apartments/{apartmentId}/profile", deps.ApartmentProfile.Upsert)
+	}
 	protected("GET /api/apartments/{apartmentId}/bill-template", deps.BillTemplate.Get)
 	protected("PUT /api/apartments/{apartmentId}/bill-template", deps.BillTemplate.Upsert)
 	protected("POST /api/apartments/{apartmentId}/bill-template/generate", deps.BillTemplate.GenerateBill)

@@ -68,6 +68,7 @@ var leaseAutofillVars = map[string]bool{
 // issued lease contracts (สัญญาเช่า). Follows MoveInBillController's shape.
 type LeaseContractController struct {
 	Templates  *repositories.LeaseTemplateRepository
+	Profiles   *repositories.ApartmentProfileRepository
 	Contracts  *repositories.LeaseContractRepository
 	Apartments *repositories.ApartmentRepository
 	Rooms      *repositories.RoomRepository
@@ -336,6 +337,11 @@ func (c *LeaseContractController) Create(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดเทมเพลตไม่สำเร็จ", "load_failed")
 		return
+	}
+	// Inherit the shared identity fields (business/address/logo) from the profile
+	// before the header snapshot freezes them.
+	if c.Profiles != nil {
+		tpl.MergeProfile(c.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 	mode := tpl.Mode
 	if mode == "" {

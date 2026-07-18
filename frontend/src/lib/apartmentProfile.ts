@@ -1,0 +1,97 @@
+import { api } from './api'
+
+// ApartmentProfile is the shared identity + payment info that every per-apartment
+// template (bill, move-in, reservation, lease) inherits. Edit once here → applies
+// everywhere. A non-empty field on a template overrides its profile value.
+export type ApartmentProfile = {
+  businessName: string
+  address: string
+  contactLine: string
+  logoDataUrl: string
+  logoSize: number
+  bankAccountName: string
+  bankAccountNameEn: string
+  bankAccountNumber: string
+  bankName: string
+  bankId: string
+  qrDataUrl: string
+  qrCaption: string
+  /** Auto-decoded from the QR by the backend; read-only. */
+  promptPayId?: string
+  promptPayIdKind?: string
+}
+
+export const EMPTY_PROFILE: ApartmentProfile = {
+  businessName: '',
+  address: '',
+  contactLine: '',
+  logoDataUrl: '',
+  logoSize: 0,
+  bankAccountName: '',
+  bankAccountNameEn: '',
+  bankAccountNumber: '',
+  bankName: '',
+  bankId: '',
+  qrDataUrl: '',
+  qrCaption: '',
+}
+
+export const apartmentProfileApi = {
+  async fetch(apartmentId: string): Promise<ApartmentProfile | null> {
+    const res = await api<{ profile: ApartmentProfile | null }>(
+      `/apartments/${apartmentId}/profile`,
+    )
+    return res.profile
+  },
+  async save(apartmentId: string, p: ApartmentProfile): Promise<ApartmentProfile> {
+    const res = await api<{ profile: ApartmentProfile }>(
+      `/apartments/${apartmentId}/profile`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          businessName: p.businessName,
+          address: p.address,
+          contactLine: p.contactLine,
+          logoDataUrl: p.logoDataUrl,
+          logoSize: p.logoSize,
+          bankAccountName: p.bankAccountName,
+          bankAccountNameEn: p.bankAccountNameEn,
+          bankAccountNumber: p.bankAccountNumber,
+          bankName: p.bankName,
+          bankId: p.bankId,
+          qrDataUrl: p.qrDataUrl,
+          qrCaption: p.qrCaption,
+        }),
+      },
+    )
+    return res.profile
+  },
+}
+
+// applyProfile fills a template's blank shared fields from the profile, mirroring
+// the backend MergeProfile — used by the template pages so their live previews
+// show the inherited values. A non-empty template field wins (override).
+export function applyProfile<T>(
+  tpl: T,
+  profile: ApartmentProfile | null | undefined,
+): T {
+  if (!profile) return tpl
+  const out: Record<string, unknown> = { ...(tpl as Record<string, unknown>) }
+  const inherit = (key: keyof ApartmentProfile) => {
+    if (key in out && !out[key as string]) out[key as string] = profile[key]
+  }
+  ;(['businessName', 'address', 'contactLine', 'bankAccountName', 'bankAccountNameEn',
+    'bankAccountNumber', 'bankName', 'bankId'] as (keyof ApartmentProfile)[]).forEach(inherit)
+  if ('logoDataUrl' in out && !out.logoDataUrl) {
+    out.logoDataUrl = profile.logoDataUrl
+    if (!out.logoSize) out.logoSize = profile.logoSize
+  }
+  // QR + PromptPay travel together: only inherit when the template has no QR.
+  if ('qrDataUrl' in out && !out.qrDataUrl) {
+    out.qrDataUrl = profile.qrDataUrl
+    if (!out.qrCaption) out.qrCaption = profile.qrCaption
+    if ('promptPayId' in out && !out.promptPayId) out.promptPayId = profile.promptPayId
+    if ('promptPayIdKind' in out && !out.promptPayIdKind) out.promptPayIdKind = profile.promptPayIdKind
+  }
+  return out as T
+}

@@ -23,6 +23,7 @@ const maxReservationItems = 20
 // the actual reservation records (issued deposit receipts).
 type ReservationController struct {
 	Templates    *repositories.ReservationTemplateRepository
+	Profiles     *repositories.ApartmentProfileRepository
 	Reservations *repositories.ReservationRepository
 	Finance      *repositories.FinanceRepository
 	Apartments   *repositories.ApartmentRepository
@@ -220,6 +221,9 @@ func (c *ReservationController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError,
 			"โหลดเทมเพลตใบจองไม่สำเร็จ", "load_template_failed")
 		return
+	}
+	if c.Profiles != nil {
+		tpl.MergeProfile(c.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 
 	// 4. Build lines — caller can override per-reservation, otherwise use template defaults.

@@ -24,6 +24,7 @@ import (
 // MoveInAt + TenantName on the room.
 type MoveInBillController struct {
 	Templates    *repositories.MoveInTemplateRepository
+	Profiles     *repositories.ApartmentProfileRepository
 	Bills        *repositories.MoveInBillRepository
 	Reservations *repositories.ReservationRepository
 	Meters       *repositories.MeterReadingRepository
@@ -238,6 +239,9 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError,
 			"โหลดเทมเพลตบิลแรกเข้าไม่สำเร็จ", "load_template_failed")
 		return
+	}
+	if c.Profiles != nil {
+		tpl.MergeProfile(c.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 
 	// 3. Optional reservation linkage.

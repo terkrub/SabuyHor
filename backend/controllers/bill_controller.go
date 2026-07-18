@@ -22,6 +22,9 @@ type BillController struct {
 	Bills      *repositories.BillRepository
 	Meters     *repositories.MeterReadingRepository
 	Templates  *repositories.BillTemplateRepository
+	// Profiles supplies the shared apartment identity+payment profile that fills
+	// the template's blank shared fields at issue time. Optional (nil = no merge).
+	Profiles *repositories.ApartmentProfileRepository
 	Finance    *repositories.FinanceRepository
 	Apartments *repositories.ApartmentRepository
 	Rooms      *repositories.RoomRepository
@@ -231,6 +234,12 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError,
 			"โหลดเทมเพลตใบแจ้งหนี้ไม่สำเร็จ", "load_template_failed")
 		return
+	}
+	// Fill the template's blank shared fields (business/address/logo/bank/QR) from
+	// the shared apartment profile BEFORE the snapshot, so the issued bill freezes
+	// the resolved values. A non-empty template field overrides the profile.
+	if c.Profiles != nil {
+		tpl.MergeProfile(c.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 
 	// 4. Calculate bill lines (same logic as GenerateBill).

@@ -37,6 +37,11 @@ import {
   newMoveInItemId,
   type MoveInTemplate,
 } from '../lib/moveInTemplate'
+import {
+  apartmentProfileApi,
+  applyProfile,
+  type ApartmentProfile,
+} from '../lib/apartmentProfile'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -81,6 +86,7 @@ export function MoveInBillTemplatePage() {
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<MoveInTemplate | null>(null)
+  const [profile, setProfile] = useState<ApartmentProfile | null>(null)
   const [saving, setSaving] = useState(false)
   const initialRef = useRef<MoveInTemplate | null>(null)
 
@@ -89,12 +95,14 @@ export function MoveInBillTemplatePage() {
     let alive = true
     async function load() {
       try {
-        const [ap, remote] = await Promise.all([
+        const [ap, remote, prof] = await Promise.all([
           apartments.get(apartmentId),
           moveInTemplateApi.fetch(apartmentId).catch(() => null),
+          apartmentProfileApi.fetch(apartmentId).catch(() => null),
         ])
         if (!alive) return
         setApartment(ap)
+        setProfile(prof)
         const local = loadMoveInTemplate(apartmentId, {
           businessName: ap.name,
           address: ap.address ?? '',
@@ -479,7 +487,7 @@ export function MoveInBillTemplatePage() {
 
   const previewPanel = (
     <div className="overflow-auto">
-      <MoveInPreview tpl={tpl} subtotal={subtotal} deductionTotal={deductionTotal} grandTotal={grandTotal} />
+      <MoveInPreview tpl={tpl ? applyProfile(tpl, profile) : tpl} subtotal={subtotal} deductionTotal={deductionTotal} grandTotal={grandTotal} />
     </div>
   )
 
