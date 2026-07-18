@@ -4,9 +4,10 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AuthLayout } from '../components/AuthLayout'
 import type { ApiError } from '../lib/api'
 import { login } from '../lib/auth'
+import { isLikelyThaiMobile } from '../lib/phone'
 
 type LoginValues = {
-  email: string
+  phone: string
   password: string
   remember?: boolean
 }
@@ -19,7 +20,7 @@ export function LoginPage() {
   async function onFinish(values: LoginValues) {
     setLoading(true)
     try {
-      const user = await login(values.email, values.password)
+      const user = await login(values.phone, values.password)
       message.success(`ยินดีต้อนรับคุณ ${user.fullName}`)
       navigate('/', { replace: true })
     } catch (err) {
@@ -53,14 +54,19 @@ export function LoginPage() {
         autoComplete="off"
       >
         <Form.Item
-          name="email"
-          label="อีเมล"
+          name="phone"
+          label="เบอร์โทรศัพท์"
           rules={[
-            { required: true, message: 'กรุณากรอกอีเมล' },
-            { type: 'email', message: 'รูปแบบอีเมลไม่ถูกต้อง' },
+            { required: true, message: 'กรุณากรอกเบอร์โทรศัพท์' },
+            {
+              validator: (_, v) =>
+                !v || isLikelyThaiMobile(v)
+                  ? Promise.resolve()
+                  : Promise.reject(new Error('รูปแบบเบอร์โทรศัพท์ไม่ถูกต้อง')),
+            },
           ]}
         >
-          <Input size="large" placeholder="you@example.com" />
+          <Input size="large" inputMode="tel" placeholder="0891234567" />
         </Form.Item>
         <Form.Item
           name="password"
@@ -73,9 +79,12 @@ export function LoginPage() {
           <Form.Item name="remember" valuePropName="checked" noStyle>
             <Checkbox>จดจำการเข้าสู่ระบบ</Checkbox>
           </Form.Item>
-          <Button type="link" className="!p-0" htmlType="button">
+          <Link
+            to="/forgot-password"
+            className="font-medium text-[#1e5a8a] no-underline hover:text-[#0f766e]"
+          >
             ลืมรหัสผ่าน?
-          </Button>
+          </Link>
         </Flex>
         <Form.Item className="!mb-0 !mt-4">
           <Button

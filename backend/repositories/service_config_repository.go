@@ -34,10 +34,24 @@ func (r *ServiceConfigRepository) EnsureIndexes(ctx context.Context) error {
 func (r *ServiceConfigRepository) EnsureSeed(ctx context.Context) error {
 	def := models.DefaultServiceConfig()
 	def.UpdatedAt = time.Now().UTC()
-	_, err := r.coll.UpdateOne(ctx,
+	if _, err := r.coll.UpdateOne(ctx,
 		bson.M{"key": "default"},
 		bson.M{"$setOnInsert": def},
 		options.UpdateOne().SetUpsert(true),
+	); err != nil {
+		return err
+	}
+	// Backfill the free-credit policy onto a row created before these fields
+	// existed. Without this, an already-seeded deployment decodes free_credits=0
+	// and every new sign-up would silently get zero free credits — a regression
+	// from the previous starter-credit behaviour. Only fills when absent, so it
+	// never clobbers an operator who has since set the policy to 0.
+	_, err := r.coll.UpdateOne(ctx,
+		bson.M{"key": "default", "free_credits": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{
+			"free_credits":            def.FreeCredits,
+			"free_credits_valid_days": def.FreeCreditsValidDays,
+		}},
 	)
 	return err
 }
@@ -67,6 +81,8 @@ func (r *ServiceConfigRepository) Update(ctx context.Context, cfg *models.Servic
 			"bill_charge":               cfg.BillCharge,
 			"line_send_charge":          cfg.LineSendCharge,
 			"line_send_verified_charge": cfg.LineSendVerifiedCharge,
+			"free_credits":              cfg.FreeCredits,
+			"free_credits_valid_days":   cfg.FreeCreditsValidDays,
 			"updated_at":                time.Now().UTC(),
 		}},
 		options.UpdateOne().SetUpsert(true),

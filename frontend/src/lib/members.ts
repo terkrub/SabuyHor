@@ -22,9 +22,9 @@ export type ApartmentMemberView = {
   id: string
   userId: string
   fullName: string
-  /** Empty when the viewer doesn't have permission to see emails
-   *  (i.e. they are a Manager looking at peers). */
-  email?: string
+  /** Empty when the viewer doesn't have permission to see phone numbers
+   *  (i.e. they are a Manager looking at peers). E.164. */
+  phone?: string
   role: ApartmentRole
   isOwner: boolean
   invitedBy?: string
@@ -33,8 +33,8 @@ export type ApartmentMemberView = {
 
 export type AddMemberInput = {
   /** Must match an existing SabaiHor user account — backend looks up
-   *  by email. v1 doesn't send invite emails. */
-  email: string
+   *  by phone number (any accepted format). */
+  phone: string
   /** "co_owner" or "manager". The backend rejects "owner" (the founder
    *  is implicit via apartments.owner_id and cannot be assigned). */
   role: Exclude<ApartmentRole, 'owner'>
@@ -57,10 +57,10 @@ export const membersApi = {
     )
   },
 
-  /** Invite an existing SabaiHor user by email. Returns the new
+  /** Invite an existing SabaiHor user by phone. Returns the new
    *  member row. Backend errors map to:
-   *    - 404 user_not_found    → email doesn't match any account
-   *    - 400 already_owner     → email belongs to the apartment's founder
+   *    - 404 user_not_found    → phone doesn't match any account
+   *    - 400 already_owner     → phone belongs to the apartment's founder
    *    - 409 already_member    → user already has a role here
    *    - 403 forbidden_role    → requester can't add this role
    *      (e.g. a CoOwner trying to add another CoOwner)

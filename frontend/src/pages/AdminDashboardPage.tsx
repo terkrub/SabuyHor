@@ -7,6 +7,7 @@ import {
 import { App, Card, Skeleton, Statistic, Table, Tag } from 'antd'
 import { useEffect, useState } from 'react'
 import { adminApi, type AdminOverview } from '../lib/admin'
+import { formatThaiPhone } from '../lib/phone'
 
 const THAI_MONTHS = [
   '',
@@ -172,7 +173,7 @@ export function AdminDashboardPage() {
               render: (v: string, r) => (
                 <div>
                   <div>{v || '—'}</div>
-                  <div className="text-[11px] text-slate-400">{r.userEmail}</div>
+                  <div className="text-[11px] text-slate-400">{formatThaiPhone(r.userPhone)}</div>
                 </div>
               ),
             },

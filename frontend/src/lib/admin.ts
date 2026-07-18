@@ -12,8 +12,8 @@ export type AdminTx = {
   id: string
   userId: string
   userName?: string
-  userEmail?: string
-  type: 'topup' | 'charge' | 'refund' | 'bonus'
+  userPhone?: string
+  type: 'topup' | 'charge' | 'refund' | 'bonus' | 'expire'
   amount: number
   balanceAfter: number
   baht?: number
@@ -37,9 +37,14 @@ export type AdminOverview = {
 export type AdminUser = {
   id: string
   fullName: string
-  email: string
+  phone: string
   role: string
+  /** Total spendable = paid + un-expired free. */
   credits: number
+  paidCredits: number
+  freeCredits: number
+  /** Only present while there are un-expired free credits. */
+  freeCreditsExpireAt?: string
   isAdmin: boolean
   createdAt: string
 }
@@ -69,6 +74,10 @@ export type AdminConfig = {
     billCharge: number
     lineSendCharge: number
     lineSendVerifiedCharge: number
+    /** Sign-up bonus granted to a new account (the free wallet). */
+    freeCredits: number
+    /** Days the sign-up free credits stay valid (0 = never expires). */
+    freeCreditsValidDays: number
   }
   slipVerifyOn: boolean
 }

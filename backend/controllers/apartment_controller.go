@@ -156,7 +156,7 @@ func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 		// so co-owners/managers see and gate on the right number.
 		if c.Users != nil {
 			if owner, oErr := c.Users.FindByID(ctx, decision.OwnerUserID.Hex()); oErr == nil && owner != nil {
-				bal := owner.Credits
+				bal := owner.TotalSpendable(time.Now().UTC())
 				decision.Apartment.OwnerCredits = &bal
 			}
 		}

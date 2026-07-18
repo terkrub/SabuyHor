@@ -2,7 +2,7 @@ import {
   CrownTwoTone,
   DeleteOutlined,
   EditOutlined,
-  MailOutlined,
+  PhoneOutlined,
   PlusOutlined,
   TeamOutlined,
   UserOutlined,
@@ -37,6 +37,7 @@ import {
   type ApartmentMemberView,
 } from '../lib/members'
 import { currentUser } from '../lib/auth'
+import { formatThaiPhone, isLikelyThaiMobile } from '../lib/phone'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -117,11 +118,11 @@ export function MembersPage() {
 
   // ─── Invite modal ────────────────────────────────────────────────
   const [inviteOpen, setInviteOpen] = useState(false)
-  const [inviteForm] = Form.useForm<{ email: string; role: 'co_owner' | 'manager' }>()
+  const [inviteForm] = Form.useForm<{ phone: string; role: 'co_owner' | 'manager' }>()
   const [inviting, setInviting] = useState(false)
 
   const handleInvite = async () => {
-    let values: { email: string; role: 'co_owner' | 'manager' }
+    let values: { phone: string; role: 'co_owner' | 'manager' }
     try {
       values = await inviteForm.validateFields()
     } catch {
@@ -298,11 +299,11 @@ export function MembersPage() {
                         </Space>
                       }
                       description={
-                        m.email ? (
+                        m.phone ? (
                           <Space size={4}>
-                            <MailOutlined style={{ color: '#94a3b8' }} />
+                            <PhoneOutlined style={{ color: '#94a3b8' }} />
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              {m.email}
+                              {formatThaiPhone(m.phone)}
                             </Text>
                           </Space>
                         ) : null
@@ -330,15 +331,20 @@ export function MembersPage() {
       >
         <Form form={inviteForm} layout="vertical" initialValues={{ role: 'manager' }}>
           <Form.Item
-            name="email"
-            label="อีเมลของสมาชิก"
+            name="phone"
+            label="เบอร์โทรศัพท์ของสมาชิก"
             rules={[
-              { required: true, message: 'กรุณากรอกอีเมล' },
-              { type: 'email', message: 'รูปแบบอีเมลไม่ถูกต้อง' },
+              { required: true, message: 'กรุณากรอกเบอร์โทรศัพท์' },
+              {
+                validator: (_, v) =>
+                  !v || isLikelyThaiMobile(v)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error('รูปแบบเบอร์โทรศัพท์ไม่ถูกต้อง')),
+              },
             ]}
             extra="ผู้ใช้ต้องมีบัญชี SabaiHor อยู่แล้ว"
           >
-            <Input placeholder="manager@example.com" prefix={<MailOutlined />} />
+            <Input placeholder="0891234567" inputMode="tel" prefix={<PhoneOutlined />} />
           </Form.Item>
           <Form.Item name="role" label="บทบาท" rules={[{ required: true }]}>
             <Select

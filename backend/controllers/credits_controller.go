@@ -41,7 +41,17 @@ func (c *CreditsController) Balance(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบผู้ใช้", "user_not_found")
 		return
 	}
-	helpers.WriteJSON(w, http.StatusOK, map[string]int64{"credits": user.Credits})
+	now := time.Now().UTC()
+	free := user.EffectiveFreeCredits(now)
+	resp := map[string]any{
+		"credits":     user.TotalSpendable(now), // total spendable (paid + un-expired free)
+		"paidCredits": user.Credits,
+		"freeCredits": free,
+	}
+	if free > 0 && user.FreeCreditsExpireAt != nil {
+		resp["freeCreditsExpireAt"] = user.FreeCreditsExpireAt
+	}
+	helpers.WriteJSON(w, http.StatusOK, resp)
 }
 
 // History returns the user's credit transactions.

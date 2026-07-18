@@ -4,9 +4,17 @@ const USER_KEY = 'sabaihor.user'
 export type StoredUser = {
   id: string
   fullName: string
-  email: string
+  /** Account identity, canonical E.164 ("+66XXXXXXXXX"). */
+  phone: string
   role: string
+  /** Total spendable balance = paidCredits + un-expired freeCredits. */
   credits: number
+  /** Credits bought via top-up (never expire). */
+  paidCredits?: number
+  /** Sign-up bonus credits still valid (0 once expired). */
+  freeCredits?: number
+  /** ISO date the free credits expire — only present while some remain. */
+  freeCreditsExpireAt?: string
   /** True when this account is in the platform ADMIN_EMAILS allowlist —
    *  reveals the /admin back-office. */
   isAdmin?: boolean

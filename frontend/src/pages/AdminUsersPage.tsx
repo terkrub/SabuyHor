@@ -1,4 +1,5 @@
 import { SearchOutlined } from '@ant-design/icons'
+import { formatThaiPhone } from '../lib/phone'
 import {
   App,
   Button,
@@ -24,6 +25,7 @@ const TX_LABEL: Record<AdminTx['type'], { th: string; color: string }> = {
   bonus: { th: 'โบนัส', color: 'cyan' },
   charge: { th: 'ใช้บริการ', color: 'orange' },
   refund: { th: 'คืนเครดิต', color: 'blue' },
+  expire: { th: 'หมดอายุ', color: 'red' },
 }
 
 export function AdminUsersPage() {
@@ -107,7 +109,7 @@ export function AdminUsersPage() {
         <Input
           allowClear
           prefix={<SearchOutlined className="text-slate-400" />}
-          placeholder="ค้นหาชื่อหรืออีเมล"
+          placeholder="ค้นหาชื่อหรือเบอร์โทรศัพท์"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onPressEnter={search}
@@ -146,7 +148,7 @@ export function AdminUsersPage() {
                     แอดมิน
                   </Tag>
                 )}
-                <div className="text-[11px] text-slate-400">{r.email}</div>
+                <div className="text-[11px] text-slate-400">{formatThaiPhone(r.phone)}</div>
               </div>
             ),
           },
@@ -180,12 +182,28 @@ export function AdminUsersPage() {
         {detail && (
           <div className="space-y-5">
             <div>
-              <div className="text-sm text-slate-500">{detail.user.email}</div>
+              <div className="text-sm text-slate-500">{formatThaiPhone(detail.user.phone)}</div>
               <div className="mt-2 flex items-baseline gap-2">
                 <span className="text-2xl font-semibold text-slate-800">
                   {nf.format(detail.user.credits)}
                 </span>
                 <span className="text-sm text-slate-400">เครดิตคงเหลือ</span>
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                เติมเงิน {nf.format(detail.user.paidCredits ?? 0)} เครดิต
+                {(detail.user.freeCredits ?? 0) > 0 && (
+                  <>
+                    {' · '}ฟรี {nf.format(detail.user.freeCredits ?? 0)} เครดิต
+                    {detail.user.freeCreditsExpireAt &&
+                      ` (หมดอายุ ${new Date(
+                        detail.user.freeCreditsExpireAt,
+                      ).toLocaleDateString('th-TH', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })})`}
+                  </>
+                )}
               </div>
             </div>
 

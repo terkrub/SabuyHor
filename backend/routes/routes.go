@@ -34,7 +34,7 @@ type Dependencies struct {
 	Lease              *controllers.LeaseContractController
 	PublicLease        *controllers.PublicLeaseController
 	JWTSecret          string
-	AdminEmails        string
+	AdminPhones        string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -46,8 +46,13 @@ func Register(deps Dependencies) http.Handler {
 	// Public
 	mux.HandleFunc("GET /api/health", deps.Health.Health)
 	mux.HandleFunc("GET /api/hello", deps.Health.Hello)
-	mux.HandleFunc("POST /api/auth/register", deps.Auth.Register)
+	// Phone + OTP auth. Registration is two-step (request OTP → verify + create);
+	// forgot-password mirrors it (request OTP → reset). Login is phone + password.
+	mux.HandleFunc("POST /api/auth/register/request", deps.Auth.Register)
+	mux.HandleFunc("POST /api/auth/register/verify", deps.Auth.RegisterVerify)
 	mux.HandleFunc("POST /api/auth/login", deps.Auth.Login)
+	mux.HandleFunc("POST /api/auth/password/request", deps.Auth.PasswordResetRequest)
+	mux.HandleFunc("POST /api/auth/password/reset", deps.Auth.PasswordReset)
 
 	// Protected
 	protected := func(pattern string, h http.HandlerFunc) {
@@ -198,7 +203,7 @@ func Register(deps Dependencies) http.Handler {
 
 	// Platform admin back-office — behind RequireAuth AND the admin allowlist.
 	if deps.Admin != nil {
-		adminGate := middleware.RequireAdmin(deps.AdminEmails)
+		adminGate := middleware.RequireAdmin(deps.AdminPhones)
 		admin := func(pattern string, h http.HandlerFunc) {
 			mux.Handle(pattern, auth(adminGate(h)))
 		}

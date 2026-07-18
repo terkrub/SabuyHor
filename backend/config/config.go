@@ -41,10 +41,25 @@ type Config struct {
 	EasySlipAPIKey string
 	// EasySlipBaseURL — default points at EasySlip's production endpoint.
 	EasySlipBaseURL string
-	// AdminEmails is a comma-separated allowlist of accounts that may access
-	// the platform admin back-office (/api/admin/*). Empty = no admins (the
-	// admin routes return 403 for everyone). e.g. "you@example.com,ops@example.com".
-	AdminEmails string
+	// AdminPhones is a comma-separated allowlist of phone numbers that may access
+	// the platform admin back-office (/api/admin/*). Empty = no admins (the admin
+	// routes return 403 for everyone). Any accepted phone format works, e.g.
+	// "0891234567,+66811112222".
+	AdminPhones string
+	// BoostSMSAPIKey enables OTP delivery via app.boost-sms.com. Empty disables
+	// live sending (registration/reset then require OTPDevMode instead).
+	BoostSMSAPIKey string
+	// BoostSMSBaseURL — provider endpoint (no trailing slash).
+	BoostSMSBaseURL string
+	// OTPDevMode bypasses the SMS provider: OTP send logs a fixed code (123456)
+	// and verify accepts it. For local/dev only — MUST be false in production.
+	OTPDevMode bool
+	// OTPMaxPerIP caps OTP-send requests per client IP per 10 minutes (0 disables).
+	// Blocks one host from spamming many numbers.
+	OTPMaxPerIP int
+	// OTPMaxPerMinGlobal caps total OTP sends per minute across all clients
+	// (0 disables) — a budget circuit-breaker against distributed floods.
+	OTPMaxPerMinGlobal int
 }
 
 func Load() (*Config, error) {
@@ -70,7 +85,12 @@ func Load() (*Config, error) {
 		LLMModel:        getEnv("LLM_MODEL", "typhoon-v2.5-30b-a3b-instruct"),
 		EasySlipAPIKey:  getEnv("EASYSLIP_API_KEY", ""),
 		EasySlipBaseURL: getEnv("EASYSLIP_BASE_URL", "https://developer.easyslip.com/api/v1"),
-		AdminEmails:     getEnv("ADMIN_EMAILS", ""),
+		AdminPhones:     getEnv("ADMIN_PHONES", ""),
+		BoostSMSAPIKey:  getEnv("BOOST_SMS_API_KEY", ""),
+		BoostSMSBaseURL:    getEnv("BOOST_SMS_BASE_URL", "https://app.boost-sms.com"),
+		OTPDevMode:         getEnv("OTP_DEV_MODE", "") == "true",
+		OTPMaxPerIP:        int(parseInt64(getEnv("OTP_MAX_PER_IP", "10"))),
+		OTPMaxPerMinGlobal: int(parseInt64(getEnv("OTP_MAX_PER_MIN_GLOBAL", "60"))),
 	}
 
 	if cfg.JWTSecret == "" {

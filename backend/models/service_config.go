@@ -22,6 +22,13 @@ type ServiceConfig struct {
 	// on for the apartment (the extra credit pre-pays slip processing).
 	LineSendVerifiedCharge int64 `bson:"line_send_verified_charge" json:"lineSendVerifiedCharge"`
 
+	// FreeCredits — sign-up bonus granted to a brand-new account at registration
+	// (the promotional free wallet). Editable so the operator can run promos.
+	FreeCredits int64 `bson:"free_credits" json:"freeCredits"`
+	// FreeCreditsValidDays — how many days the registration free credits stay
+	// valid before they expire. 0 = never expires.
+	FreeCreditsValidDays int64 `bson:"free_credits_valid_days" json:"freeCreditsValidDays"`
+
 	UpdatedAt time.Time `bson:"updated_at" json:"-"`
 }
 
@@ -33,6 +40,10 @@ func DefaultServiceConfig() ServiceConfig {
 		BillCharge:             1,
 		LineSendCharge:         1,
 		LineSendVerifiedCharge: 2,
+		// Mirrors the historical STARTER_CREDITS=500 default, now with a 30-day
+		// validity so the free wallet expires unless the account starts paying.
+		FreeCredits:          500,
+		FreeCreditsValidDays: 30,
 	}
 }
 
@@ -51,4 +62,18 @@ func (c *ServiceConfig) Sanitize() {
 	c.BillCharge = clamp(c.BillCharge)
 	c.LineSendCharge = clamp(c.LineSendCharge)
 	c.LineSendVerifiedCharge = clamp(c.LineSendVerifiedCharge)
+
+	// The free-credit policy has its own, wider ranges — a sign-up bonus is
+	// legitimately much larger than a per-action charge, so it must NOT share the
+	// 0..100 charge clamp (that would silently truncate a 500-credit promo).
+	if c.FreeCredits < 0 {
+		c.FreeCredits = 0
+	} else if c.FreeCredits > 100000 {
+		c.FreeCredits = 100000
+	}
+	if c.FreeCreditsValidDays < 0 {
+		c.FreeCreditsValidDays = 0
+	} else if c.FreeCreditsValidDays > 3650 {
+		c.FreeCreditsValidDays = 3650
+	}
 }

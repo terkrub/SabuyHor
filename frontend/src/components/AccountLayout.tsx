@@ -73,7 +73,25 @@ export function AccountLayout() {
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <Tooltip title="เติมเครดิต">
+            <Tooltip
+              title={
+                (user.freeCredits ?? 0) > 0
+                  ? `เติมเงิน ${(user.paidCredits ?? 0).toLocaleString('th-TH')} · ฟรี ${(
+                      user.freeCredits ?? 0
+                    ).toLocaleString('th-TH')}${
+                      user.freeCreditsExpireAt
+                        ? ` (หมดอายุ ${new Date(
+                            user.freeCreditsExpireAt,
+                          ).toLocaleDateString('th-TH', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })})`
+                        : ''
+                    }`
+                  : 'เติมเครดิต'
+              }
+            >
               <Link
                 to="/credits"
                 className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100"

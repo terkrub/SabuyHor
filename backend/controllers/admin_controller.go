@@ -23,28 +23,42 @@ type AdminController struct {
 	TopupConfig *repositories.TopupConfigRepository
 	ServiceCfg  *repositories.ServiceConfigRepository
 	EasySlipOn  bool   // whether slip auto-verify is configured (topup availability)
-	AdminEmails string // to flag which users are platform admins
+	AdminPhones string // to flag which users are platform admins
 }
 
 type adminUserView struct {
-	ID        string    `json:"id"`
-	FullName  string    `json:"fullName"`
-	Email     string    `json:"email"`
-	Role      string    `json:"role"`
-	Credits   int64     `json:"credits"`
-	IsAdmin   bool      `json:"isAdmin"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID       string `json:"id"`
+	FullName string `json:"fullName"`
+	Phone    string `json:"phone"`
+	Role     string `json:"role"`
+	// Credits is the total spendable balance (paid + un-expired free);
+	// PaidCredits/FreeCredits break it down for the admin.
+	Credits             int64      `json:"credits"`
+	PaidCredits         int64      `json:"paidCredits"`
+	FreeCredits         int64      `json:"freeCredits"`
+	FreeCreditsExpireAt *time.Time `json:"freeCreditsExpireAt,omitempty"`
+	IsAdmin             bool       `json:"isAdmin"`
+	CreatedAt           time.Time  `json:"createdAt"`
 }
 
 func (c *AdminController) userView(u *models.User) adminUserView {
+	now := time.Now().UTC()
+	free := u.EffectiveFreeCredits(now)
+	var expireAt *time.Time
+	if free > 0 {
+		expireAt = u.FreeCreditsExpireAt
+	}
 	return adminUserView{
-		ID:        u.ID.Hex(),
-		FullName:  u.FullName,
-		Email:     u.Email,
-		Role:      u.Role,
-		Credits:   u.Credits,
-		IsAdmin:   helpers.IsPlatformAdmin(u.Email, c.AdminEmails),
-		CreatedAt: u.CreatedAt,
+		ID:                  u.ID.Hex(),
+		FullName:            u.FullName,
+		Phone:               u.Phone,
+		Role:                u.Role,
+		Credits:             u.TotalSpendable(now),
+		PaidCredits:         u.Credits,
+		FreeCredits:         free,
+		FreeCreditsExpireAt: expireAt,
+		IsAdmin:             helpers.IsPlatformAdmin(u.Phone, c.AdminPhones),
+		CreatedAt:           u.CreatedAt,
 	}
 }
 
@@ -89,7 +103,7 @@ type txView struct {
 	ID           string    `json:"id"`
 	UserID       string    `json:"userId"`
 	UserName     string    `json:"userName"`
-	UserEmail    string    `json:"userEmail"`
+	UserPhone    string    `json:"userPhone"`
 	Type         string    `json:"type"`
 	Amount       int64     `json:"amount"`
 	BalanceAfter int64     `json:"balanceAfter"`
@@ -98,7 +112,7 @@ type txView struct {
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
-// hydrateTx attaches user name/email to a batch of transactions in one query.
+// hydrateTx attaches user name/phone to a batch of transactions in one query.
 func (c *AdminController) hydrateTx(ctx context.Context, txs []models.CreditTransaction) []txView {
 	ids := make([]bson.ObjectID, 0, len(txs))
 	seen := map[bson.ObjectID]bool{}
@@ -118,7 +132,7 @@ func (c *AdminController) hydrateTx(ctx context.Context, txs []models.CreditTran
 	for _, t := range txs {
 		u := byID[t.UserID]
 		out = append(out, txView{
-			ID: t.ID.Hex(), UserID: t.UserID.Hex(), UserName: u.FullName, UserEmail: u.Email,
+			ID: t.ID.Hex(), UserID: t.UserID.Hex(), UserName: u.FullName, UserPhone: u.Phone,
 			Type: string(t.Type), Amount: t.Amount, BalanceAfter: t.BalanceAfter, Baht: t.Baht,
 			Reason: t.Reason, CreatedAt: t.CreatedAt,
 		})
@@ -149,6 +163,12 @@ func fillMonths(buckets []repositories.MonthBucket, now time.Time, count int) []
 // ListUsers — paged + searchable user directory with balances.
 func (c *AdminController) ListUsers(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	// If the admin typed a full phone number (any format), match it against the
+	// stored canonical E.164 so "0811112222" finds "+66811112222". Partial queries
+	// and names fall through to the substring search unchanged.
+	if e164, ok := helpers.NormalizePhone(q); ok {
+		q = e164
+	}
 	page := atoiDefault(r.URL.Query().Get("page"), 1)
 	if page < 1 {
 		page = 1
@@ -209,7 +229,14 @@ func (c *AdminController) AdjustCredits(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	balance, err := c.Users.AddCredits(ctx, id, req.Amount)
+	now := time.Now().UTC()
+	// A grant lands in the paid wallet; a deduction draws the free wallet first
+	// (so it doesn't spuriously fail when the user has un-expired free credits).
+	if req.Amount >= 0 {
+		_, err = c.Users.AddCredits(ctx, id, req.Amount)
+	} else {
+		_, err = c.Users.SpendCredits(ctx, id, -req.Amount, now)
+	}
 	if err == repositories.ErrInsufficientCredit {
 		helpers.WriteError(w, http.StatusBadRequest, "เครดิตคงเหลือไม่พอสำหรับการหัก", "insufficient_credit")
 		return
@@ -221,6 +248,11 @@ func (c *AdminController) AdjustCredits(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "ปรับเครดิตไม่สำเร็จ", "adjust_failed")
 		return
+	}
+	// Resolve the new total spendable balance for the ledger + response.
+	balance := req.Amount
+	if u, ferr := c.Users.FindByObjectID(ctx, id); ferr == nil && u != nil {
+		balance = u.TotalSpendable(now)
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
@@ -266,6 +298,8 @@ type updateConfigRequest struct {
 		BillCharge             int64 `json:"billCharge"`
 		LineSendCharge         int64 `json:"lineSendCharge"`
 		LineSendVerifiedCharge int64 `json:"lineSendVerifiedCharge"`
+		FreeCredits            int64 `json:"freeCredits"`
+		FreeCreditsValidDays   int64 `json:"freeCreditsValidDays"`
 	} `json:"service"`
 }
 
@@ -305,6 +339,8 @@ func (c *AdminController) UpdateConfig(w http.ResponseWriter, r *http.Request) {
 		BillCharge:             req.Service.BillCharge,
 		LineSendCharge:         req.Service.LineSendCharge,
 		LineSendVerifiedCharge: req.Service.LineSendVerifiedCharge,
+		FreeCredits:            req.Service.FreeCredits,
+		FreeCreditsValidDays:   req.Service.FreeCreditsValidDays,
 	}
 	if err := c.ServiceCfg.Update(ctx, svc); err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกอัตราค่าบริการไม่สำเร็จ", "save_failed")

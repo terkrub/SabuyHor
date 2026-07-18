@@ -9,16 +9,16 @@ import (
 
 type JWTClaims struct {
 	UserID string `json:"uid"`
-	Email  string `json:"email"`
+	Phone  string `json:"phone"`
 	Role   string `json:"role"`
 	jwt.RegisteredClaims
 }
 
-func IssueJWT(secret, userID, email, role string, ttl time.Duration) (string, error) {
+func IssueJWT(secret, userID, phone, role string, ttl time.Duration) (string, error) {
 	now := time.Now()
 	claims := JWTClaims{
 		UserID: userID,
-		Email:  email,
+		Phone:  phone,
 		Role:   role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),

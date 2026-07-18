@@ -119,6 +119,23 @@ export function TopupPage() {
             </span>
             <span className="mb-1 text-sm text-[#aebfd2]">เครดิต</span>
           </div>
+          {(user.freeCredits ?? 0) > 0 && (
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs text-[#ffe9a8]">
+              <span>
+                รวมเครดิตฟรี {nf.format(user.freeCredits ?? 0)} เครดิต
+              </span>
+              {user.freeCreditsExpireAt && (
+                <span className="text-[#cdd9e6]">
+                  · หมดอายุ{' '}
+                  {new Date(user.freeCreditsExpireAt).toLocaleDateString('th-TH', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                </span>
+              )}
+            </div>
+          )}
           <div className="mt-3 text-sm text-[#cdd9e6]">
             ออกบิล {rates.billCharge} เครดิต/ห้อง · ส่งบิลทาง LINE{' '}
             {rates.lineSendCharge} เครดิต/ใบ

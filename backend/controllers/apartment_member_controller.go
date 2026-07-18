@@ -73,7 +73,7 @@ func (c *ApartmentMemberController) List(w http.ResponseWriter, r *http.Request)
 		userByID[u.ID] = u
 	}
 
-	canSeeEmails := helpers.CanManageManagers(decision) // owner + co-owner
+	canSeePhones := helpers.CanManageManagers(decision) // owner + co-owner
 
 	out := make([]models.ApartmentMemberView, 0, 1+len(memberRows))
 
@@ -82,7 +82,7 @@ func (c *ApartmentMemberController) List(w http.ResponseWriter, r *http.Request)
 		out = append(out, models.ApartmentMemberView{
 			UserID:    ownerUser.ID,
 			FullName:  ownerUser.FullName,
-			Email:     emailIf(ownerUser.Email, canSeeEmails),
+			Phone:     phoneIf(ownerUser.Phone, canSeePhones),
 			Role:      models.RoleOwner,
 			IsOwner:   true,
 			CreatedAt: ownerUser.CreatedAt,
@@ -97,7 +97,7 @@ func (c *ApartmentMemberController) List(w http.ResponseWriter, r *http.Request)
 			ID:        m.ID,
 			UserID:    m.UserID,
 			FullName:  u.FullName,
-			Email:     emailIf(u.Email, canSeeEmails),
+			Phone:     phoneIf(u.Phone, canSeePhones),
 			Role:      m.Role,
 			IsOwner:   false,
 			InvitedBy: m.InvitedBy,
@@ -110,9 +110,9 @@ func (c *ApartmentMemberController) List(w http.ResponseWriter, r *http.Request)
 
 // ─── Add ────────────────────────────────────────────────────────────────────
 
-// Add invites an existing SabuyHor user by email. v1 only supports
-// adding accounts that already exist — no outbound email infrastructure
-// yet. Returns 404 for unknown email so attackers can't enumerate users.
+// Add invites an existing SabaiHor user by phone number. v1 only supports
+// adding accounts that already exist. Returns 404 for an unknown phone so
+// attackers can't enumerate users.
 func (c *ApartmentMemberController) Add(w http.ResponseWriter, r *http.Request) {
 	decision, apartmentID, ok := c.resolve(w, r)
 	if !ok {
@@ -124,9 +124,9 @@ func (c *ApartmentMemberController) Add(w http.ResponseWriter, r *http.Request) 
 		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
 		return
 	}
-	email := helpers.NormalizeEmail(req.Email)
-	if email == "" || !helpers.IsValidEmail(email) {
-		helpers.WriteError(w, http.StatusBadRequest, "กรุณาระบุอีเมลที่ถูกต้อง", "invalid_email")
+	phone, valid := helpers.NormalizePhone(req.Phone)
+	if !valid {
+		helpers.WriteError(w, http.StatusBadRequest, "กรุณาระบุเบอร์โทรศัพท์ที่ถูกต้อง", "invalid_phone")
 		return
 	}
 	role := models.ApartmentRole(strings.TrimSpace(string(req.Role)))
@@ -142,11 +142,11 @@ func (c *ApartmentMemberController) Add(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	target, err := c.Users.FindByEmail(ctx, email)
+	target, err := c.Users.FindByPhone(ctx, phone)
 	if err != nil || target == nil {
-		// 404 not 400 — don't reveal whether the email exists in our DB.
+		// 404 not 400 — don't reveal whether the phone exists in our DB.
 		helpers.WriteError(w, http.StatusNotFound,
-			"ไม่พบบัญชีผู้ใช้ที่มีอีเมลนี้ในระบบ — ผู้ใช้ต้องสมัครก่อน", "user_not_found")
+			"ไม่พบบัญชีผู้ใช้ที่มีเบอร์นี้ในระบบ — ผู้ใช้ต้องสมัครก่อน", "user_not_found")
 		return
 	}
 	if target.ID == decision.OwnerUserID {
@@ -170,7 +170,7 @@ func (c *ApartmentMemberController) Add(w http.ResponseWriter, r *http.Request) 
 			ID:        added.ID,
 			UserID:    target.ID,
 			FullName:  target.FullName,
-			Email:     target.Email, // adder can see; they typed it in
+			Phone:     target.Phone, // adder can see; they typed it in
 			Role:      added.Role,
 			IsOwner:   false,
 			InvitedBy: added.InvitedBy,
@@ -373,9 +373,9 @@ func roleRank(r models.ApartmentRole) int {
 	return 0
 }
 
-func emailIf(email string, visible bool) string {
+func phoneIf(phone string, visible bool) string {
 	if visible {
-		return email
+		return phone
 	}
 	return ""
 }

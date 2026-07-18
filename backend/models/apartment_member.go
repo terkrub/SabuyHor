@@ -61,10 +61,10 @@ type ApartmentMember struct {
 
 // AddMemberRequest is the body for POST /apartments/{id}/members.
 type AddMemberRequest struct {
-	// Email of an existing SabuyHor user. Lookup is case-insensitive.
-	// If no user matches, the request fails — we don't send invitations
-	// to external addresses in v1.
-	Email string        `json:"email"`
+	// Phone of an existing SabaiHor user (any accepted format; normalized to
+	// E.164 for lookup). If no user matches, the request fails — v1 only adds
+	// accounts that already exist.
+	Phone string        `json:"phone"`
 	Role  ApartmentRole `json:"role"`
 }
 
@@ -81,12 +81,12 @@ type UpdateMemberRoleRequest struct {
 // not stored in apartment_members. ID is empty for that synthetic row
 // so the UI knows not to render a remove button on it.
 type ApartmentMemberView struct {
-	ID          bson.ObjectID `json:"id,omitempty"`
-	UserID      bson.ObjectID `json:"userId"`
-	FullName    string        `json:"fullName"`
-	// Email is omitted from the JSON when the viewer doesn't have
+	ID       bson.ObjectID `json:"id,omitempty"`
+	UserID   bson.ObjectID `json:"userId"`
+	FullName string        `json:"fullName"`
+	// Phone is omitted from the JSON when the viewer doesn't have
 	// permission to see it (anyone below CoOwner).
-	Email     string        `json:"email,omitempty"`
+	Phone     string        `json:"phone,omitempty"`
 	Role      ApartmentRole `json:"role"`
 	IsOwner   bool          `json:"isOwner"`
 	InvitedBy bson.ObjectID `json:"invitedBy,omitempty"`

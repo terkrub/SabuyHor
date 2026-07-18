@@ -405,6 +405,10 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	// owner's pool.
 	chargeRef := models.BillChargeRef(apartmentID, room.Number, req.Year, req.Month)
 	creditCharged := false
+	// Captured split of the charge, so an unwind refunds each portion to its
+	// ORIGINAL wallet (free→free with its expiry, paid→paid).
+	var chargedFree, chargedPaid int64
+	var chargedFreeExpireAt *time.Time
 	billCost := int64(1) // historical default; overridden by service config below
 	if c.ServiceCfg != nil {
 		if svc, err := c.ServiceCfg.Get(ctx); err == nil {
@@ -418,7 +422,8 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !alreadyCharged {
-			balance, err := c.Users.AddCredits(ctx, ownerID, -billCost)
+			// Spend draws the free wallet first, then the paid wallet, atomically.
+			spend, err := c.Users.SpendCredits(ctx, ownerID, billCost, time.Now().UTC())
 			if errors.Is(err, repositories.ErrInsufficientCredit) {
 				helpers.WriteError(w, http.StatusPaymentRequired,
 					"เครดิตไม่พอสำหรับออกบิล กรุณาเติมเครดิตก่อนสร้างบิล", "insufficient_credit")
@@ -428,6 +433,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 				helpers.WriteError(w, http.StatusInternalServerError, "หักเครดิตไม่สำเร็จ", "credit_charge_failed")
 				return
 			}
+			chargedFree, chargedPaid, chargedFreeExpireAt = spend.FreeSpent, spend.PaidSpent, spend.FreeExpireAt
 			// Record the charge keyed by the unique ref. A duplicate-key means a
 			// concurrent request already charged this room-month — refund ours
 			// and proceed free. Any other write error: refund and fail so we
@@ -436,15 +442,15 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 				UserID:       ownerID,
 				Type:         models.CreditTxTypeCharge,
 				Amount:       -billCost,
-				BalanceAfter: balance,
+				BalanceAfter: spend.TotalAfter,
 				Reason:       billFinanceDescription(room.Number, req.Month, req.Year),
 				Ref:          chargeRef,
 			})
 			if recErr != nil {
-				// Unwind the deduction. If THIS also fails we've lost a credit
-				// with no ledger row — log loudly so it's reconcilable instead
-				// of silently swallowed (a retry would otherwise re-charge).
-				if _, refErr := c.Users.AddCredits(ctx, ownerID, billCost); refErr != nil {
+				// Unwind the deduction back to the original wallets. If THIS also
+				// fails we've lost a credit with no ledger row — log loudly so it's
+				// reconcilable instead of silently swallowed (a retry re-charges).
+				if refErr := c.Users.RefundSpend(ctx, ownerID, chargedFree, chargedPaid, chargedFreeExpireAt, time.Now().UTC()); refErr != nil {
 					log.Printf("CREDIT UNWIND FAILED (record err): owner=%s ref=%s recErr=%v refundErr=%v",
 						ownerID.Hex(), chargeRef, recErr, refErr)
 				}
@@ -504,7 +510,7 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if creditCharged {
-			_, refErr := c.Users.AddCredits(ctx, ownerID, billCost)
+			refErr := c.Users.RefundSpend(ctx, ownerID, chargedFree, chargedPaid, chargedFreeExpireAt, time.Now().UTC())
 			delErr := c.CreditsTx.DeleteCharge(ctx, ownerID, chargeRef)
 			if refErr != nil || delErr != nil {
 				log.Printf("CREDIT UNWIND FAILED (bill create err): owner=%s ref=%s billErr=%v refundErr=%v deleteErr=%v",

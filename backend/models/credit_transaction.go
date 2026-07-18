@@ -15,6 +15,10 @@ const (
 	CreditTxTypeCharge CreditTxType = "charge"
 	CreditTxTypeRefund CreditTxType = "refund"
 	CreditTxTypeBonus  CreditTxType = "bonus"
+	// CreditTxTypeExpire records free/promo credits removed by the expiry sweep
+	// (Amount negative). Distinct from a charge so reporting can separate credits
+	// that lapsed unused from credits actually spent.
+	CreditTxTypeExpire CreditTxType = "expire"
 )
 
 type CreditTransaction struct {

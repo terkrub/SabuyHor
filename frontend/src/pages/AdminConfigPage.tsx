@@ -274,6 +274,41 @@ export function AdminConfigPage() {
         </div>
       </Card>
 
+      <Card
+        className="!rounded-xl"
+        title={
+          <span className="flex items-center gap-2">
+            <SlidersOutlined className="text-[#1e5a8a]" /> เครดิตฟรีสำหรับสมาชิกใหม่
+          </span>
+        }
+      >
+        <p className="mb-4 text-sm text-slate-500">
+          เครดิตแถมเมื่อสมัครสมาชิกใหม่ (แยกจากเครดิตที่เติมเงิน) — จะหมดอายุตามจำนวนวันที่กำหนด
+        </p>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm text-slate-700">เครดิตฟรีเมื่อสมัคร</span>
+            <InputNumber
+              className="w-32"
+              min={0}
+              max={100000}
+              value={cfg.service.freeCredits}
+              onChange={(v) => patchService({ freeCredits: Number(v) || 0 })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm text-slate-700">อายุเครดิตฟรี (วัน, 0 = ไม่หมดอายุ)</span>
+            <InputNumber
+              className="w-32"
+              min={0}
+              max={3650}
+              value={cfg.service.freeCreditsValidDays}
+              onChange={(v) => patchService({ freeCreditsValidDays: Number(v) || 0 })}
+            />
+          </div>
+        </div>
+      </Card>
+
       <div className="flex justify-end">
         <Button
           type="primary"

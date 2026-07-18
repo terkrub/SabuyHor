@@ -195,18 +195,25 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Grant credits (base + bonus).
+	// 6. Grant credits (base + bonus) — top-ups land in the PAID wallet.
 	credits := pkg.Credits()
 	balance, err := c.Accounts.AddCredits(ctx, userID, credits)
 	if err != nil {
 		helpers.WriteError(w, http.StatusInternalServerError, "เพิ่มเครดิตไม่สำเร็จ", "grant_failed")
 		return
 	}
+	// AddCredits returns the paid wallet only; the user's displayed balance is the
+	// TOTAL spendable (paid + un-expired free), so resolve that for the ledger and
+	// the response. Falls back to the paid balance if the re-read fails.
+	total := balance
+	if u, ferr := c.Accounts.FindByObjectID(ctx, userID); ferr == nil && u != nil {
+		total = u.TotalSpendable(time.Now().UTC())
+	}
 	recErr := c.CreditsTx.Record(ctx, &models.CreditTransaction{
 		UserID:       userID,
 		Type:         models.CreditTxTypeTopup,
 		Amount:       credits,
-		BalanceAfter: balance,
+		BalanceAfter: total,
 		Ref:          ref,
 		Baht:         pkg.Amount, // THB actually paid → exact revenue on the admin dashboard
 		Reason:       fmt.Sprintf("เติมเครดิต ฿%d (+%d%% โบนัส)", pkg.Amount, pkg.BonusPct),
@@ -227,7 +234,7 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"credits": balance,    // new balance
+		"credits": total,      // new total spendable balance
 		"added":   credits,    // total credits granted
 		"amount":  pkg.Amount, // THB paid
 		"bonus":   credits - pkg.Amount,

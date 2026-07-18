@@ -1,6 +1,6 @@
 import { api } from './api'
 
-export type CreditTxType = 'topup' | 'charge' | 'refund' | 'bonus'
+export type CreditTxType = 'topup' | 'charge' | 'refund' | 'bonus' | 'expire'
 
 export type CreditTransaction = {
   id: string
