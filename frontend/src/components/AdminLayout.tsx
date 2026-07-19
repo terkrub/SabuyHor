@@ -8,6 +8,7 @@ import { Dropdown } from 'antd'
 import { Link, NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import { logout } from '../lib/auth'
 import { useAuthCtx, type AuthOutletCtx } from '../lib/layoutCtx'
+import { ErrorBoundary } from './ErrorBoundary'
 
 const adminNav = [
   { to: '/admin', label: 'แดชบอร์ด', icon: <DashboardOutlined />, end: true },
@@ -121,7 +122,11 @@ export function AdminLayout() {
         </header>
 
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">
-          <Outlet context={ctx} />
+          {/* Scoped so a page crash keeps the shell (sidebar, switcher,
+              nav) alive — only the content area shows the error. */}
+          <ErrorBoundary area="admin-page">
+            <Outlet context={ctx} />
+          </ErrorBoundary>
         </main>
       </div>
     </div>

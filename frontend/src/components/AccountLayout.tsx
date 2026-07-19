@@ -5,6 +5,7 @@ import sabaiHorLogo from '../img/SabaiHorLogo.png'
 import { logout } from '../lib/auth'
 import { useAuthCtx, type AuthOutletCtx } from '../lib/layoutCtx'
 import { BrandText } from './BrandText'
+import { ErrorBoundary } from './ErrorBoundary'
 
 /** Account-level shell — a light top bar over the cross-apartment Dashboard and
  *  the apartment picker. Apartment-scoped pages use ApartmentLayout instead. */
@@ -116,7 +117,11 @@ export function AccountLayout() {
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
-        <Outlet context={ctx} />
+        {/* Scoped so a page crash keeps the shell (sidebar, switcher,
+            nav) alive — only the content area shows the error. */}
+        <ErrorBoundary area="account-page">
+          <Outlet context={ctx} />
+        </ErrorBoundary>
       </main>
 
       <footer className="border-t border-slate-900/5 bg-white/60 py-6 text-center text-sm text-slate-500">

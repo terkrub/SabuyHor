@@ -22,6 +22,7 @@ import { useAuthCtx, type ApartmentOutletCtx } from '../lib/layoutCtx'
 import { logout } from '../lib/auth'
 import { useServiceRates } from '../lib/serviceRates'
 import { PageLoader } from './PageLoader'
+import { ErrorBoundary } from './ErrorBoundary'
 import { ApartmentSwitcher } from './ApartmentSwitcher'
 
 const RAIL_W = 248
@@ -374,7 +375,11 @@ export function ApartmentLayout() {
         </header>
 
         <main className="sbh-content mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-          <Outlet context={ctx} />
+          {/* Scoped so a page crash keeps the shell (sidebar, switcher,
+              nav) alive — only the content area shows the error. */}
+          <ErrorBoundary area="apartment-page">
+            <Outlet context={ctx} />
+          </ErrorBoundary>
         </main>
       </div>
     </div>
