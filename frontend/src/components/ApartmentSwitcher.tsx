@@ -15,9 +15,12 @@ type Props = {
   apartments: Apartment[]
   /** 'rail' = navy card in the sidebar · 'bar' = compact pill for the mobile top bar. */
   variant?: 'rail' | 'bar'
-  /** Uploaded apartment logo (data URL from the bill template). Falls back to an
-   *  initials tile when empty. */
+  /** Uploaded logo for the CURRENT apartment. Falls back to an initials tile. */
   logoUrl?: string | null
+  /** Logos for every apartment in the dropdown, keyed by id. Without this the
+   *  list can only show the current apartment's logo, so every other row falls
+   *  back to initials even when that apartment has one of its own. */
+  logoByApt?: Record<string, string>
   /** Called after navigating — lets the mobile drawer close itself. */
   onNavigate?: () => void
 }
@@ -33,12 +36,17 @@ export function ApartmentSwitcher({
   apartments,
   variant = 'rail',
   logoUrl,
+  logoByApt = {},
   onNavigate,
 }: Props) {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
 
   const cur = current ?? null
+  // Per-row logo: the map wins; logoUrl is the already-loaded current apartment,
+  // kept as a fallback so its mark never flickers while the map fills in.
+  const rowLogo = (id: string): string | null =>
+    logoByApt[id] ?? (id === current?.id ? (logoUrl ?? null) : null)
   const curOcc = cur ? occupancyOf(cur) : null
   const initial = cur?.name?.trim().charAt(0) || '?'
 
@@ -96,9 +104,9 @@ export function ApartmentSwitcher({
                 ].join(' ')}
                 role="menuitem"
               >
-                {active && logoUrl ? (
+                {rowLogo(a.id) ? (
                   <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white ring-1 ring-slate-200">
-                    <img src={logoUrl} alt="" className="h-full w-full object-contain" />
+                    <img src={rowLogo(a.id)!} alt="" className="h-full w-full object-contain" />
                   </span>
                 ) : (
                   <span

@@ -137,6 +137,13 @@ func main() {
 	} else if n > 0 {
 		log.Printf("finance-entry repair: marked %d ledger entry(s) paid to match their bill", n)
 	}
+	// One-shot repair: move-in used to occupy a room without resyncing the
+	// apartment's counters, so occupancy read 0% on fully-tenanted buildings.
+	if n, err := repairApartmentRoomCounts(ctx, mongo.Database); err != nil {
+		log.Printf("warning: room-count repair: %v", err)
+	} else if n > 0 {
+		log.Printf("room-count repair: recomputed occupancy for %d apartment(s)", n)
+	}
 	if err := reservationRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create reservation indexes: %v", err)
 	}

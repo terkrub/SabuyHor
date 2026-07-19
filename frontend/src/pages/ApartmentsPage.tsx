@@ -36,7 +36,7 @@ import {
   type CreateApartmentInput,
 } from "../lib/apartments";
 import { lineSettingsApi, type LineSettings } from "../lib/lineSettings";
-import { apartmentProfileApi } from "../lib/apartmentProfile";
+import { useApartmentLogos } from "../lib/useApartmentLogos";
 import { ApartmentLogo } from "../components/ApartmentLogo";
 
 const { Title, Paragraph } = Typography;
@@ -80,8 +80,9 @@ export function ApartmentsPage() {
   // LINE bot status per apartment, fetched lazily after apartments load.
   // Missing entries render as a neutral dot rather than blocking the UI.
   const [lineByApt, setLineByApt] = useState<Record<string, LineSettings | undefined>>({});
-  // Apartment logos, fetched lazily from each apartment's bill template.
-  const [logoByApt, setLogoByApt] = useState<Record<string, string>>({});
+  // Logos live on the shared apartment profile — one shared hook so the cards
+  // here and the sidebar switcher can't drift apart again.
+  const logoByApt = useApartmentLogos(items);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Apartment | null>(null);
   const [saving, setSaving] = useState(false);
@@ -106,17 +107,6 @@ export function ApartmentsPage() {
             })
             .catch(() => {
               /* keep undefined → renders as neutral */
-            });
-          // Logo lives on the shared apartment profile — fetch lazily so cards
-          // render immediately and the logo fills in. No logo → initials fallback.
-          apartmentProfileApi
-            .fetch(a.id)
-            .then((p) => {
-              if (!alive || !p?.logoDataUrl) return;
-              setLogoByApt((prev) => ({ ...prev, [a.id]: p.logoDataUrl }));
-            })
-            .catch(() => {
-              /* no logo → ApartmentLogo shows the initials tile */
             });
         }
       })

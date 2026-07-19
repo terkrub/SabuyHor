@@ -11,6 +11,7 @@ import {
 } from 'react-router-dom'
 import { apartments as apartmentsApi, apartmentRole, type Apartment } from '../lib/apartments'
 import { apartmentProfileApi } from '../lib/apartmentProfile'
+import { useApartmentLogos } from '../lib/useApartmentLogos'
 import {
   APARTMENT_NAV,
   NAV_GROUPS,
@@ -31,11 +32,13 @@ function RailContent({
   apartment,
   apartments,
   logoUrl,
+  logoByApt,
   onNavigate,
 }: {
   apartment: Apartment | null
   apartments: Apartment[]
   logoUrl?: string | null
+  logoByApt?: Record<string, string>
   onNavigate?: () => void
 }) {
   const { id = '' } = useParams<{ id: string }>()
@@ -58,6 +61,7 @@ function RailContent({
         apartments={apartments}
         variant="rail"
         logoUrl={logoUrl}
+        logoByApt={logoByApt}
         onNavigate={onNavigate}
       />
 
@@ -146,6 +150,11 @@ export function ApartmentLayout() {
   const apartment = ready ? aptState.apartment : null
   const notFound = ready ? aptState.notFound : false
   const logoUrl = logoState.forId === id ? logoState.url : null
+  // Logos for EVERY apartment, so the switcher dropdown can show each one's own
+  // mark instead of falling back to initials for all the inactive rows.
+  // Keyed off `list` (not ctx.apartments) because hooks must run before this
+  // component's early returns, and ctx is only built after them.
+  const logoByApt = useApartmentLogos(list)
 
   useEffect(() => {
     let alive = true
@@ -258,7 +267,12 @@ export function ApartmentLayout() {
           className="fixed inset-y-0 left-0 z-30"
           style={{ width: RAIL_W }}
         >
-          <RailContent apartment={apartment} apartments={ctx.apartments} logoUrl={logoUrl} />
+          <RailContent
+            apartment={apartment}
+            apartments={ctx.apartments}
+            logoUrl={logoUrl}
+            logoByApt={logoByApt}
+          />
         </aside>
       )}
 
@@ -275,6 +289,7 @@ export function ApartmentLayout() {
             apartment={apartment}
             apartments={ctx.apartments}
             logoUrl={logoUrl}
+            logoByApt={logoByApt}
             onNavigate={() => setDrawerOpen(false)}
           />
         </Drawer>
@@ -316,6 +331,7 @@ export function ApartmentLayout() {
                   apartments={ctx.apartments}
                   variant="bar"
                   logoUrl={logoUrl}
+                  logoByApt={logoByApt}
                 />
               )}
             </div>

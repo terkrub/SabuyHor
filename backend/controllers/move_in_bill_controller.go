@@ -392,18 +392,18 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 		OwnerID:         ownerID,
 		CreatedByUserID: requesterID(r),
 		ApartmentID:     apartmentID,
-		RoomID:         roomOID,
-		RoomNumber:     room.Number,
-		TenantName:     tenantName,
-		BillDate:       billDate,
-		BillNumber:     billNumber,
-		MoveInDate:     strings.TrimSpace(req.MoveInDate),
-		Lines:          lines,
-		DeductionLines: deductionLines,
-		Subtotal:       subtotal,
-		DeductionTotal: deductionTotal,
-		GrandTotal:     grandTotal,
-		Status:         models.BillStatusPending,
+		RoomID:          roomOID,
+		RoomNumber:      room.Number,
+		TenantName:      tenantName,
+		BillDate:        billDate,
+		BillNumber:      billNumber,
+		MoveInDate:      strings.TrimSpace(req.MoveInDate),
+		Lines:           lines,
+		DeductionLines:  deductionLines,
+		Subtotal:        subtotal,
+		DeductionTotal:  deductionTotal,
+		GrandTotal:      grandTotal,
+		Status:          models.BillStatusPending,
 		TemplateSnapshot: models.MoveInBillTemplateSnapshot{
 			Title:             tpl.Title,
 			BusinessName:      tpl.BusinessName,
@@ -469,12 +469,12 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 			Type:            models.FinanceTypeIncome,
 			Status:          models.FinanceStatusPending,
 			Category:        "ค่าแรกเข้า",
-			Description: fmt.Sprintf("บิลแรกเข้า ห้อง %s (%s)", room.Number, tenantName),
-			RoomID:      &roomOID,
-			Amount:      int64(math.Round(grandTotal)),
-			Year:        year,
-			Month:       month,
-			OccurredAt:  time.Now().UTC(),
+			Description:     fmt.Sprintf("บิลแรกเข้า ห้อง %s (%s)", room.Number, tenantName),
+			RoomID:          &roomOID,
+			Amount:          int64(math.Round(grandTotal)),
+			Year:            year,
+			Month:           month,
+			OccurredAt:      time.Now().UTC(),
 		}
 		if err := c.Finance.Create(ctx, finEntry); err == nil && !finEntry.ID.IsZero() {
 			_ = c.Bills.SetFinanceEntryID(ctx, bill.ID, finEntry.ID)
@@ -500,6 +500,11 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, _ = c.Rooms.UpdateOwned(ctx, ownerID, roomOID, roomSet, nil)
+	// The room just went vacant → occupied, so the apartment's denormalized
+	// occupancy counters are now stale. Without this the apartment card keeps
+	// showing the room as available: an apartment whose rooms were all filled
+	// via move-in still read "0/63 (0%)".
+	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
 
 	// Re-attach the deduped logo to the response (persisted snapshot keeps only
 	// LogoAssetID) so the move-in bill prints with its logo without a reload.

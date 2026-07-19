@@ -170,14 +170,14 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 		CreatedByUserID: requesterID(r),
 		ApartmentID:     apartmentID,
 		Number:          req.Number,
-		TenantName:  req.TenantName,
-		TenantPhone: req.TenantPhone,
-		MoveInAt:    req.MoveInAt,
-		MoveOutAt:   req.MoveOutAt,
-		KeyCards:    req.KeyCards,
-		Deposit:     req.Deposit,
-		BackupCode:  req.BackupCode,
-		RoomPrice:   req.RoomPrice,
+		TenantName:      req.TenantName,
+		TenantPhone:     req.TenantPhone,
+		MoveInAt:        req.MoveInAt,
+		MoveOutAt:       req.MoveOutAt,
+		KeyCards:        req.KeyCards,
+		Deposit:         req.Deposit,
+		BackupCode:      req.BackupCode,
+		RoomPrice:       req.RoomPrice,
 	}
 	if err := c.Rooms.Create(ctx, rm); err != nil {
 		if repositories.IsDuplicateKey(err) {
@@ -326,11 +326,11 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 // sweepLineBindings cleans up LINE state for a room that just changed
 // hands. Called from Update() when the tenant_name changes from a
 // non-empty value. Two ops:
-//   1. Unlink every LINE user record currently pointing at this room
-//      → old tenant's bot chat immediately reverts to "please type a
-//      6-digit code" (the AI handler short-circuits on missing room_id).
-//   2. Delete the room's active 6-digit link code → new tenant must use
-//      a freshly-generated code; the old one can't accidentally bind.
+//  1. Unlink every LINE user record currently pointing at this room
+//     → old tenant's bot chat immediately reverts to "please type a
+//     6-digit code" (the AI handler short-circuits on missing room_id).
+//  2. Delete the room's active 6-digit link code → new tenant must use
+//     a freshly-generated code; the old one can't accidentally bind.
 //
 // Both ops are no-ops when nothing matches (vacant room, never-linked
 // tenant). Errors are logged, not surfaced — the room edit itself
@@ -493,15 +493,35 @@ func (c *RoomController) resolveRoomAccess(
 func (c *RoomController) syncApartmentCounts(
 	ctx context.Context, ownerID, apartmentID bson.ObjectID,
 ) {
-	total, err := c.Rooms.CountByApartment(ctx, apartmentID)
+	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
+}
+
+// syncApartmentRoomCounts recomputes an apartment's denormalized room counters
+// from the rooms collection, which is the authoritative source.
+//
+// Package-level (not a RoomController method) because occupancy changes OUTSIDE
+// room CRUD too: completing a move-in stamps a tenant onto a room and flips it
+// vacant → occupied. That path used to skip this, so the apartment card kept
+// reporting the room as vacant — an apartment with every room occupied still
+// showed "0/63 (0%)". Any code that changes a room's tenant must call this.
+func syncApartmentRoomCounts(
+	ctx context.Context,
+	rooms *repositories.RoomRepository,
+	apartments *repositories.ApartmentRepository,
+	ownerID, apartmentID bson.ObjectID,
+) {
+	if rooms == nil || apartments == nil {
+		return
+	}
+	total, err := rooms.CountByApartment(ctx, apartmentID)
 	if err != nil {
 		return
 	}
-	vacant, err := c.Rooms.CountVacantByApartment(ctx, apartmentID)
+	vacant, err := rooms.CountVacantByApartment(ctx, apartmentID)
 	if err != nil {
 		return
 	}
-	_, _ = c.Apartments.UpdateOwned(ctx, ownerID, apartmentID, bson.M{
+	_, _ = apartments.UpdateOwned(ctx, ownerID, apartmentID, bson.M{
 		"total_rooms":     int(total),
 		"available_rooms": int(vacant),
 	})
