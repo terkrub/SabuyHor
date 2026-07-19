@@ -48,7 +48,11 @@ function deriveOutcome(r: SlipDryRunResult | null): Outcome | null {
   if (!r.easySlipOk) return 'easyslip_failed'
   if (r.receiverVerification.configured && !r.receiverVerification.valid) return 'wrong_receiver'
   if (r.billMatch.roomChecked && r.billMatch.strategy === 'none') return 'unmatched'
-  if (r.billMatch.matchedBills.length > 0) return 'paid'
+  // `?? []` because the API can send matchedBills as null — a nil Go slice
+  // marshals to JSON null, and the no-room / no-QR / no-pending-bills paths
+  // never populate it. The guard above only covers roomChecked=true, so a
+  // dry-run with no room selected reached here and crashed the page.
+  if ((r.billMatch.matchedBills ?? []).length > 0) return 'paid'
   return 'unmatched'
 }
 
@@ -467,7 +471,7 @@ function ResultView({
               message="ไม่ได้เลือกห้อง"
               description="เลือกห้องด้านบนเพื่อดูว่าสลิปนี้จะถูกจับคู่กับบิลใด"
             />
-          ) : result.billMatch.matchedBills.length === 0 ? (
+          ) : (result.billMatch.matchedBills ?? []).length === 0 ? (
             <Alert
               type="warning"
               showIcon
@@ -482,7 +486,7 @@ function ResultView({
             <Space direction="vertical" size={8} style={{ width: '100%' }}>
               <Space wrap>
                 <Tag color="green" style={{ fontSize: 13 }}>
-                  จับคู่ได้ {result.billMatch.matchedBills.length} บิล
+                  จับคู่ได้ {(result.billMatch.matchedBills ?? []).length} บิล
                 </Tag>
                 <Tag color="blue">
                   {result.billMatch.strategy === 'single'
@@ -497,7 +501,7 @@ function ResultView({
                   overflow: 'hidden',
                 }}
               >
-                {result.billMatch.matchedBills.map((b, i) => (
+                {(result.billMatch.matchedBills ?? []).map((b, i) => (
                   <div
                     key={b.id}
                     style={{

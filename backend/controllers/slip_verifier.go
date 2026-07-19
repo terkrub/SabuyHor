@@ -151,7 +151,13 @@ func (s *SlipVerifier) DryRun(
 	imageData []byte,
 	mimeType string,
 ) (*SlipDryRunResult, error) {
+	// MatchedBills starts as an EMPTY slice, never nil: a nil Go slice marshals
+	// to JSON `null`, and this function has several early returns (no QR,
+	// EasySlip failed, no room selected, no pending bills) that never reach a
+	// match. The UI reads .length on it, so a null crashed the whole page —
+	// running slip-test without picking a room was enough to trigger it.
 	out := &SlipDryRunResult{}
+	out.BillMatch.MatchedBills = []SlipDryRunMatchedBill{}
 
 	payload, hasQR, err := helpers.DetectQRCode(imageData, mimeType)
 	if err != nil {

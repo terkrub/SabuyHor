@@ -27,7 +27,11 @@ export type SlipDryRunBillMatch = {
   roomChecked: boolean
   /** "single" | "cumulative" | "none" */
   strategy: string
-  matchedBills: SlipDryRunMatchedBill[]
+  /** May be `null` on the wire: a nil Go slice marshals to JSON null, and the
+   *  dry-run's early exits (no QR, EasySlip failed, no room selected, no
+   *  pending bills) never populate it. Typed nullable so TS forces a guard
+   *  rather than letting `.length` crash the page at runtime. */
+  matchedBills: SlipDryRunMatchedBill[] | null
   unmatchedReason?: string
 }
 
