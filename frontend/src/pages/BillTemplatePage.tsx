@@ -116,9 +116,12 @@ function SlipVerifyReadiness({
   tpl: BillTemplate
   onToggle: (next: boolean) => void
 }) {
-  const hasName = !!(tpl.bankAccountName.trim() || tpl.bankAccountNameEn.trim())
+  // Defensive `?? ''`: these fields are `omitempty` on the wire, so a gap in
+  // normalization anywhere upstream lands here as undefined. A readiness
+  // *indicator* must never be what takes the settings page down.
+  const hasName = !!((tpl.bankAccountName ?? '').trim() || (tpl.bankAccountNameEn ?? '').trim())
   const hasBank = !!tpl.bankId
-  const hasAccount = !!tpl.bankAccountNumber.trim()
+  const hasAccount = !!(tpl.bankAccountNumber ?? '').trim()
   const hasPromptPay = !!tpl.promptPayId
   // EasySlip's pairings need one identity + a name.
   const dataReady = hasName && (hasPromptPay || (hasBank && hasAccount) || hasAccount)

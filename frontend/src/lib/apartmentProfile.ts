@@ -34,17 +34,51 @@ export const EMPTY_PROFILE: ApartmentProfile = {
   bankId: '',
   qrDataUrl: '',
   qrCaption: '',
+  // Present (not merely optional) so spreading EMPTY_PROFILE can never
+  // reintroduce an undefined into a template field.
+  promptPayId: '',
+  promptPayIdKind: '',
+}
+
+/**
+ * Normalize a profile coming off the wire.
+ *
+ * The Go model tags several fields `omitempty` (bankAccountNameEn, bankId,
+ * promptPayId, promptPayIdKind), so an empty value is ABSENT from the JSON
+ * rather than "". The TS type declares them as required strings, so nothing
+ * warned us — and `applyProfile` then copied `undefined` into a template field,
+ * which blew up on the first `.trim()`. Every field gets a concrete value here,
+ * the same way billTemplate.ts's `fromServer` does.
+ */
+function fromServerProfile(p: Partial<ApartmentProfile> | null): ApartmentProfile | null {
+  if (!p) return null
+  return {
+    businessName: p.businessName ?? '',
+    address: p.address ?? '',
+    contactLine: p.contactLine ?? '',
+    logoDataUrl: p.logoDataUrl ?? '',
+    logoSize: p.logoSize && p.logoSize > 0 ? p.logoSize : 0,
+    bankAccountName: p.bankAccountName ?? '',
+    bankAccountNameEn: p.bankAccountNameEn ?? '',
+    bankAccountNumber: p.bankAccountNumber ?? '',
+    bankName: p.bankName ?? '',
+    bankId: p.bankId ?? '',
+    qrDataUrl: p.qrDataUrl ?? '',
+    qrCaption: p.qrCaption ?? '',
+    promptPayId: p.promptPayId ?? '',
+    promptPayIdKind: p.promptPayIdKind ?? '',
+  }
 }
 
 export const apartmentProfileApi = {
   async fetch(apartmentId: string): Promise<ApartmentProfile | null> {
-    const res = await api<{ profile: ApartmentProfile | null }>(
+    const res = await api<{ profile: Partial<ApartmentProfile> | null }>(
       `/apartments/${apartmentId}/profile`,
     )
-    return res.profile
+    return fromServerProfile(res.profile ?? null)
   },
   async save(apartmentId: string, p: ApartmentProfile): Promise<ApartmentProfile> {
-    const res = await api<{ profile: ApartmentProfile }>(
+    const res = await api<{ profile: Partial<ApartmentProfile> }>(
       `/apartments/${apartmentId}/profile`,
       {
         method: 'PUT',
@@ -64,7 +98,8 @@ export const apartmentProfileApi = {
         }),
       },
     )
-    return res.profile
+    // Same normalization as fetch — the PUT response omits empty fields too.
+    return fromServerProfile(res.profile) ?? EMPTY_PROFILE
   },
 }
 
@@ -113,20 +148,25 @@ export function applyProfile<T>(
   if (!profile) return tpl
   const out: Record<string, unknown> = { ...(tpl as Record<string, unknown>) }
   const inherit = (key: keyof ApartmentProfile) => {
-    if (key in out && !out[key as string]) out[key as string] = profile[key]
+    // `?? ''` matters: the API omits empty fields (Go `omitempty`), and since
+    // the migration blanks the template's shared fields, EVERY one of them now
+    // resolves through here. Writing `undefined` produced a crash on the first
+    // `.trim()` in BillTemplatePage.
+    if (key in out && !out[key as string]) out[key as string] = profile[key] ?? ''
   }
   ;(['businessName', 'address', 'contactLine', 'bankAccountName', 'bankAccountNameEn',
     'bankAccountNumber', 'bankName', 'bankId'] as (keyof ApartmentProfile)[]).forEach(inherit)
   if ('logoDataUrl' in out && !out.logoDataUrl) {
-    out.logoDataUrl = profile.logoDataUrl
-    if (!out.logoSize) out.logoSize = profile.logoSize
+    out.logoDataUrl = profile.logoDataUrl ?? ''
+    if (!out.logoSize) out.logoSize = profile.logoSize ?? 0
   }
   // QR + PromptPay travel together: only inherit when the template has no QR.
+  // Same `?? ''` discipline as `inherit` — promptPayId/Kind are `omitempty`.
   if ('qrDataUrl' in out && !out.qrDataUrl) {
-    out.qrDataUrl = profile.qrDataUrl
-    if (!out.qrCaption) out.qrCaption = profile.qrCaption
-    if ('promptPayId' in out && !out.promptPayId) out.promptPayId = profile.promptPayId
-    if ('promptPayIdKind' in out && !out.promptPayIdKind) out.promptPayIdKind = profile.promptPayIdKind
+    out.qrDataUrl = profile.qrDataUrl ?? ''
+    if (!out.qrCaption) out.qrCaption = profile.qrCaption ?? ''
+    if ('promptPayId' in out && !out.promptPayId) out.promptPayId = profile.promptPayId ?? ''
+    if ('promptPayIdKind' in out && !out.promptPayIdKind) out.promptPayIdKind = profile.promptPayIdKind ?? ''
   }
   return out as T
 }
