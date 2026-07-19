@@ -156,9 +156,15 @@ export function applyProfile<T>(
   }
   ;(['businessName', 'address', 'contactLine', 'bankAccountName', 'bankAccountNameEn',
     'bankAccountNumber', 'bankName', 'bankId'] as (keyof ApartmentProfile)[]).forEach(inherit)
+  // Logo + its size travel together. Do NOT gate the size on the template's own
+  // logoSize being falsy: billTemplate's fromServer coerces a stored 0 into its
+  // 64px default, and blankSharedFields stores exactly 0 so the template
+  // inherits — so the template's size is ALWAYS truthy and the profile's size
+  // would never be applied. That's what made the logo-size control look broken:
+  // the chosen value saved to the profile fine, but the page always redisplayed 64.
   if ('logoDataUrl' in out && !out.logoDataUrl) {
     out.logoDataUrl = profile.logoDataUrl ?? ''
-    if (!out.logoSize) out.logoSize = profile.logoSize ?? 0
+    if (profile.logoSize) out.logoSize = profile.logoSize
   }
   // QR + PromptPay travel together: only inherit when the template has no QR.
   // Same `?? ''` discipline as `inherit` — promptPayId/Kind are `omitempty`.
