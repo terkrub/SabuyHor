@@ -19,6 +19,14 @@ import (
 	"sabuyhor/backend/repositories"
 )
 
+// slipAIPause is how long the AI stays silent toward a tenant right after they
+// send a payment slip, so the bot doesn't chat over the payment while it's being
+// verified. Short on purpose: the SlipVerifier settles the common case in
+// seconds, and a long pause leaves the tenant unable to ask the bot anything.
+// Retries (10-min interval, 1-hour deadline) outlive this window — that's fine,
+// the owner's ตรวจสอบสลิป queue owns the slow path, not the chat pause.
+const slipAIPause = 1 * time.Minute
+
 // LineWebhookController is the public-facing endpoint LINE calls when bot
 // users follow/unfollow/message the apartment's bot.
 //
@@ -354,10 +362,10 @@ func (c *LineWebhookController) runImageQRDetect(
 		return
 	}
 
-	// Pause AI for 15 min so the bot doesn't try to chat with the
+	// Briefly pause the AI so the bot doesn't try to chat with the
 	// tenant's follow-up text. Owner handles via OA Manager (or the
 	// SlipVerifier auto-pay path settles things in seconds).
-	until := time.Now().Add(15 * time.Minute)
+	until := time.Now().Add(slipAIPause)
 	if _, err := c.Users.SetAIPause(ctx, apartmentID, lineUserID, until); err != nil {
 		log.Printf("slip pause-ai error apartment=%s line=%s: %v",
 			apartmentID.Hex(), lineUserID, err)

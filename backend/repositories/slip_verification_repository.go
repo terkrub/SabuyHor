@@ -70,11 +70,21 @@ func (r *SlipVerificationRepository) Create(ctx context.Context, v *models.SlipV
 		v.CreatedAt = now
 	}
 	v.UpdatedAt = now
-	_, err := r.coll.InsertOne(ctx, v)
+	res, err := r.coll.InsertOne(ctx, v)
 	if mongo.IsDuplicateKeyError(err) {
 		return ErrDuplicate
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Capture the generated _id back onto the struct. Without this the caller
+	// holds a ZERO ObjectID, so the first attempt's UpdateAfterAttempt matches
+	// nothing ("slip persist-final error id=000000000000000000000000: not found")
+	// and that attempt's outcome — including a SUCCESS — is silently dropped.
+	if oid, ok := res.InsertedID.(bson.ObjectID); ok {
+		v.ID = oid
+	}
+	return nil
 }
 
 // UpdateAfterAttempt records the outcome of one EasySlip call. Stores

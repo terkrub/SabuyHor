@@ -212,38 +212,58 @@ export function LineUsersPage() {
     {
       title: 'LINE',
       key: 'line',
+      width: 280,
       render: (_: unknown, u: LineUser) => (
-        <Space>
+        // Plain flex (not <Space>) so the text block can carry min-w-0 — without
+        // it the child never shrinks and truncation never engages.
+        <div className="flex min-w-0 items-center gap-2">
           <Avatar src={u.pictureUrl || undefined} icon={<UserOutlined />} />
-          <div className="leading-tight">
-            <div className="font-medium">{u.displayName || '—'}</div>
-            <div className="text-xs text-slate-400">{u.lineUserId}</div>
+          <div className="min-w-0 leading-tight">
+            <div className="truncate font-medium" title={u.displayName || undefined}>
+              {u.displayName || '—'}
+            </div>
+            <div
+              className="truncate font-mono text-[11px] text-slate-400"
+              title={u.lineUserId}
+            >
+              {u.lineUserId}
+            </div>
           </div>
-        </Space>
+        </div>
       ),
     },
     {
       title: 'เชื่อมโยงกับห้อง',
       key: 'room',
+      width: 210,
       render: (_: unknown, u: LineUser) => {
         if (!u.roomId) return <Tag color="default">ยังไม่เชื่อม</Tag>
         const r = roomsByID[u.roomId]
         return (
-          <Space>
-            <Tag color="blue" icon={<HomeOutlined />}>{r?.number ?? '—'}</Tag>
+          // Room + occupant read as ONE fact, stacked. Thai has no word spaces,
+          // so the name must truncate on a single line — never wrap per-glyph.
+          <div className="min-w-0">
+            <Tag color="blue" icon={<HomeOutlined />} className="!mr-0">
+              {r?.number ?? '—'}
+            </Tag>
             {r?.tenantName ? (
-              <Text type="secondary">{r.tenantName}</Text>
+              <div
+                className="mt-1 truncate text-xs text-slate-500"
+                title={r.tenantName}
+              >
+                {r.tenantName}
+              </div>
             ) : (
-              <Text type="warning">(ห้องไม่มีผู้เช่า)</Text>
+              <div className="mt-1 text-xs text-amber-600">ห้องนี้ยังไม่มีผู้เช่า</div>
             )}
-          </Space>
+          </div>
         )
       },
     },
     {
       title: 'สถานะ',
       key: 'status',
-      width: 220,
+      width: 200,
       render: (_: unknown, u: LineUser) => {
         const paused = isAIPaused(u)
         const isOwner = ownerLineUserId === u.lineUserId
@@ -273,8 +293,18 @@ export function LineUsersPage() {
     {
       title: 'เห็นล่าสุด',
       dataIndex: 'lastInteractionAt',
-      width: 160,
-      render: (v: string) => v ? dayjs(v).format('DD/MM/YYYY HH:mm') : '—',
+      width: 150,
+      render: (v: string) =>
+        v ? (
+          // Deliberate two lines (date over time) instead of an awkward mid-string
+          // wrap; nowrap keeps each part intact.
+          <div className="whitespace-nowrap leading-tight">
+            <div className="text-sm tnum">{dayjs(v).format('DD/MM/YYYY')}</div>
+            <div className="tnum text-xs text-slate-400">{dayjs(v).format('HH:mm')} น.</div>
+          </div>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
     },
     {
       title: '',
@@ -533,7 +563,10 @@ export function LineUsersPage() {
               columns={columns}
               rowKey="id"
               pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} ผู้ใช้` }}
-              scroll={{ x: 800 }}
+              // Honest total width (280+210+200+150+300). The old 800 was LESS
+              // than the fixed columns alone, which crushed the room column and
+              // broke Thai names one glyph per line.
+              scroll={{ x: 1140 }}
               locale={{ emptyText: 'ยังไม่มีผู้ใช้ LINE' }}
             />
           )}

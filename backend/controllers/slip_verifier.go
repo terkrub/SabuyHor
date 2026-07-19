@@ -368,6 +368,63 @@ func (s *SlipVerifier) TickRetries(ctx context.Context) {
 	}
 }
 
+// verifyWithFallback asks EasySlip using the decoded QR payload first (fast +
+// cheap), then falls back to uploading the slip IMAGE. LINE recompresses
+// forwarded slips, so the embedded verification QR is frequently rejected with
+// "invalid_image" — which is NOT retriable, so without this fallback a slip that
+// EasySlip reads perfectly well from the image was failed outright. This mirrors
+// the slip-test/dry-run path, which is why slip-test succeeded where LINE failed.
+//
+// The image is tried on EVERY failed attempt regardless of why the QR failed;
+// the retriability of the surfaced error is what keeps slow-bank retries alive.
+func (s *SlipVerifier) verifyWithFallback(
+	ctx context.Context,
+	qrPayload string,
+	image []byte,
+	mime string,
+) (*helpers.SlipData, error) {
+	var qrErr error
+	if qrPayload != "" {
+		slip, err := s.EasySlip.VerifyByQR(ctx, qrPayload)
+		if err == nil {
+			return slip, nil
+		}
+		qrErr = err
+	}
+
+	// ALWAYS try the image when the QR didn't produce a slip — on every attempt,
+	// whatever the QR failed with (owner's call). The two lookups are not
+	// equivalent: EasySlip re-reads the QR off the image itself, so an image call
+	// still rescues the case where OUR locally decoded payload was subtly wrong
+	// (which EasySlip reports as slip_not_found, indistinguishable from a slow
+	// bank). Costs one extra EasySlip call per failed attempt.
+	if len(image) == 0 {
+		if qrErr != nil {
+			return nil, qrErr // nothing to fall back to
+		}
+		// Neither a QR payload nor an image — nothing to verify at all. Return an
+		// error rather than (nil, nil), which would nil-deref in the caller.
+		return nil, errors.New("slip has neither QR payload nor image")
+	}
+
+	viaImage, imgErr := s.EasySlip.VerifyByImage(ctx, image, mime)
+	if imgErr == nil {
+		return viaImage, nil
+	}
+
+	// Both failed — and WHICH error we surface decides the slip's fate, because
+	// handleVerifyError retries on a retriable error and gives up on anything
+	// else. So never let a non-retriable image error ("invalid_image") mask a
+	// retriable QR error ("slip_not_found" = the bank hasn't published the
+	// transfer yet): that would cancel the 10-min retries slow banks depend on.
+	// Retriability is the tiebreak; otherwise the image error wins as the more
+	// recent, more complete signal.
+	if helpers.IsRetriable(qrErr) && !helpers.IsRetriable(imgErr) {
+		return nil, qrErr
+	}
+	return nil, imgErr
+}
+
 // tryVerify is the single-attempt path used by both first-call and
 // retry. It mutates `row` in place AND persists changes; pushes a LINE
 // reply when the row reaches a terminal status.
@@ -379,7 +436,7 @@ func (s *SlipVerifier) tryVerify(
 	row.Attempts++
 	row.LastAttemptAt = time.Now().UTC()
 
-	slip, err := s.EasySlip.VerifyByQR(ctx, row.QRPayload)
+	slip, err := s.verifyWithFallback(ctx, row.QRPayload, row.SlipImageData, row.SlipImageMime)
 	if err != nil {
 		s.handleVerifyError(ctx, row, err, accessToken)
 		return
@@ -405,9 +462,11 @@ func (s *SlipVerifier) tryVerify(
 		row.Status = models.SlipVerifiedWrongReceiver
 		row.VerifyReason = verResult.Reason
 		s.persistFinal(ctx, row)
-		s.pushAck(ctx, accessToken, row.LineUserID,
-			"พบสลิป แต่ระบบตรวจสอบแล้วผู้รับเงินไม่ตรงกับบัญชีของหอ 🤔\n"+
-				"กรุณาตรวจสอบและติดต่อเจ้าของหอโดยตรงนะคะ")
+		// Deliberately SILENT to the tenant. The system couldn't confirm this
+		// payment, so it goes to the owner's ตรวจสอบสลิป queue — the owner's
+		// approve/reject is what notifies the tenant (SlipReviewController.
+		// notifyTenant). Auto-messaging a "failure" here alarms tenants over
+		// what is often just a misconfigured receiving account.
 		return
 	}
 
@@ -457,10 +516,9 @@ func (s *SlipVerifier) tryVerify(
 	row.Status = models.SlipVerifiedUnmatched
 	row.VerifyReason = "amount_no_match"
 	s.persistFinal(ctx, row)
-	s.pushAck(ctx, accessToken, row.LineUserID,
-		fmt.Sprintf("ได้รับสลิปแล้วค่ะ ✅ ยอด %s บาท\n"+
-			"แต่ยอดไม่ตรงกับบิลที่ค้างอยู่ เจ้าของหอจะตรวจสอบและอัปเดตให้นะคะ",
-			formatBaht(row.Amount)))
+	// Silent — see the wrong-receiver note above. The amount didn't match a
+	// pending bill, so the owner decides in ตรวจสอบสลิป and that decision is
+	// what reaches the tenant.
 }
 
 // handleVerifyError decides whether to retry (transient: slip_not_found,
@@ -495,9 +553,9 @@ func (s *SlipVerifier) handleVerifyError(
 	row.Status = models.SlipFailedFinal
 	row.VerifyReason = row.LastError
 	s.persistFinal(ctx, row)
-	s.pushAck(ctx, accessToken, row.LineUserID,
-		"ขอโทษค่ะ ระบบยืนยันสลิปไม่สำเร็จภายในเวลาที่กำหนด 😔\n"+
-			"กรุณาส่งสลิปอีกครั้ง หรือติดต่อเจ้าของหอโดยตรงค่ะ")
+	// Silent — a verification failure is an US problem, not the tenant's. The
+	// slip lands in the owner's ตรวจสอบสลิป queue; the owner's approve/reject
+	// notifies the tenant. (The receipt ack already told them it arrived.)
 }
 
 // persistFinal writes the terminal status + paid bill list + settled_at.
