@@ -40,6 +40,9 @@ import {
 import {
   apartmentProfileApi,
   applyProfile,
+  blankSharedFields,
+  EMPTY_PROFILE,
+  pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 
@@ -65,22 +68,21 @@ export function LeaseTemplatePage() {
     if (!apartmentId) return
     let alive = true
     setLoading(true)
-    // Local cache renders instantly; the server copy (when present) wins.
+    // Local cache renders instantly; the server copy (when present) wins. The
+    // shared identity fields (business/address/logo) come from the apartment
+    // profile — editing them here saves back to the profile (applies to all docs).
     setTpl(loadLeaseTemplate(apartmentId))
-    apartmentProfileApi.fetch(apartmentId).then((prof) => {
-      if (alive) setProfile(prof)
-    }).catch(() => {})
-    leaseTemplateApi
-      .fetch(apartmentId)
-      .then((server) => {
+    Promise.all([
+      leaseTemplateApi.fetch(apartmentId).catch(() => null),
+      apartmentProfileApi.fetch(apartmentId).catch(() => null),
+    ])
+      .then(([server, prof]) => {
         if (!alive) return
-        if (server) {
-          setTpl(server)
-          initialRef.current = server
-          setSigKey((k) => k + 1)
-        } else {
-          initialRef.current = loadLeaseTemplate(apartmentId)
-        }
+        setProfile(prof)
+        const merged = applyProfile(server ?? loadLeaseTemplate(apartmentId), prof)
+        setTpl(merged)
+        initialRef.current = merged
+        setSigKey((k) => k + 1)
       })
       .catch(() => {
         /* cache already shown */
@@ -174,10 +176,18 @@ export function LeaseTemplatePage() {
     }
     setSaving(true)
     try {
-      const saved = await leaseTemplateApi.save(apartmentId, tpl)
+      // Shared identity (business/address/logo) → apartment profile (applies to
+      // all documents); the template stores them blank so it always inherits.
+      const nextProfile = { ...(profile ?? EMPTY_PROFILE), ...pickSharedFromTemplate(tpl) }
+      const [saved, savedProfile] = await Promise.all([
+        leaseTemplateApi.save(apartmentId, blankSharedFields(tpl)),
+        apartmentProfileApi.save(apartmentId, nextProfile),
+      ])
+      setProfile(savedProfile)
+      const shown = applyProfile(saved, savedProfile)
       saveLeaseTemplate(apartmentId, saved)
-      setTpl(saved)
-      initialRef.current = saved
+      setTpl(shown)
+      initialRef.current = shown
       void message.success('บันทึกรูปแบบสัญญาเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')

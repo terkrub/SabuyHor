@@ -391,6 +391,7 @@ func main() {
 			Slips:         slipVerificationRepo,
 			Users:         lineUserRepo,
 			Settings:      lineSettingsRepo,
+			Profiles:      apartmentProfileRepo,
 		}
 		log.Printf("slip verifier enabled (base=%s)", cfg.EasySlipBaseURL)
 	}

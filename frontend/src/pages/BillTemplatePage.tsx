@@ -52,6 +52,9 @@ import { BillPrintView } from '../components/BillPrintView'
 import {
   apartmentProfileApi,
   applyProfile,
+  blankSharedFields,
+  EMPTY_PROFILE,
+  pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 import { BillGeneratorPanel } from '../components/BillGeneratorPanel'
@@ -310,8 +313,10 @@ export function BillTemplatePage() {
           businessName: ap.name,
           address: ap.address ?? '',
         }, rates)
-        const merged = remote ?? local
-        // Fill empty fields from apartment data so user doesn't re-enter
+        // The shared identity + payment fields live on the apartment profile;
+        // show them in this page's inputs (editing them here saves to the profile,
+        // so it applies to every document type).
+        const merged = applyProfile(remote ?? local, prof)
         if (!merged.businessName && ap.name) merged.businessName = ap.name
         if (!merged.address && ap.address) merged.address = ap.address
         setTpl(merged)
@@ -425,8 +430,14 @@ export function BillTemplatePage() {
           penalty.penaltyEnabled !== penaltyRef.current.penaltyEnabled ||
           penalty.autoReminderEnabled !== penaltyRef.current.autoReminderEnabled)
 
-      const [saved, updatedApt] = await Promise.all([
-        billTemplateApi.save(apartmentId, tpl),
+      // Shared identity+payment fields go to the apartment PROFILE (so they
+      // apply to every document type); the template stores them BLANK so it
+      // always inherits. Merge over the current profile so fields this template
+      // doesn't carry are preserved.
+      const nextProfile = { ...(profile ?? EMPTY_PROFILE), ...pickSharedFromTemplate(tpl) }
+      const [saved, savedProfile, updatedApt] = await Promise.all([
+        billTemplateApi.save(apartmentId, blankSharedFields(tpl)),
+        apartmentProfileApi.save(apartmentId, nextProfile),
         penaltyChanged
           ? apartments.update(apartmentId, {
               dueDay: penalty.dueDay,
@@ -436,9 +447,11 @@ export function BillTemplatePage() {
             })
           : Promise.resolve(null),
       ])
+      setProfile(savedProfile)
+      const shown = applyProfile(saved, savedProfile)
       saveBillTemplate(apartmentId, saved)
-      setTpl(saved)
-      initialRef.current = saved
+      setTpl(shown)
+      initialRef.current = shown
       if (updatedApt) {
         setApartment(updatedApt)
         const next: PenaltySettings = {

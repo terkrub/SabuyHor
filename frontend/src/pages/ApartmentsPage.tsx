@@ -36,7 +36,7 @@ import {
   type CreateApartmentInput,
 } from "../lib/apartments";
 import { lineSettingsApi, type LineSettings } from "../lib/lineSettings";
-import { billTemplateApi } from "../lib/billTemplate";
+import { apartmentProfileApi } from "../lib/apartmentProfile";
 import { ApartmentLogo } from "../components/ApartmentLogo";
 
 const { Title, Paragraph } = Typography;
@@ -107,13 +107,13 @@ export function ApartmentsPage() {
             .catch(() => {
               /* keep undefined → renders as neutral */
             });
-          // Logo lives on the bill template — fetch lazily so cards render
-          // immediately and the logo fills in. No logo → initials fallback.
-          billTemplateApi
+          // Logo lives on the shared apartment profile — fetch lazily so cards
+          // render immediately and the logo fills in. No logo → initials fallback.
+          apartmentProfileApi
             .fetch(a.id)
-            .then((tpl) => {
-              if (!alive || !tpl?.logoDataUrl) return;
-              setLogoByApt((prev) => ({ ...prev, [a.id]: tpl.logoDataUrl }));
+            .then((p) => {
+              if (!alive || !p?.logoDataUrl) return;
+              setLogoByApt((prev) => ({ ...prev, [a.id]: p.logoDataUrl }));
             })
             .catch(() => {
               /* no logo → ApartmentLogo shows the initials tile */

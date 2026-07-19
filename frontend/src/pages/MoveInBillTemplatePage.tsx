@@ -40,6 +40,9 @@ import {
 import {
   apartmentProfileApi,
   applyProfile,
+  blankSharedFields,
+  EMPTY_PROFILE,
+  pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 
@@ -107,7 +110,7 @@ export function MoveInBillTemplatePage() {
           businessName: ap.name,
           address: ap.address ?? '',
         })
-        const merged = remote ?? local
+        const merged = applyProfile(remote ?? local, prof)
         if (!merged.businessName && ap.name) merged.businessName = ap.name
         if (!merged.address && ap.address) merged.address = ap.address
         // Seed rent default from apartment monthlyRate if template hasn't been customized yet.
@@ -199,10 +202,18 @@ export function MoveInBillTemplatePage() {
     if (!tpl || !apartmentId) return
     setSaving(true)
     try {
-      const saved = await moveInTemplateApi.save(apartmentId, tpl)
+      // Shared identity+payment → apartment profile (applies to all documents);
+      // template stores them blank so it always inherits.
+      const nextProfile = { ...(profile ?? EMPTY_PROFILE), ...pickSharedFromTemplate(tpl) }
+      const [saved, savedProfile] = await Promise.all([
+        moveInTemplateApi.save(apartmentId, blankSharedFields(tpl)),
+        apartmentProfileApi.save(apartmentId, nextProfile),
+      ])
+      setProfile(savedProfile)
+      const shown = applyProfile(saved, savedProfile)
       saveMoveInTemplate(apartmentId, saved)
-      setTpl(saved)
-      initialRef.current = saved
+      setTpl(shown)
+      initialRef.current = shown
       void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')

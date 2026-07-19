@@ -90,28 +90,24 @@ func migrateApartmentProfiles(ctx context.Context, db *mongo.Database) (int, err
 			}
 			return ""
 		}
-		pickInt := func(key string) int32 {
-			for _, coll := range templateOrder {
-				d, ok := docs[coll]
-				if !ok {
-					continue
-				}
-				switch v := d[key].(type) {
-				case int32:
-					if v != 0 {
-						return v
+		// Logo image + size must come from the SAME template (a size from one and
+		// an image from another would mis-scale the logo).
+		logoURL, logoSize := "", int32(0)
+		for _, coll := range templateOrder {
+			if d, ok := docs[coll]; ok {
+				if s, ok := d["logo_data_url"].(string); ok && s != "" {
+					logoURL = s
+					switch v := d["logo_size"].(type) {
+					case int32:
+						logoSize = v
+					case int64:
+						logoSize = int32(v)
+					case int:
+						logoSize = int32(v)
 					}
-				case int64:
-					if v != 0 {
-						return int32(v)
-					}
-				case int:
-					if v != 0 {
-						return int32(v)
-					}
+					break
 				}
 			}
-			return 0
 		}
 		now := time.Now().UTC()
 		prof := bson.M{
@@ -120,8 +116,8 @@ func migrateApartmentProfiles(ctx context.Context, db *mongo.Database) (int, err
 			"business_name":        pick("business_name"),
 			"address":              pick("address"),
 			"contact_line":         pick("contact_line"),
-			"logo_data_url":        pick("logo_data_url"),
-			"logo_size":            pickInt("logo_size"),
+			"logo_data_url":        logoURL,
+			"logo_size":            logoSize,
 			"bank_account_name":    pick("bank_account_name"),
 			"bank_account_name_en": pick("bank_account_name_en"),
 			"bank_account_number":  pick("bank_account_number"),

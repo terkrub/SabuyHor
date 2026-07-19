@@ -10,7 +10,7 @@ import {
   useParams,
 } from 'react-router-dom'
 import { apartments as apartmentsApi, apartmentRole, type Apartment } from '../lib/apartments'
-import { billTemplateApi } from '../lib/billTemplate'
+import { apartmentProfileApi } from '../lib/apartmentProfile'
 import {
   APARTMENT_NAV,
   NAV_GROUPS,
@@ -121,7 +121,7 @@ export function ApartmentLayout() {
   }>({ forId: '', apartment: null, notFound: false })
   const [list, setList] = useState<Apartment[]>([])
   const [drawerOpen, setDrawerOpen] = useState(false)
-  // The apartment's uploaded logo lives on its bill template (logoDataUrl),
+  // The apartment's uploaded logo lives on its shared profile (logoDataUrl),
   // not on the apartment record — fetch it so the sidebar can show it.
   const [logoState, setLogoState] = useState<{ forId: string; url: string | null }>({
     forId: '',
@@ -165,10 +165,10 @@ export function ApartmentLayout() {
   useEffect(() => {
     if (!id) return
     let alive = true
-    billTemplateApi
+    apartmentProfileApi
       .fetch(id)
-      .then((t) => {
-        if (alive) setLogoState({ forId: id, url: t?.logoDataUrl || null })
+      .then((p) => {
+        if (alive) setLogoState({ forId: id, url: p?.logoDataUrl || null })
       })
       .catch(() => {
         if (alive) setLogoState({ forId: id, url: null })

@@ -38,6 +38,9 @@ import {
 import {
   apartmentProfileApi,
   applyProfile,
+  blankSharedFields,
+  EMPTY_PROFILE,
+  pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 
@@ -105,7 +108,7 @@ export function ReservationTemplatePage() {
           businessName: ap.name,
           address: ap.address ?? '',
         })
-        const merged = remote ?? local
+        const merged = applyProfile(remote ?? local, prof)
         if (!merged.businessName && ap.name) merged.businessName = ap.name
         if (!merged.address && ap.address) merged.address = ap.address
         setTpl(merged)
@@ -183,10 +186,16 @@ export function ReservationTemplatePage() {
     if (!tpl || !apartmentId) return
     setSaving(true)
     try {
-      const saved = await reservationTemplateApi.save(apartmentId, tpl)
+      const nextProfile = { ...(profile ?? EMPTY_PROFILE), ...pickSharedFromTemplate(tpl) }
+      const [saved, savedProfile] = await Promise.all([
+        reservationTemplateApi.save(apartmentId, blankSharedFields(tpl)),
+        apartmentProfileApi.save(apartmentId, nextProfile),
+      ])
+      setProfile(savedProfile)
+      const shown = applyProfile(saved, savedProfile)
       saveReservationTemplate(apartmentId, saved)
-      setTpl(saved)
-      initialRef.current = saved
+      setTpl(shown)
+      initialRef.current = shown
       void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')

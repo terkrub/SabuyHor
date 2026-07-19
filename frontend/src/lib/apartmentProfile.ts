@@ -68,6 +68,41 @@ export const apartmentProfileApi = {
   },
 }
 
+// The shared string fields a template may carry (subset varies per template).
+const SHARED_STR_KEYS = [
+  'businessName', 'address', 'contactLine', 'logoDataUrl',
+  'bankAccountName', 'bankAccountNameEn', 'bankAccountNumber', 'bankName', 'bankId',
+  'qrDataUrl', 'qrCaption',
+] as const
+
+// pickSharedFromTemplate extracts the shared fields THIS template carries, so a
+// page's Save can push them into the shared profile (merged over the current
+// profile — fields the template doesn't have are left untouched).
+export function pickSharedFromTemplate(
+  tpl: Record<string, unknown>,
+): Partial<ApartmentProfile> {
+  const out: Record<string, unknown> = {}
+  for (const k of SHARED_STR_KEYS) {
+    if (k in tpl) out[k] = (tpl[k] as string) ?? ''
+  }
+  if ('logoSize' in tpl) out.logoSize = (tpl.logoSize as number) ?? 0
+  return out as Partial<ApartmentProfile>
+}
+
+// blankSharedFields returns a copy of the template with its shared fields cleared,
+// so the saved template holds NO shared data and always inherits from the profile
+// (editing shared info on any page then propagates everywhere).
+export function blankSharedFields<T extends Record<string, unknown>>(tpl: T): T {
+  const out: Record<string, unknown> = { ...tpl }
+  for (const k of SHARED_STR_KEYS) {
+    if (k in out) out[k] = ''
+  }
+  if ('logoSize' in out) out.logoSize = 0
+  if ('promptPayId' in out) out.promptPayId = ''
+  if ('promptPayIdKind' in out) out.promptPayIdKind = ''
+  return out as T
+}
+
 // applyProfile fills a template's blank shared fields from the profile, mirroring
 // the backend MergeProfile — used by the template pages so their live previews
 // show the inherited values. A non-empty template field wins (override).

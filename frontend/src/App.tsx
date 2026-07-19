@@ -34,11 +34,6 @@ const ApartmentFinancePage = lazy(() =>
     default: m.ApartmentFinancePage,
   })),
 )
-const ApartmentProfilePage = lazy(() =>
-  import('./pages/ApartmentProfilePage').then((m) => ({
-    default: m.ApartmentProfilePage,
-  })),
-)
 const BillTemplatePage = lazy(() =>
   import('./pages/BillTemplatePage').then((m) => ({
     default: m.BillTemplatePage,
@@ -172,7 +167,6 @@ function App() {
                 <Route path="rooms" element={<RoomsPage />} />
                 <Route path="finance" element={<ApartmentFinancePage />} />
                 <Route path="bills" element={<BillHistoryPage />} />
-                <Route path="profile" element={<ApartmentProfilePage />} />
                 <Route path="bill-template" element={<BillTemplatePage />} />
                 <Route path="create-bill" element={<BillTemplatePage />} />
                 <Route

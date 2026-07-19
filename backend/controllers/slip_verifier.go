@@ -40,6 +40,10 @@ type SlipVerifier struct {
 	Slips         *repositories.SlipVerificationRepository
 	Users         *repositories.ApartmentLineUserRepository
 	Settings      *repositories.ApartmentLineSettingsRepository
+	// Profiles supplies the shared apartment identity+payment profile that the
+	// bill template inherits its bank/PromptPay from. Required for the wrong-
+	// receiver check to see the account details after they moved to the profile.
+	Profiles *repositories.ApartmentProfileRepository
 }
 
 // SlipIntake is the input to NewSlipReceived — all the context we
@@ -533,6 +537,11 @@ func (s *SlipVerifier) expectedReceiver(
 	tpl, err := s.BillTemplates.GetByApartment(ctx, ownerID, apartmentID)
 	if err != nil || tpl == nil {
 		return helpers.ReceiverConfig{}, false
+	}
+	// The bank/PromptPay fields live on the shared apartment profile now; inherit
+	// them so the wrong-receiver check still has the account details.
+	if s.Profiles != nil {
+		tpl.MergeProfile(s.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 	cfg := helpers.ReceiverConfig{
 		BankID:          strings.TrimSpace(tpl.BankID),
