@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"sabuyhor/backend/helpers"
 	"sabuyhor/backend/models"
 	"sabuyhor/backend/repositories"
 )
@@ -194,13 +195,23 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 	// ledger at the original amount, silently dropping every penalty collected.
 	t.Run("a collected late penalty is booked as income", func(t *testing.T) {
 		room := bson.NewObjectID()
+		// The due date must be built in BANGKOK time: ComputePenalty truncates
+		// both sides to start-of-day in Asia/Bangkok, so deriving it from
+		// time.Now().UTC() made this test off-by-one-day (and therefore
+		// failing) whenever it ran between 00:00 and 07:00 Bangkok — the UTC
+		// date is still the previous day in that window.
+		bkk, lerr := time.LoadLocation("Asia/Bangkok")
+		if lerr != nil {
+			t.Fatalf("load Bangkok tz: %v", lerr)
+		}
+		nowBkk := time.Now().In(bkk)
 		bill := &models.Bill{
 			OwnerID: owner, ApartmentID: apt, RoomID: room, RoomNumber: "9",
 			Year: 2026, Month: 8,
 			Status:     models.BillStatusPending,
 			GrandTotal: 500,
-			// Overdue by 10 days at 30/day → 300 penalty, so 800 is owed.
-			DueDate:        time.Now().UTC().Add(-10 * 24 * time.Hour).Format("2006-01-02"),
+			// Overdue by exactly 10 Bangkok days at 30/day → 300 penalty.
+			DueDate:        nowBkk.AddDate(0, 0, -10).Format("2006-01-02"),
 			PenaltyPerDay:  30,
 			PenaltyEnabled: true,
 		}
@@ -221,12 +232,19 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 			t.Fatalf("link entry: %v", err)
 		}
 
-		res, err := verifier.matchAndApply(ctx, owner, room, 800, time.Now())
+		days, penalty := helpers.ComputePenalty(bill.DueDate, 30, true, time.Now())
+		if days != 10 || penalty != 300 {
+			t.Fatalf("setup expected 10 overdue days / 300 penalty, got %d / %.0f "+
+				"(due=%s) — check the Bangkok date arithmetic above", days, penalty, bill.DueDate)
+		}
+		owed := bill.GrandTotal + penalty // 800
+
+		res, err := verifier.matchAndApply(ctx, owner, room, owed, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}
 		if res == nil || len(res.PaidBillIDs) != 1 {
-			t.Fatalf("800 should close the 500+300 bill, got %+v", res)
+			t.Fatalf("%.0f should close the 500+%.0f bill, got %+v", owed, penalty, res)
 		}
 		assertBill(t, bill.ID, models.BillStatusPaid)
 
@@ -237,7 +255,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 		if got.Status != models.FinanceStatusPaid {
 			t.Fatalf("entry status = %q, want paid", got.Status)
 		}
-		if got.Amount != 800 {
+		if got.Amount != int64(owed) {
 			t.Fatalf("ledger booked %d THB, want 800 — the 300 penalty the tenant "+
 				"actually paid must reach income, not be silently dropped", got.Amount)
 		}

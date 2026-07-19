@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -10,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"sabuyhor/backend/models"
+	"sabuyhor/backend/textutil"
 )
 
 type RoomRepository struct {
@@ -58,6 +60,10 @@ func (r *RoomRepository) ListByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,
 ) ([]models.Room, error) {
+	// Mongo can only sort these strings lexically, which puts A10 before A2.
+	// Fetch in a stable order and re-sort naturally below — every room list in
+	// the app (this page, dropdowns, bill generation, LINE messages) reads
+	// through here, so fixing the order once fixes all of them.
 	opts := options.Find().SetSort(bson.D{{Key: "number", Value: 1}})
 	cur, err := r.coll.Find(ctx, bson.M{
 		"owner_id":     ownerID,
@@ -76,7 +82,16 @@ func (r *RoomRepository) ListByApartment(
 		}
 		out = append(out, rm)
 	}
-	return out, cur.Err()
+	if err := cur.Err(); err != nil {
+		return nil, err
+	}
+	// Natural order: A1, A2 … A10 rather than A1, A10, A2. Done in Go because
+	// Mongo has no natural string collation; room counts per apartment are
+	// small (tens), so the cost is negligible.
+	sort.SliceStable(out, func(i, j int) bool {
+		return textutil.NaturalLess(out[i].Number, out[j].Number)
+	})
+	return out, nil
 }
 
 // GetByIDUnscoped fetches a room by _id without owner-scoping. Used
