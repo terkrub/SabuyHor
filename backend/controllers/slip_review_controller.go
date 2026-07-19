@@ -56,6 +56,10 @@ var slipReviewPending = []models.SlipVerificationStatus{
 	models.SlipVerifiedUnmatched,
 	models.SlipVerifiedWrongReceiver,
 	models.SlipFailedFinal,
+	// A partial credit took real money but left the bill open — the owner has
+	// to decide whether to chase the residual, so it belongs in the queue that
+	// asks for a decision, not in "ดำเนินการแล้ว".
+	models.SlipPartialCredit,
 }
 
 // Slips that are settled — auto-verified by EasySlip, or resolved by the
@@ -262,10 +266,9 @@ func (c *SlipReviewController) Approve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		paidIDs = append(paidIDs, updated.ID)
-		if updated.FinanceEntryID != nil {
-			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID,
-				bson.M{"status": models.FinanceStatusPaid})
-		}
+		// Full sync, not status alone: the ledger must record what was actually
+		// owed INCLUDING any late penalty. See finance_sync.go.
+		syncBillFinance(ctx, c.Finance, ownerID, updated, time.Now().UTC())
 	}
 
 	// Atomically claim the slip: the conditional update only applies while the

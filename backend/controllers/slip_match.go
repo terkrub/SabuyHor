@@ -3,6 +3,8 @@ package controllers
 import (
 	"math"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"sabuyhor/backend/models"
 	"sabuyhor/backend/repositories"
 )
@@ -69,6 +71,49 @@ func effectiveResidual(b *models.Bill, currentPenalty float64) float64 {
 // the existing slip_verifier convention.
 func approxEq(a, b float64) bool {
 	return math.Abs(a-b) < 0.01
+}
+
+// cumulativeWindow finds a CONTIGUOUS run of pending bills whose residuals sum
+// exactly to `amount` — the "tenant paid two months with one slip" case. Bills
+// are expected oldest-first. Returns an inclusive [start, end] index range.
+//
+// Bills that already carry a partial payment BREAK the run: their math is
+// ambiguous, so the window restarts after them.
+//
+// Returning `start` — not just `end` — is the whole point. The previous
+// inlined version tracked only the running sum, restarting it at a
+// partially-paid bill, but then applied payment from index 0. A bill excluded
+// from the sum was therefore closed by money that never covered it: with
+// B0(residual 3000, partially paid) B1(1200) B2(800), a 2000 THB slip summed
+// B1+B2 == 2000 and then marked B0, B1 AND B2 paid — closing 5000 THB of debt
+// with 2000 THB.
+//
+// Overshooting abandons the cumulative strategy entirely (rather than starting
+// a fresh window), preserving the original conservative behaviour: closing
+// fewer bills automatically is always the safer error.
+func cumulativeWindow(
+	oldest []models.Bill,
+	penaltyByID map[bson.ObjectID]float64,
+	amount float64,
+) (start int, end int, ok bool) {
+	sum := 0.0
+	start = 0
+	for i := range oldest {
+		b := oldest[i]
+		if b.PaidAmount > 0 {
+			sum = 0
+			start = i + 1
+			continue
+		}
+		sum += effectiveResidual(&b, penaltyByID[b.ID])
+		if approxEq(sum, amount) {
+			return start, i, true
+		}
+		if sum > amount+0.01 {
+			return 0, 0, false // overshot — no clean cumulative match
+		}
+	}
+	return 0, 0, false
 }
 
 // decideSlipMatch is the pure decision: given a slip amount, a bill,

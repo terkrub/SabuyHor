@@ -130,6 +130,13 @@ func main() {
 	} else if n > 0 {
 		log.Printf("apartment-profile migration: backfilled %d apartment profile(s)", n)
 	}
+	// Idempotent repair: auto-verified slips used to close a bill without
+	// syncing its ledger entry, leaving it "pending" behind a paid bill.
+	if n, err := repairPaidBillFinanceEntries(ctx, mongo.Database); err != nil {
+		log.Printf("warning: finance-entry repair: %v", err)
+	} else if n > 0 {
+		log.Printf("finance-entry repair: marked %d ledger entry(s) paid to match their bill", n)
+	}
 	if err := reservationRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create reservation indexes: %v", err)
 	}
@@ -392,6 +399,7 @@ func main() {
 			Users:         lineUserRepo,
 			Settings:      lineSettingsRepo,
 			Profiles:      apartmentProfileRepo,
+			Finance:       financeRepo,
 		}
 		log.Printf("slip verifier enabled (base=%s)", cfg.EasySlipBaseURL)
 	}
@@ -526,9 +534,12 @@ func main() {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					tickCtx, c := context.WithTimeout(context.Background(), 45*time.Second)
-					slipVerifier.TickRetries(tickCtx)
-					c()
+					// No shared batch timeout on purpose: TickRetries gives each
+					// row its own budget and stops on a wall clock. One context
+					// spanning the whole batch meant a slow first half ran the
+					// rest against a dead context, silently dropping the writes
+					// that advance next_attempt_at.
+					slipVerifier.TickRetries(ctx)
 				}
 			}
 		}()

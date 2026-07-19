@@ -87,6 +87,34 @@ func (r *SlipVerificationRepository) Create(ctx context.Context, v *models.SlipV
 	return nil
 }
 
+// ClaimForCredit atomically marks a row as "crediting has begun", returning
+// true only for the caller that won the claim. It is the last line of defence
+// against crediting one bank transfer twice.
+//
+// Why it's needed even though the terminal write is now detached: crediting
+// bills and recording the slip's outcome are two separate writes and cannot be
+// made atomic without a transaction. If the process dies between them, the row
+// is still `pending` and the retry worker would happily credit the same
+// transfer again — the transRef dedupe can't see it, because that only counts
+// OTHER rows in a credited state. The claim closes that window: it is written
+// BEFORE any money moves, so a re-entry finds it set and refuses.
+//
+// The $exists guard is the compare-and-set; Mongo applies it atomically to the
+// single document, so two concurrent attempts cannot both win.
+func (r *SlipVerificationRepository) ClaimForCredit(
+	ctx context.Context,
+	id bson.ObjectID,
+) (bool, error) {
+	res, err := r.coll.UpdateOne(ctx,
+		bson.M{"_id": id, "credit_started_at": bson.M{"$exists": false}},
+		bson.M{"$set": bson.M{"credit_started_at": time.Now().UTC()}},
+	)
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount > 0, nil
+}
+
 // UpdateAfterAttempt records the outcome of one EasySlip call. Stores
 // new status, attempt counter, timestamps, and (optionally) the slip
 // data we extracted. Returns ErrNotFound when the row was deleted in
@@ -175,8 +203,11 @@ func (r *SlipVerificationRepository) HasCreditedTransRef(
 		"owner_id":     ownerID,
 		"apartment_id": apartmentID,
 		"trans_ref":    transRef,
+		// SlipPartialCredit belongs here: money WAS credited, so a re-sent
+		// slip carrying the same transRef must be caught as a duplicate.
 		"status": bson.M{"$in": bson.A{
 			models.SlipVerifiedPaid,
+			models.SlipPartialCredit,
 			models.SlipManuallyApproved,
 		}},
 	}
@@ -336,6 +367,7 @@ func (r *SlipVerificationRepository) ResolveIfPending(
 				models.SlipVerifiedUnmatched,
 				models.SlipVerifiedWrongReceiver,
 				models.SlipFailedFinal,
+				models.SlipPartialCredit,
 			}},
 		},
 		bson.M{"$set": set})

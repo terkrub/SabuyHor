@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,25 @@ import (
 
 // spendTestDB spins up a throwaway database against DB_URI, skipping cleanly
 // when Mongo is unavailable (safe in CI). Mirrors bill_repository_index_test.go.
+// sanitizeDBName maps a Go test name to something Mongo accepts as a database
+// name (no /\. "$*<>:|? and 63 bytes max).
+func sanitizeDBName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}
+
 func spendTestDB(t *testing.T) (*mongo.Database, context.Context) {
 	t.Helper()
 	_ = godotenv.Load("../.env")
@@ -33,7 +53,14 @@ func spendTestDB(t *testing.T) (*mongo.Database, context.Context) {
 	if err := client.Ping(ctx, nil); err != nil {
 		t.Skipf("cannot ping mongo: %v", err)
 	}
-	db := client.Database("sabaihor_spendtest")
+	// ONE DATABASE PER TEST. ExpireFreeCredits is a GLOBAL sweep over the users
+	// collection — it is not scoped to a user — so a shared database let one
+	// test's sweep consume another test's rows. That produced a real, if rare,
+	// cross-test failure ("sweep must account the full 100 lapsed credits, got
+	// []" alongside "bad sweep result" in the other test). Deriving the name
+	// from t.Name() makes the isolation structural rather than dependent on
+	// Go's test ordering.
+	db := client.Database("sabaihor_spendtest_" + sanitizeDBName(t.Name()))
 	_ = db.Drop(ctx)
 	t.Cleanup(func() {
 		dropCtx, c := context.WithTimeout(context.Background(), 10*time.Second)

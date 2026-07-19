@@ -20,6 +20,17 @@ const (
 	// SlipVerifiedUnmatched — EasySlip verified BUT no bill amount
 	// matched the slip amount (or sum-of-bills). Owner credits manually.
 	SlipVerifiedUnmatched SlipVerificationStatus = "verified_unmatched"
+	// SlipPartialCredit — EasySlip verified and the money WAS credited, but it
+	// didn't cover the bill in full (classically: the tenant paid grandTotal
+	// while a late penalty was outstanding). The bill stays open with a
+	// residual. This is a distinct state from SlipVerifiedPaid so the owner is
+	// actually told there's an outstanding balance — previously it was filed
+	// under "ดำเนินการแล้ว" and only the TENANT was informed.
+	//
+	// IMPORTANT: money was credited, so this status MUST be counted by
+	// HasCreditedTransRef alongside the fully-paid ones. Leaving it out would
+	// let a re-sent slip be credited a second time.
+	SlipPartialCredit SlipVerificationStatus = "partial_credit"
 	// SlipVerifiedWrongReceiver — EasySlip verified BUT receiver doesn't
 	// match the apartment's account. Owner reviews; likely a tenant who
 	// paid someone else by mistake.
@@ -77,13 +88,21 @@ type SlipVerification struct {
 	SlipImageData []byte `bson:"slip_image_data,omitempty" json:"-"`
 	SlipImageMime string `bson:"slip_image_mime,omitempty" json:"-"`
 
+	// CreditStartedAt is set (once, atomically) immediately BEFORE this slip
+	// credits any bill. It exists because crediting bills and recording the
+	// slip's outcome are two separate writes: if the process dies between them
+	// the row is still `pending`, and without this marker the retry worker
+	// would credit the same bank transfer a second time. Presence means "money
+	// may already have moved for this slip — do not credit again."
+	CreditStartedAt *time.Time `bson:"credit_started_at,omitempty" json:"creditStartedAt,omitempty"`
+
 	// DecidedAt / DecisionNote record an owner's manual approve/reject.
 	DecidedAt    *time.Time `bson:"decided_at,omitempty"    json:"decidedAt,omitempty"`
 	DecisionNote string     `bson:"decision_note,omitempty" json:"decisionNote,omitempty"`
 
-	CreatedAt  time.Time  `bson:"created_at" json:"createdAt"`
-	UpdatedAt  time.Time  `bson:"updated_at" json:"updatedAt"`
-	SettledAt  *time.Time `bson:"settled_at,omitempty"  json:"settledAt,omitempty"`
+	CreatedAt time.Time  `bson:"created_at" json:"createdAt"`
+	UpdatedAt time.Time  `bson:"updated_at" json:"updatedAt"`
+	SettledAt *time.Time `bson:"settled_at,omitempty"  json:"settledAt,omitempty"`
 
 	// HasImage is computed at list time (not persisted) so the UI knows
 	// whether a slip thumbnail exists without shipping the bytes.

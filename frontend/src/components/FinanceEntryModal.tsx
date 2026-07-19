@@ -68,6 +68,9 @@ export function FinanceEntryModal({
   const { message } = AntApp.useApp()
   const [form] = Form.useForm<FormValues>()
   const watchType = Form.useWatch('type', form) ?? 'income'
+  /* Entries auto-created from a bill are owned by that bill's payment flow —
+     their paid/pending status must change there, not here. */
+  const billLinked = Boolean(entry?.billId)
   const isBill = mode === 'edit' && entry?.category === 'bill'
 
   useEffect(() => {
@@ -196,8 +199,29 @@ export function FinanceEntryModal({
                 </Form.Item>
               </Col>
               <Col xs={24} sm={12}>
-                <Form.Item name="status" label={<Text type="secondary" className="text-xs">สถานะ</Text>} rules={[{ required: true }]} className="!mb-0">
-                  <Radio.Group buttonStyle="outline" className="flex w-full">
+                <Form.Item
+                  name="status"
+                  label={
+                    <Text type="secondary" className="text-xs">
+                      สถานะ
+                      {billLinked && ' (แก้ที่หน้าบิล)'}
+                    </Text>
+                  }
+                  rules={[{ required: true }]}
+                  className="!mb-0"
+                  /* A bill-linked entry's status is owned by the bill's payment
+                     flow. Editing it here used to silently disagree with the
+                     bill; the backend now rejects it, so don't offer the
+                     control in the first place. */
+                  extra={
+                    billLinked ? (
+                      <Text type="secondary" className="text-xs">
+                        รายการนี้ผูกกับบิล — เปลี่ยนสถานะชำระได้ที่หน้าบิล
+                      </Text>
+                    ) : undefined
+                  }
+                >
+                  <Radio.Group buttonStyle="outline" className="flex w-full" disabled={billLinked}>
                     <Radio.Button value="paid" className="flex-1 text-center">
                       {watchType === 'income' ? 'ชำระแล้ว' : 'จ่ายแล้ว'}
                     </Radio.Button>

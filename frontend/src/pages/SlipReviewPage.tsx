@@ -41,6 +41,7 @@ const MONTH_TH = [
 
 const STATUS_META: Record<SlipReviewStatus, { label: string; color: string }> = {
   verified_paid: { label: 'ระบบยืนยันชำระแล้ว', color: 'green' },
+  partial_credit: { label: 'ชำระบางส่วน — ยังค้างชำระ', color: 'orange' },
   verified_unmatched: { label: 'ยอดไม่ตรงกับบิล', color: 'gold' },
   verified_wrong_receiver: { label: 'บัญชีผู้รับไม่ตรง', color: 'red' },
   failed_final: { label: 'ระบบตรวจสอบไม่สำเร็จ', color: 'red' },
@@ -53,6 +54,9 @@ const PENDING_STATUSES: SlipReviewStatus[] = [
   'verified_unmatched',
   'verified_wrong_receiver',
   'failed_final',
+  // Real money arrived but the bill is still open — the owner has to decide
+  // whether to chase the residual, so it belongs in the "needs a decision" tab.
+  'partial_credit',
 ]
 
 function billExpected(b: { grandTotal: number; expectedTotal?: number }) {

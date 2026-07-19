@@ -157,6 +157,34 @@ func TestVerifyWithFallback_ImageRescuesSlipNotFound(t *testing.T) {
 	}
 }
 
+// The REVERSE tiebreak direction: non-retriable QR + retriable image. The
+// surfaced error must be the retriable one so the slip keeps retrying. Without
+// this, a "simplification" of the tiebreak to `return nil, qrErr` would pass
+// every other test in this file while silently killing the retry window.
+func TestVerifyWithFallback_NonRetriableQRPlusRetriableImageStaysRetriable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"status":429,"message":"rate_limit"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"status":400,"message":"invalid_payload"}`))
+	}))
+	defer srv.Close()
+
+	_, err := verifierWith(srv.URL).verifyWithFallback(
+		context.Background(), "payload", []byte("img"), "image/jpeg")
+	if !helpers.IsRetriable(err) {
+		t.Fatalf("a retriable IMAGE error must keep the slip retriable, got %v", err)
+	}
+	var es *helpers.EasySlipError
+	if !errors.As(err, &es) || es.Code != "rate_limit" {
+		t.Fatalf("expected the rate_limit image error to surface, got %v", err)
+	}
+}
+
 // Both retriable → still retriable (the image error is fine to surface).
 func TestVerifyWithFallback_BothRetriableStaysRetriable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

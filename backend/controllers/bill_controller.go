@@ -688,9 +688,17 @@ func (c *BillController) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 		default:
 			finStatus = models.FinanceStatusPending
 		}
-		_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
-			"status": finStatus,
-		})
+		if finStatus == models.FinanceStatusPaid {
+			// Full sync, not just the status: the ledger must record the amount
+			// actually owed INCLUDING any late penalty. Setting status alone
+			// booked only the original bill face value, silently dropping every
+			// penalty the tenant paid. See finance_sync.go.
+			syncBillFinance(ctx, c.Finance, ownerID, updated, time.Now().UTC())
+		} else {
+			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
+				"status": finStatus,
+			})
+		}
 	}
 
 	annotateBillPenalty(updated)
@@ -799,11 +807,10 @@ func (c *BillController) WaivePenalty(w http.ResponseWriter, r *http.Request) {
 			updated = paid
 			updated.PenaltyWaived = true // re-fetch overwrites; preserve flag
 		}
-		if updated.FinanceEntryID != nil {
-			_, _ = c.Finance.UpdateOwned(ctx, ownerID, *updated.FinanceEntryID, bson.M{
-				"status": models.FinanceStatusPaid,
-			})
-		}
+		// PenaltyWaived is set on `updated` above, so syncBillFinance books the
+		// waived (grandTotal-only) figure rather than one including a penalty
+		// that was just forgiven.
+		syncBillFinance(ctx, c.Finance, ownerID, updated, time.Now().UTC())
 	}
 
 	annotateBillPenalty(updated)

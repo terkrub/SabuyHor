@@ -105,6 +105,11 @@ func (c *FinanceController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Opened before validation because the bill-linked status guard below needs
+	// to read the existing entry.
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
 	set := bson.M{}
 	if req.Type != nil {
 		if !isValidType(*req.Type) {
@@ -116,6 +121,20 @@ func (c *FinanceController) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Status != nil {
 		if !isValidStatus(*req.Status) {
 			helpers.WriteError(w, http.StatusBadRequest, "สถานะไม่ถูกต้อง", "invalid_status")
+			return
+		}
+		// A bill-linked entry has TWO writers — this endpoint and the bill's own
+		// payment flow — with nothing to reconcile them. Whoever wrote last won,
+		// so an owner's edit here silently disagreed with the bill (and a
+		// startup repair could overwrite it right back). The bill is the
+		// authoritative record of whether its money arrived, so route the change
+		// through the bill instead of letting the ledger contradict it.
+		existing, gerr := c.Finance.GetOwned(ctx, ownerID, id)
+		if gerr == nil && existing != nil && existing.BillID != nil &&
+			existing.Status != *req.Status {
+			helpers.WriteError(w, http.StatusConflict,
+				"รายการนี้ผูกกับบิล — กรุณาเปลี่ยนสถานะชำระที่หน้าบิลแทน",
+				"bill_linked_status_readonly")
 			return
 		}
 		set["status"] = *req.Status
@@ -150,9 +169,6 @@ func (c *FinanceController) Update(w http.ResponseWriter, r *http.Request) {
 	if req.OccurredAt != nil {
 		set["occurred_at"] = req.OccurredAt.UTC()
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
 
 	updated, err := c.Finance.UpdateOwned(ctx, ownerID, id, set)
 	if errors.Is(err, repositories.ErrNotFound) {

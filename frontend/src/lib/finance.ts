@@ -11,7 +11,15 @@ export type FinanceEntry = {
   status: FinanceEntryStatus
   category: string
   description: string
+  /** Set when this entry was auto-created from a bill. Such entries are owned
+   *  by the bill's payment flow — their status must be changed there, and the
+   *  API rejects a status edit made directly on the entry. */
+  billId?: string
   amount: number
+  /** How much of `amount` has actually been collected. Present on bill-linked
+   *  entries; lets a partial payment show as "500 of 800 received" instead of
+   *  a plain pending row that hides the money that did arrive. */
+  receivedAmount?: number
   year: number
   month: number
   occurredAt: string

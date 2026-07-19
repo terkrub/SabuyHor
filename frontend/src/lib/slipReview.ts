@@ -2,6 +2,9 @@ import { api, apiBlob } from './api'
 
 export type SlipReviewStatus =
   | 'verified_paid'
+  /** Money was credited but didn't cover the bill in full — the bill stays open
+   *  with a residual, so this needs an owner decision (chase or waive). */
+  | 'partial_credit'
   | 'verified_unmatched'
   | 'verified_wrong_receiver'
   | 'failed_final'

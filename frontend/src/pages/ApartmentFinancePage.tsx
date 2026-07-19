@@ -327,16 +327,29 @@ export function ApartmentFinancePage() {
       align: 'right',
       width: 160,
       sorter: (a, b) => a.amount - b.amount,
-      render: (v: number, r) => (
-        <span
-          className={`font-display tnum font-semibold ${
-            r.type === 'income' ? 'text-emerald-700' : 'text-rose-600'
-          }`}
-        >
-          {r.type === 'income' ? '+' : '−'}
-          {thb.format(v)}
-        </span>
-      ),
+      render: (v: number, r) => {
+        // A partially-collected entry shows what actually arrived, so received
+        // money is never invisible just because the bill isn't closed yet.
+        const partial =
+          r.status === 'pending' && (r.receivedAmount ?? 0) > 0 && (r.receivedAmount ?? 0) < v
+        return (
+          <div className="flex flex-col items-end leading-tight">
+            <span
+              className={`font-display tnum font-semibold ${
+                r.type === 'income' ? 'text-emerald-700' : 'text-rose-600'
+              }`}
+            >
+              {r.type === 'income' ? '+' : '−'}
+              {thb.format(v)}
+            </span>
+            {partial && (
+              <span className="tnum text-xs text-amber-600">
+                รับแล้ว {thb.format(r.receivedAmount ?? 0)}
+              </span>
+            )}
+          </div>
+        )
+      },
     },
     {
       title: '',
@@ -700,14 +713,23 @@ export function ApartmentFinancePage() {
                   <Divider className="!my-3" />
                   <div className="flex items-center justify-between gap-2 text-sm">
                     <span className="text-slate-500">{formatThaiDate(e.occurredAt)}</span>
-                    <span
-                      className={`font-display tnum text-base font-semibold ${
-                        isIncome ? 'text-emerald-700' : 'text-rose-600'
-                      }`}
-                    >
-                      {isIncome ? '+' : '−'}
-                      {thb.format(e.amount)}
-                    </span>
+                    <div className="flex flex-col items-end leading-tight">
+                      <span
+                        className={`font-display tnum text-base font-semibold ${
+                          isIncome ? 'text-emerald-700' : 'text-rose-600'
+                        }`}
+                      >
+                        {isIncome ? '+' : '−'}
+                        {thb.format(e.amount)}
+                      </span>
+                      {e.status === 'pending' &&
+                        (e.receivedAmount ?? 0) > 0 &&
+                        (e.receivedAmount ?? 0) < e.amount && (
+                          <span className="tnum text-xs text-amber-600">
+                            รับแล้ว {thb.format(e.receivedAmount ?? 0)}
+                          </span>
+                        )}
+                    </div>
                   </div>
                 </Card>
               )

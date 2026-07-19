@@ -41,8 +41,17 @@ type FinanceEntry struct {
 	// RoomID associates the entry with a specific room (set when auto-created
 	// from a bill).
 	RoomID *bson.ObjectID `bson:"room_id,omitempty" json:"roomId,omitempty"`
-	// Amount is stored in whole THB (no decimals) for simplicity.
+	// Amount is stored in whole THB (no decimals) for simplicity. For a
+	// bill-linked entry this tracks what is OWED including any late penalty —
+	// it is re-synced at payment time, because a penalty the tenant actually
+	// paid used to be dropped from income entirely.
 	Amount int64 `bson:"amount" json:"amount"`
+	// ReceivedAmount is how much has actually been collected so far. It exists
+	// to make PARTIAL payments visible: a tenant who paid 500 of 800 previously
+	// showed as a plain "pending 800" and the 500 that really arrived appeared
+	// nowhere in accounting. Equals Amount for a fully paid entry; 0 for an
+	// untouched one. Only maintained for bill-linked entries.
+	ReceivedAmount int64 `bson:"received_amount,omitempty" json:"receivedAmount,omitempty"`
 	// Year/Month are the reporting period this entry belongs to — separate
 	// from OccurredAt so a payment received in April for March's rent can
 	// still be attributed to March.

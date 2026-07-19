@@ -44,6 +44,12 @@ type SlipVerifier struct {
 	// bill template inherits its bank/PromptPay from. Required for the wrong-
 	// receiver check to see the account details after they moved to the profile.
 	Profiles *repositories.ApartmentProfileRepository
+	// Finance mirrors a closed bill into the accounting ledger. Every OTHER
+	// path that marks a bill paid (owner MarkPaid, slip manual-approve) syncs
+	// the bill's FinanceEntry to "paid"; without this the auto-verified slip
+	// path left the entry stuck at "pending" — the bill read as paid in bill
+	// history while the money never showed up as income on the finance page.
+	Finance *repositories.FinanceRepository
 }
 
 // SlipIntake is the input to NewSlipReceived — all the context we
@@ -63,6 +69,20 @@ type SlipIntake struct {
 const (
 	slipRetryInterval = 10 * time.Minute
 	slipMaxLifetime   = 1 * time.Hour
+	// persistTimeout bounds the DETACHED writes that record an attempt's
+	// outcome. Detached because these writes record money that has already
+	// moved — see persistFinal. Short, because they're single-document updates.
+	persistTimeout = 10 * time.Second
+
+	// Retry-worker budgets. A single attempt can cost TWO EasySlip calls (QR
+	// then image, each with a 20s HTTP timeout) plus bill + ledger writes, so
+	// each row gets its own budget and the batch is bounded by a wall clock.
+	// slipTickBudget stays under the worker's 1-minute tick interval so ticks
+	// never overlap; the batch is small because per-row cost roughly doubled
+	// when the image fallback became unconditional.
+	slipRetryBatch = 8
+	slipRowBudget  = 55 * time.Second
+	slipTickBudget = 50 * time.Second
 )
 
 // ─── Dry-run (owner-side testing) ───────────────────────────────────────────
@@ -77,11 +97,11 @@ type SlipDryRunResult struct {
 	EasySlipCode string `json:"easySlipCode,omitempty"`
 	EasySlipErr  string `json:"easySlipError,omitempty"`
 
-	Amount    float64 `json:"amount,omitempty"`
-	TransRef  string  `json:"transRef,omitempty"`
-	Date      string  `json:"date,omitempty"`
-	Sender    *helpers.SlipParty `json:"sender,omitempty"`
-	Receiver  *helpers.SlipParty `json:"receiver,omitempty"`
+	Amount   float64            `json:"amount,omitempty"`
+	TransRef string             `json:"transRef,omitempty"`
+	Date     string             `json:"date,omitempty"`
+	Sender   *helpers.SlipParty `json:"sender,omitempty"`
+	Receiver *helpers.SlipParty `json:"receiver,omitempty"`
 
 	ReceiverVerification struct {
 		Configured bool   `json:"configured"`
@@ -172,7 +192,14 @@ func (s *SlipVerifier) DryRun(
 	out.Sender = &sender
 	out.Receiver = &receiver
 
-	expected, configured := s.expectedReceiver(ctx, ownerID, apartmentID)
+	// Dry run only: surface a config-load failure as "not configured" rather
+	// than failing the whole preview — nothing is credited here, so the honest
+	// worst case is a less informative slip-test result.
+	expected, configured, cfgErr := s.expectedReceiver(ctx, ownerID, apartmentID)
+	if cfgErr != nil {
+		log.Printf("slip dry-run receiver-config load error apartment=%s: %v",
+			apartmentID.Hex(), cfgErr)
+	}
 	verRes := helpers.VerifyReceiver(slip, expected)
 	out.ReceiverVerification.Configured = configured
 	out.ReceiverVerification.Valid = verRes.Valid
@@ -234,26 +261,16 @@ func (s *SlipVerifier) DryRun(
 
 	// Strategy 3 — cumulative sum-of-residuals (multi-bill). Skips
 	// bills already in partial-pay state so the math stays clean.
-	sum := 0.0
-	for i, b := range oldest {
-		if b.PaidAmount > 0 {
-			sum = 0
-			continue
+	// Shares cumulativeWindow with the live matcher so slip-test can never
+	// predict a different set of bills than the real path would close.
+	if start, end, ok := cumulativeWindow(oldest, penaltyByID, out.Amount); ok {
+		out.BillMatch.Strategy = "cumulative"
+		matched := make([]SlipDryRunMatchedBill, 0, end-start+1)
+		for j := start; j <= end; j++ {
+			matched = append(matched, toMatched(oldest[j], penaltyByID[oldest[j].ID]))
 		}
-		residual := effectiveResidual(&b, penaltyByID[b.ID])
-		sum += residual
-		if approxEq(sum, out.Amount) {
-			out.BillMatch.Strategy = "cumulative"
-			matched := make([]SlipDryRunMatchedBill, i+1)
-			for j := 0; j <= i; j++ {
-				matched[j] = toMatched(oldest[j], penaltyByID[oldest[j].ID])
-			}
-			out.BillMatch.MatchedBills = matched
-			return out, nil
-		}
-		if sum > out.Amount+0.01 {
-			break
-		}
+		out.BillMatch.MatchedBills = matched
+		return out, nil
 	}
 
 	// Strategy 4 — partial-credit fallback. Same "last resort"
@@ -352,19 +369,35 @@ func (s *SlipVerifier) NewSlipReceived(ctx context.Context, in SlipIntake) (bool
 // verification on each. Worker calls this every minute.
 func (s *SlipVerifier) TickRetries(ctx context.Context) {
 	now := time.Now().UTC()
-	rows, err := s.Slips.ListReadyForRetry(ctx, now, 20)
+	rows, err := s.Slips.ListReadyForRetry(ctx, now, slipRetryBatch)
 	if err != nil {
 		log.Printf("slip retry list error: %v", err)
 		return
 	}
+
+	// Each row gets its OWN budget, and the batch stops on a wall clock rather
+	// than by running rows against an expiring shared context. The old shape —
+	// one 45s context spanning up to 20 rows — meant a slow first half ran the
+	// rest against a dead context: every call failed instantly, the failure
+	// looked "retriable", and the write that advances next_attempt_at was
+	// dropped, so those rows came back 60s later instead of 10 minutes later.
+	// Leaving a row genuinely untouched is strictly better than burning it.
+	deadline := time.Now().Add(slipTickBudget)
 	for i := range rows {
+		if time.Now().After(deadline) {
+			log.Printf("slip retry tick out of budget — deferring %d row(s) to the next tick",
+				len(rows)-i)
+			return
+		}
 		row := &rows[i]
-		token := s.lookupAccessToken(ctx, row.OwnerID, row.ApartmentID)
+		rowCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), slipRowBudget)
+		token := s.lookupAccessToken(rowCtx, row.OwnerID, row.ApartmentID)
 		if token == "" {
 			// No LINE creds — can't push outcome message. Still try
 			// EasySlip so we can mark bills paid, but skip ack push.
 		}
-		s.tryVerify(ctx, row, token)
+		s.tryVerify(rowCtx, row, token)
+		cancel()
 	}
 }
 
@@ -455,8 +488,17 @@ func (s *SlipVerifier) tryVerify(
 		row.ReceiverName = slip.Receiver.Account.Name.EN
 	}
 
-	// Receiver-account check.
-	expected, hasConfig := s.expectedReceiver(ctx, row.OwnerID, row.ApartmentID)
+	// Receiver-account check. A LOAD FAILURE must never be mistaken for "no
+	// receiver configured" — that would skip the check entirely and credit a
+	// slip paid to a stranger. Treat it as a transient error so the slip stays
+	// pending and retries with a working DB read.
+	expected, hasConfig, cfgErr := s.expectedReceiver(ctx, row.OwnerID, row.ApartmentID)
+	if cfgErr != nil {
+		log.Printf("slip receiver-config load error apartment=%s slip=%s: %v",
+			row.ApartmentID.Hex(), row.ID.Hex(), cfgErr)
+		s.handleVerifyError(ctx, row, cfgErr, accessToken)
+		return
+	}
 	verResult := helpers.VerifyReceiver(slip, expected)
 	if hasConfig && !verResult.Valid {
 		row.Status = models.SlipVerifiedWrongReceiver
@@ -473,7 +515,17 @@ func (s *SlipVerifier) tryVerify(
 	// Duplicate guard: if this exact bank transaction was already credited by
 	// an earlier slip, never credit it again — one payment must not close two
 	// bills. Mark it duplicate and reassure the tenant it's already recorded.
-	if dup, derr := s.Slips.HasCreditedTransRef(ctx, row.OwnerID, row.ApartmentID, row.TransRef, row.ID); derr == nil && dup {
+	// Fail CLOSED: if we can't run the duplicate check we must not credit. The
+	// old `derr == nil && dup` silently DISABLED the guard on a Mongo hiccup —
+	// exactly when a retry storm makes double-sends most likely.
+	dup, derr := s.Slips.HasCreditedTransRef(ctx, row.OwnerID, row.ApartmentID, row.TransRef, row.ID)
+	if derr != nil {
+		log.Printf("slip dedupe-check error apartment=%s slip=%s: %v",
+			row.ApartmentID.Hex(), row.ID.Hex(), derr)
+		s.handleVerifyError(ctx, row, derr, accessToken)
+		return
+	}
+	if dup {
 		row.Status = models.SlipDuplicate
 		row.VerifyReason = "duplicate_trans_ref"
 		s.persistFinal(ctx, row)
@@ -482,11 +534,49 @@ func (s *SlipVerifier) tryVerify(
 		return
 	}
 
+	// Last line of defence before money moves: claim the row. If a previous
+	// attempt already credited bills but died before recording the outcome,
+	// the claim is already set and we must NOT credit again — hand it to the
+	// owner's queue instead. Detached, because losing this write is precisely
+	// what the claim exists to prevent.
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	claimed, cerr := s.Slips.ClaimForCredit(cctx, row.ID)
+	ccancel()
+	if cerr != nil {
+		log.Printf("slip credit-claim error apartment=%s slip=%s: %v",
+			row.ApartmentID.Hex(), row.ID.Hex(), cerr)
+		s.handleVerifyError(ctx, row, cerr, accessToken)
+		return
+	}
+	if !claimed {
+		log.Printf("slip credit-claim already held — refusing to re-credit apartment=%s slip=%s transRef=%s",
+			row.ApartmentID.Hex(), row.ID.Hex(), row.TransRef)
+		row.Status = models.SlipVerifiedUnmatched
+		row.VerifyReason = "credit_already_attempted_needs_review"
+		s.persistFinal(ctx, row)
+		// Silent to the tenant — we genuinely don't know what was credited.
+		return
+	}
+
 	// Multi-strategy bill matching (full / forgiving / partial / multi).
 	result, err := s.matchAndApply(ctx, row.OwnerID, row.RoomID, row.Amount, time.Now())
 	if err != nil {
 		log.Printf("slip match-pay error apartment=%s slip=%s: %v",
 			row.ApartmentID.Hex(), row.ID.Hex(), err)
+		// Money may ALREADY have moved before the error (multi-bill matching
+		// closes bills one at a time). Record whatever closed so the transRef is
+		// visible to the duplicate guard, and flag it for the owner instead of
+		// pretending the slip did nothing.
+		if result != nil && len(result.PaidBillIDs) > 0 {
+			row.Status = models.SlipVerifiedPaid
+			row.PaidBillIDs = result.PaidBillIDs
+			row.VerifyReason = fmt.Sprintf("partial_apply_error_%d_bills", len(result.PaidBillIDs))
+			row.LastError = err.Error()
+			s.persistFinal(ctx, row)
+			// Silent to the tenant: we don't know the true remaining balance
+			// here, so a confident number would be a lie. Owner reconciles.
+			return
+		}
 	}
 
 	// Three terminal outcomes:
@@ -504,7 +594,12 @@ func (s *SlipVerifier) tryVerify(
 		return
 	}
 	if result != nil && result.PartialBillID != nil {
-		row.Status = models.SlipVerifiedPaid
+		// NOT SlipVerifiedPaid: the money arrived but the bill is still open.
+		// Filing it as "paid" put it in the ดำเนินการแล้ว tab, so only the tenant
+		// ever learned there was a residual. SlipPartialCredit puts it in the
+		// owner's queue — and is still counted by the transRef duplicate guard,
+		// because money genuinely was credited.
+		row.Status = models.SlipPartialCredit
 		row.PaidBillIDs = []bson.ObjectID{*result.PartialBillID}
 		row.VerifyReason = "partial_credit"
 		s.persistFinal(ctx, row)
@@ -537,12 +632,20 @@ func (s *SlipVerifier) handleVerifyError(
 
 	if retriable && beforeDeadline {
 		row.NextAttemptAt = now.Add(slipRetryInterval)
-		_ = s.Slips.UpdateAfterAttempt(ctx, row.ID, bson.M{
+		// Detached + error-checked. This write is what pushes next_attempt_at
+		// forward; silently losing it (the old `_ =` against an expired tick
+		// context) left the row due in the past, so it sorted to the FRONT of
+		// the next tick and retried every 60s forever instead of every 10m.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+		defer cancel()
+		if err := s.Slips.UpdateAfterAttempt(wctx, row.ID, bson.M{
 			"attempts":        row.Attempts,
 			"last_attempt_at": row.LastAttemptAt,
 			"next_attempt_at": row.NextAttemptAt,
 			"last_error":      row.LastError,
-		})
+		}); err != nil {
+			log.Printf("slip persist-retry error id=%s: %v", row.ID.Hex(), err)
+		}
 		// Silent on retries — tenant only hears back on a terminal
 		// outcome (paid / unmatched / wrong receiver / final fail).
 		// The image-arrival ack from the webhook already confirmed
@@ -578,7 +681,15 @@ func (s *SlipVerifier) persistFinal(ctx context.Context, row *models.SlipVerific
 	// The image is retained for every terminal state (auto-paid included) so
 	// the owner can review the slip history under "ดำเนินการแล้ว". The 90-day
 	// TTL on the row sweeps the bytes eventually.
-	if err := s.Slips.UpdateAfterAttempt(ctx, row.ID, update); err != nil {
+	//
+	// DETACHED CONTEXT, deliberately: by the time we get here money has often
+	// already moved (bills credited). If this write is dropped because the
+	// worker's tick budget expired, the row stays `pending` with its old
+	// next_attempt_at and the retry re-credits the same bank transfer. A write
+	// that records money must not be cancellable by an unrelated batch timeout.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
+	if err := s.Slips.UpdateAfterAttempt(wctx, row.ID, update); err != nil {
 		log.Printf("slip persist-final error id=%s: %v", row.ID.Hex(), err)
 	}
 }
@@ -588,18 +699,39 @@ func (s *SlipVerifier) persistFinal(ctx context.Context, row *models.SlipVerific
 // payment-verification fields are set — caller then SKIPS the receiver
 // check (backwards-compat with apartments that haven't onboarded the
 // new fields).
+//
+// CRITICAL: "not configured" and "couldn't load the config" MUST stay distinct.
+// A read error returns a non-nil error so the caller can retry; collapsing it
+// into hasConfig=false would SKIP the wrong-receiver check and auto-credit a
+// slip paid into someone else's account. This matters more since the shared
+// apartment profile landed: the migration CLEARED the bank/PromptPay fields off
+// the template, so the profile is now the only source for them — one failed
+// profile read used to blank the entire receiver identity.
 func (s *SlipVerifier) expectedReceiver(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,
-) (helpers.ReceiverConfig, bool) {
+) (helpers.ReceiverConfig, bool, error) {
 	tpl, err := s.BillTemplates.GetByApartment(ctx, ownerID, apartmentID)
-	if err != nil || tpl == nil {
-		return helpers.ReceiverConfig{}, false
+	if err != nil {
+		if !errors.Is(err, repositories.ErrNotFound) {
+			return helpers.ReceiverConfig{}, false, err
+		}
+		tpl = nil // genuinely absent — treat as unconfigured, not as a failure
+	}
+	if tpl == nil {
+		return helpers.ReceiverConfig{}, false, nil
 	}
 	// The bank/PromptPay fields live on the shared apartment profile now; inherit
-	// them so the wrong-receiver check still has the account details.
+	// them so the wrong-receiver check still has the account details. A missing
+	// profile is fine (nothing to inherit); a failed READ is not — see above.
 	if s.Profiles != nil {
-		tpl.MergeProfile(s.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
+		prof, perr := s.Profiles.GetByApartment(ctx, ownerID, apartmentID)
+		if perr != nil && !errors.Is(perr, repositories.ErrNotFound) {
+			return helpers.ReceiverConfig{}, false, perr
+		}
+		if prof != nil {
+			tpl.MergeProfile(prof)
+		}
 	}
 	cfg := helpers.ReceiverConfig{
 		BankID:          strings.TrimSpace(tpl.BankID),
@@ -611,7 +743,7 @@ func (s *SlipVerifier) expectedReceiver(
 	}
 	configured := cfg.BankID != "" || cfg.AccountNumber != "" || cfg.PromptPayID != "" ||
 		cfg.AccountNameTH != "" || cfg.AccountNameEN != ""
-	return cfg, configured
+	return cfg, configured, nil
 }
 
 // slipMatchResult is the outcome from matchAndApply — what happened
@@ -624,20 +756,39 @@ type slipMatchResult struct {
 	// into that bill's paid_amount; ResidualAfter is what's left.
 	// A tenant paying grandTotal while a penalty is outstanding
 	// lands here — the system never silently waives the fee.
-	PartialBillID *bson.ObjectID
+	PartialBillID  *bson.ObjectID
 	CreditedAmount float64
 	ResidualAfter  float64
+}
+
+// syncFinancePaid mirrors a bill's payment state into its FinanceEntry, so an
+// auto-verified slip lands on the finance page exactly like an owner-approved
+// one. Delegates to the shared syncBillFinance (finance_sync.go) so the slip
+// path, the owner MarkPaid path and the manual-approve path can't drift — and
+// so a collected late penalty reaches the ledger from every one of them.
+func (s *SlipVerifier) syncFinancePaid(
+	ctx context.Context,
+	ownerID bson.ObjectID,
+	bill *models.Bill,
+) {
+	syncBillFinance(ctx, s.Finance, ownerID, bill, time.Now().UTC())
 }
 
 // matchAndApply applies a slip amount against the room's pending
 // bills using the multi-strategy decision tree from slip_match.go.
 //
 // Search order, stopping on the FIRST single-bill hit:
-//   1. Single-bill exact-residual (covers full pay + 2nd-slip-completes)
-//   2. Single-bill forgiving (grandTotal-only when penalty outstanding)
-//   3. Multi-bill sum-of-residuals (cumulative split-pay)
-//   4. Single-bill partial — slip < residual on the oldest pending
-//   5. No match — returns empty result
+//  1. Single-bill exact-residual (covers full pay + 2nd-slip-completes)
+//  2. Multi-bill sum-of-residuals (cumulative split-pay)
+//  3. Single-bill partial — slip < residual on the oldest pending
+//  4. No match — returns empty result
+//
+// There is deliberately NO "forgiving" strategy. A tenant who pays only
+// grandTotal while a penalty is outstanding lands in the PARTIAL case: the base
+// is credited, the late fee stays owed, and a human decides whether to chase or
+// waive it. The system never silently waives money. (An earlier version of this
+// comment claimed a forgiving strategy existed — it never did. Don't add one
+// without meaning to.)
 //
 // Multi-bill matching uses each bill's "effective residual" which
 // equals (grandTotal + currentPenalty) when no prior payment has
@@ -697,6 +848,7 @@ func (s *SlipVerifier) matchAndApply(
 			if err != nil {
 				return nil, fmt.Errorf("apply payment bill=%s: %w", b.ID.Hex(), err)
 			}
+			s.syncFinancePaid(ctx, ownerID, updated)
 			return &slipMatchResult{
 				PaidBillIDs: []bson.ObjectID{updated.ID},
 			}, nil
@@ -717,39 +869,33 @@ func (s *SlipVerifier) matchAndApply(
 	// paid for two bills with one slip. Only meaningful for bills
 	// with NO prior partial payment (otherwise the math gets weird;
 	// owner can mop those up manually).
-	sum := 0.0
-	for i, b := range oldest {
-		if b.PaidAmount > 0 {
-			// Skip bills already in partial-pay state for multi-bill
-			// matching — keeps the strategy honest.
-			sum = 0
-			continue
-		}
-		residual := effectiveResidual(&b, penaltyByID[b.ID])
-		sum += residual
-		if approxEq(sum, amount) {
-			// Mark every bill in this prefix paid using its own
-			// residual + expected.
-			paidIDs := make([]bson.ObjectID, 0, i+1)
-			for j := 0; j <= i; j++ {
-				bb := oldest[j]
-				expected := effectiveExpectedTotal(&bb, penaltyByID[bb.ID])
-				updated, err := s.Bills.ApplyPayment(ctx, ownerID, bb.ID,
-					repositories.BillPayment{
-						AmountToCredit:    expected - bb.PaidAmount,
-						LockExpectedTotal: expected,
-						MarkPaid:          true,
-					})
-				if err != nil {
-					return nil, fmt.Errorf("apply payment (cumulative) bill=%s: %w", bb.ID.Hex(), err)
-				}
-				paidIDs = append(paidIDs, updated.ID)
+	// Window is [start,end] INCLUSIVE and may not begin at 0 — a partially-paid
+	// bill breaks the run, and closing a bill the sum excluded would credit it
+	// with money that never covered it. See cumulativeWindow.
+	if start, end, ok := cumulativeWindow(oldest, penaltyByID, amount); ok {
+		paidIDs := make([]bson.ObjectID, 0, end-start+1)
+		for j := start; j <= end; j++ {
+			bb := oldest[j]
+			expected := effectiveExpectedTotal(&bb, penaltyByID[bb.ID])
+			updated, err := s.Bills.ApplyPayment(ctx, ownerID, bb.ID,
+				repositories.BillPayment{
+					AmountToCredit:    expected - bb.PaidAmount,
+					LockExpectedTotal: expected,
+					MarkPaid:          true,
+				})
+			if err != nil {
+				// Return the bills we ALREADY closed alongside the error.
+				// Discarding them would leave real money credited while the
+				// slip records "unmatched" — the transRef never becomes
+				// visible to the duplicate guard, so a re-send gets credited
+				// a second time.
+				return &slipMatchResult{PaidBillIDs: paidIDs},
+					fmt.Errorf("apply payment (cumulative) bill=%s: %w", bb.ID.Hex(), err)
 			}
-			return &slipMatchResult{PaidBillIDs: paidIDs}, nil
+			s.syncFinancePaid(ctx, ownerID, updated)
+			paidIDs = append(paidIDs, updated.ID)
 		}
-		if sum > amount+0.01 {
-			break // overshot — no clean cumulative match
-		}
+		return &slipMatchResult{PaidBillIDs: paidIDs}, nil
 	}
 
 	// Strategy 4 (fallback) — apply slip as a partial credit if we
@@ -761,6 +907,11 @@ func (s *SlipVerifier) matchAndApply(
 		if err != nil {
 			return nil, fmt.Errorf("apply partial payment bill=%s: %w", partialPick.bill.ID.Hex(), err)
 		}
+		// The bill stays PENDING, so the entry stays pending too — but the money
+		// that did arrive must show up. syncBillFinance records it as
+		// received_amount; without this a tenant who paid 500 of 800 left no
+		// trace at all in accounting.
+		s.syncFinancePaid(ctx, ownerID, updated)
 		residual := effectiveExpectedTotal(updated, penaltyByID[updated.ID]) - updated.PaidAmount
 		if residual < 0 {
 			residual = 0
