@@ -428,6 +428,13 @@ func main() {
 		slipVerificationRepo, billRepo, financeRepo, roomRepo, lineSettingsRepo, apartmentRepo)
 	slipReviewCtrl.Authz = apartmentAuthz
 
+	// Sidebar badge counts — one request instead of loading four queues, so the
+	// owner can SEE that slips / tenant requests are waiting without opening
+	// each page on a hunch.
+	pendingCountsCtrl := controllers.NewPendingCountsController(
+		slipVerificationRepo, moveOutRequestRepo, dueDateRequestRepo, maintenanceRequestRepo)
+	pendingCountsCtrl.Authz = apartmentAuthz
+
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret, apartmentRepo)
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
@@ -467,6 +474,7 @@ func main() {
 		BillAttachment:     billAttachmentCtrl,
 		SlipTest:           slipTestCtrl,
 		SlipReview:         slipReviewCtrl,
+		PendingCounts:      pendingCountsCtrl,
 		ApartmentMember:    apartmentMemberCtrl,
 		Admin:              adminCtrl,
 		Lease:              leaseCtrl,

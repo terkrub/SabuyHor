@@ -122,31 +122,25 @@ func (c *TopupController) SubmitSlip(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "ไฟล์สลิปไม่ถูกต้อง (รองรับ PNG/JPEG)", "invalid_image")
 		return
 	}
-	// 2. Verify with EasySlip. Try the decoded QR payload first (fast); if the
-	//    slip has no readable QR or EasySlip can't verify it (often a blurry /
-	//    cropped / chat-compressed verification QR), fall back to uploading the
-	//    whole image, which EasySlip is more tolerant of.
+	// 2. Verify with EasySlip — IMAGE ONLY, one call, one credit.
+	//    Matches the tenant slip path (see SlipVerifier.verifyWithFallback):
+	//    EasySlip bills per call, and asking by QR payload first then falling
+	//    back to the image billed TWICE for every chat-compressed slip while
+	//    adding nothing — EasySlip re-reads the QR off the image itself.
+	//    The payload is still decoded locally (free) for logging/diagnostics.
 	payload, hasQR, _ := helpers.DetectQRCode(raw, mime)
-	var slip *helpers.SlipData
-	var qrErr error
-	if hasQR {
-		slip, qrErr = c.EasySlip.VerifyByQR(ctx, payload)
-	}
-	if !hasQR || qrErr != nil {
-		var imgErr error
-		slip, imgErr = c.EasySlip.VerifyByImage(ctx, raw, mime)
-		if imgErr != nil {
-			code := "easyslip_failed"
-			var esErr *helpers.EasySlipError
-			if errors.As(imgErr, &esErr) && esErr.Code != "" {
-				code = esErr.Code
-			}
-			log.Printf("[topup] slip verify failed user=%v amount=%d hasQR=%t qrErr=%v imgErr=%v code=%s",
-				userID, req.Amount, hasQR, qrErr, imgErr, code)
-			helpers.WriteError(w, http.StatusUnprocessableEntity,
-				"ตรวจสอบสลิปไม่สำเร็จ กรุณาใช้สลิปต้นฉบับจากแอปธนาคาร (ไม่ใช่ภาพที่ครอป/ส่งผ่านแชท)", code)
-			return
+	slip, imgErr := c.EasySlip.VerifyByImage(ctx, raw, mime)
+	if imgErr != nil {
+		code := "easyslip_failed"
+		var esErr *helpers.EasySlipError
+		if errors.As(imgErr, &esErr) && esErr.Code != "" {
+			code = esErr.Code
 		}
+		log.Printf("[topup] slip verify failed user=%v amount=%d hasQR=%t payloadLen=%d imgErr=%v code=%s",
+			userID, req.Amount, hasQR, len(payload), imgErr, code)
+		helpers.WriteError(w, http.StatusUnprocessableEntity,
+			"ตรวจสอบสลิปไม่สำเร็จ กรุณาใช้สลิปต้นฉบับจากแอปธนาคาร (ไม่ใช่ภาพที่ครอป/ส่งผ่านแชท)", code)
+		return
 	}
 
 	slipAmount := slip.Amount.Local.Amount

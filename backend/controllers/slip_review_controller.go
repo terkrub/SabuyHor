@@ -211,10 +211,27 @@ func (c *SlipReviewController) Approve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Duplicate guard: refuse to approve a re-sent slip whose bank transaction
-	// was already credited by another slip — one payment must never close a
-	// second bill. The owner can reject it instead.
-	if dup, derr := c.Slips.HasCreditedTransRef(ctx, ownerID, slip.ApartmentID, slip.TransRef, slip.ID); derr == nil && dup {
+	// Duplicate guard: refuse to approve a re-sent slip whose payment was already
+	// credited — one payment must never close a second bill. The owner can
+	// reject it instead.
+	//
+	// Matches on transRef OR the slip's QR payload. transRef alone was not
+	// enough: it is EMPTY whenever verification failed before EasySlip read it,
+	// and such a row was therefore invisible to the guard — production had one
+	// payment as three rows (one credited, one with no transRef), so approving
+	// the transRef-less one would have credited the same money twice.
+	//
+	// Fails CLOSED: a Mongo error used to be swallowed by `derr == nil && dup`,
+	// silently disabling the guard at the exact moment money is about to move.
+	dup, derr := c.Slips.HasCreditedDuplicate(
+		ctx, ownerID, slip.ApartmentID, slip.TransRef, slip.QRPayload, slip.ID)
+	if derr != nil {
+		log.Printf("slip approve dedupe-check error slip=%s: %v", slip.ID.Hex(), derr)
+		helpers.WriteError(w, http.StatusServiceUnavailable,
+			"ตรวจสอบสลิปซ้ำไม่สำเร็จ กรุณาลองใหม่", "duplicate_check_failed")
+		return
+	}
+	if dup {
 		helpers.WriteError(w, http.StatusConflict,
 			"สลิปนี้ซ้ำกับรายการที่ยืนยันไปแล้ว — ไม่สามารถอนุมัติซ้ำได้", "duplicate_slip")
 		return

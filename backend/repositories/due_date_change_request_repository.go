@@ -153,6 +153,20 @@ func (r *DueDateChangeRequestRepository) CancelByTenant(
 
 // ListByApartment returns all requests for an apartment, optionally filtered
 // by status. Newest first.
+// CountPendingByApartment counts requests still awaiting an owner decision.
+// Feeds the sidebar's "needs attention" badge — a plain CountDocuments so the
+// badge costs nothing next to loading the full list.
+func (r *DueDateChangeRequestRepository) CountPendingByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (int64, error) {
+	return r.coll.CountDocuments(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"status":       models.DueDateChangePending,
+	})
+}
+
 func (r *DueDateChangeRequestRepository) ListByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,

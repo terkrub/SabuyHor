@@ -243,6 +243,32 @@ h3.ant-typography,
   border-left: 3px solid transparent;
   transition: background 0.15s ease, color 0.15s ease;
 }
+/* Count badge on a nav item — queues that fill from outside the app (slips and
+   tenant requests arriving over LINE). Pushed to the right edge with margin-left
+   auto so it sits flush regardless of label length; tabular numerals keep it
+   from jittering as the count changes. Amber rather than red: this is work
+   waiting, not an error. */
+.sbh-nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #e9b949;
+  color: #0e3052;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.sbh-nav.active .sbh-nav-badge {
+  background: #fff;
+  color: #0e3052;
+}
+
 .sbh-nav:hover {
   background: rgba(255, 255, 255, 0.06);
   color: #eaf1f8;

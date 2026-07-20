@@ -221,6 +221,57 @@ func (r *SlipVerificationRepository) HasCreditedTransRef(
 	return n > 0, nil
 }
 
+// HasCreditedDuplicate reports whether ANOTHER slip in this apartment already
+// credited the same payment, matching on the bank transaction reference OR the
+// slip's own QR payload.
+//
+// Why the QR payload matters: HasCreditedTransRef alone returns false the
+// instant trans_ref is empty — and it IS empty whenever verification failed
+// before EasySlip could read it. Production hit exactly that: one payment
+// produced three rows from the same slip image, one credited and one with no
+// trans_ref at all. The transRef-only guard could not see the second, so the
+// owner could approve it from the review queue and credit the same money twice.
+//
+// The slip's QR encodes its own transaction reference (it literally contains
+// the transRef digits), so it is unique per payment and survives a failed
+// verification — it is captured at intake, before EasySlip is ever called.
+// That makes it the right fallback key.
+func (r *SlipVerificationRepository) HasCreditedDuplicate(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	transRef, qrPayload string,
+	excludeID bson.ObjectID,
+) (bool, error) {
+	keys := bson.A{}
+	if transRef != "" {
+		keys = append(keys, bson.M{"trans_ref": transRef})
+	}
+	if qrPayload != "" {
+		keys = append(keys, bson.M{"qr_payload": qrPayload})
+	}
+	if len(keys) == 0 {
+		return false, nil
+	}
+	filter := bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"$or":          keys,
+		"status": bson.M{"$in": bson.A{
+			models.SlipVerifiedPaid,
+			models.SlipPartialCredit,
+			models.SlipManuallyApproved,
+		}},
+	}
+	if !excludeID.IsZero() {
+		filter["_id"] = bson.M{"$ne": excludeID}
+	}
+	n, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // ListForReview returns an apartment's slips whose status is in `statuses`,
 // newest first — used by the owner-side manual-review queue. The heavy image
 // bytes are stripped from each row (fetch them via GetOwned), but HasImage is
@@ -258,6 +309,24 @@ func (r *SlipVerificationRepository) ListForReview(
 		out = append(out, v)
 	}
 	return out, cur.Err()
+}
+
+// CountForReview counts slips in the given statuses — the sidebar badge for
+// ตรวจสอบสลิป. Takes the same status list the review queue filters on so the
+// badge and the page can never disagree about what "pending" means.
+func (r *SlipVerificationRepository) CountForReview(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+	statuses []models.SlipVerificationStatus,
+) (int64, error) {
+	if len(statuses) == 0 {
+		return 0, nil
+	}
+	return r.coll.CountDocuments(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"status":       bson.M{"$in": statuses},
+	})
 }
 
 // GetOwned fetches one verification scoped to its owner — used for the image

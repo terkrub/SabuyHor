@@ -166,17 +166,11 @@ func (s *SlipVerifier) DryRun(
 	out.QRFound = hasQR
 	out.QRPayload = payload
 
-	// Verify with EasySlip: QR payload first (fast), then fall back to uploading
-	// the whole image — more tolerant of a blurry / cropped / chat-compressed
-	// verification QR (tenants often forward slips through LINE, which compresses).
-	var slip *helpers.SlipData
-	var verifyErr error
-	if hasQR {
-		slip, verifyErr = s.EasySlip.VerifyByQR(ctx, payload)
-	}
-	if !hasQR || verifyErr != nil {
-		slip, verifyErr = s.EasySlip.VerifyByImage(ctx, imageData, mimeType)
-	}
+	// Image-only, matching the live path (see verifyWithFallback): ONE EasySlip
+	// call per test instead of two. The old order asked by QR payload first and
+	// fell back to the image, which billed twice for every chat-compressed slip
+	// — and the image call is what actually succeeded.
+	slip, verifyErr := s.EasySlip.VerifyByImage(ctx, imageData, mimeType)
 	if verifyErr != nil {
 		var esErr *helpers.EasySlipError
 		if errors.As(verifyErr, &esErr) {
@@ -407,61 +401,35 @@ func (s *SlipVerifier) TickRetries(ctx context.Context) {
 	}
 }
 
-// verifyWithFallback asks EasySlip using the decoded QR payload first (fast +
-// cheap), then falls back to uploading the slip IMAGE. LINE recompresses
-// forwarded slips, so the embedded verification QR is frequently rejected with
-// "invalid_image" — which is NOT retriable, so without this fallback a slip that
-// EasySlip reads perfectly well from the image was failed outright. This mirrors
-// the slip-test/dry-run path, which is why slip-test succeeded where LINE failed.
+// verifyWithFallback asks EasySlip using the slip IMAGE — one call, one credit.
 //
-// The image is tried on EVERY failed attempt regardless of why the QR failed;
-// the retriability of the surfaced error is what keeps slow-bank retries alive.
+// IMAGE-ONLY BY DESIGN (owner decision 2026-07-20: "keep only image verify to
+// reduce credit use"). EasySlip bills per call, and the previous order — QR
+// payload first, then image on failure — cost TWO credits per attempt while
+// adding nothing: LINE recompresses forwarded slips, so the embedded
+// verification QR is rejected with "invalid_image" essentially every time, and
+// production logs show the image call succeeding immediately after. EasySlip
+// re-reads the QR off the image itself, so the image path is a strict superset
+// of what the payload path could tell us.
+//
+// The decoded QR payload remains the fallback for rows with NO stored image
+// (older rows, or images swept by the 14-day purge) — otherwise those become
+// unverifiable. That path costs the same single call.
 func (s *SlipVerifier) verifyWithFallback(
 	ctx context.Context,
 	qrPayload string,
 	image []byte,
 	mime string,
 ) (*helpers.SlipData, error) {
-	var qrErr error
+	if len(image) > 0 {
+		return s.EasySlip.VerifyByImage(ctx, image, mime)
+	}
 	if qrPayload != "" {
-		slip, err := s.EasySlip.VerifyByQR(ctx, qrPayload)
-		if err == nil {
-			return slip, nil
-		}
-		qrErr = err
+		return s.EasySlip.VerifyByQR(ctx, qrPayload)
 	}
-
-	// ALWAYS try the image when the QR didn't produce a slip — on every attempt,
-	// whatever the QR failed with (owner's call). The two lookups are not
-	// equivalent: EasySlip re-reads the QR off the image itself, so an image call
-	// still rescues the case where OUR locally decoded payload was subtly wrong
-	// (which EasySlip reports as slip_not_found, indistinguishable from a slow
-	// bank). Costs one extra EasySlip call per failed attempt.
-	if len(image) == 0 {
-		if qrErr != nil {
-			return nil, qrErr // nothing to fall back to
-		}
-		// Neither a QR payload nor an image — nothing to verify at all. Return an
-		// error rather than (nil, nil), which would nil-deref in the caller.
-		return nil, errors.New("slip has neither QR payload nor image")
-	}
-
-	viaImage, imgErr := s.EasySlip.VerifyByImage(ctx, image, mime)
-	if imgErr == nil {
-		return viaImage, nil
-	}
-
-	// Both failed — and WHICH error we surface decides the slip's fate, because
-	// handleVerifyError retries on a retriable error and gives up on anything
-	// else. So never let a non-retriable image error ("invalid_image") mask a
-	// retriable QR error ("slip_not_found" = the bank hasn't published the
-	// transfer yet): that would cancel the 10-min retries slow banks depend on.
-	// Retriability is the tiebreak; otherwise the image error wins as the more
-	// recent, more complete signal.
-	if helpers.IsRetriable(qrErr) && !helpers.IsRetriable(imgErr) {
-		return nil, qrErr
-	}
-	return nil, imgErr
+	// Nothing to verify at all. Return an error rather than (nil, nil), which
+	// would nil-deref in the caller.
+	return nil, errors.New("slip has neither an image nor a QR payload")
 }
 
 // tryVerify is the single-attempt path used by both first-call and
@@ -524,7 +492,8 @@ func (s *SlipVerifier) tryVerify(
 	// Fail CLOSED: if we can't run the duplicate check we must not credit. The
 	// old `derr == nil && dup` silently DISABLED the guard on a Mongo hiccup —
 	// exactly when a retry storm makes double-sends most likely.
-	dup, derr := s.Slips.HasCreditedTransRef(ctx, row.OwnerID, row.ApartmentID, row.TransRef, row.ID)
+	dup, derr := s.Slips.HasCreditedDuplicate(
+		ctx, row.OwnerID, row.ApartmentID, row.TransRef, row.QRPayload, row.ID)
 	if derr != nil {
 		log.Printf("slip dedupe-check error apartment=%s slip=%s: %v",
 			row.ApartmentID.Hex(), row.ID.Hex(), derr)

@@ -12,6 +12,7 @@ import {
 import { apartments as apartmentsApi, apartmentRole, type Apartment } from '../lib/apartments'
 import { apartmentProfileApi } from '../lib/apartmentProfile'
 import { useApartmentLogos } from '../lib/useApartmentLogos'
+import { usePendingCounts, type PendingCounts } from '../lib/pendingCounts'
 import {
   APARTMENT_NAV,
   NAV_GROUPS,
@@ -34,12 +35,14 @@ function RailContent({
   apartments,
   logoUrl,
   logoByApt,
+  pending,
   onNavigate,
 }: {
   apartment: Apartment | null
   apartments: Apartment[]
   logoUrl?: string | null
   logoByApt?: Record<string, string>
+  pending?: PendingCounts
   onNavigate?: () => void
 }) {
   const { id = '' } = useParams<{ id: string }>()
@@ -85,6 +88,23 @@ function RailContent({
                 >
                   {item.icon}
                   <span>{item.label}</span>
+                  {(() => {
+                    // Queues that fill up from OUTSIDE the app (a tenant sends a
+                    // slip or a request over LINE) get a count, so the owner can
+                    // see work is waiting without opening the page to check.
+                    const n =
+                      item.key === 'slip-review'
+                        ? (pending?.slipReviews ?? 0)
+                        : item.key === 'move-out-requests'
+                          ? (pending?.tenantRequests ?? 0)
+                          : 0
+                    if (n <= 0) return null
+                    return (
+                      <span className="sbh-nav-badge" aria-label={`${n} รายการรอดำเนินการ`}>
+                        {n > 99 ? '99+' : n}
+                      </span>
+                    )
+                  })()}
                 </NavLink>
               ))}
             </div>
@@ -156,6 +176,10 @@ export function ApartmentLayout() {
   // Keyed off `list` (not ctx.apartments) because hooks must run before this
   // component's early returns, and ctx is only built after them.
   const logoByApt = useApartmentLogos(list)
+  // Sidebar badges. Polled, because this work arrives from OUTSIDE the browser
+  // (a tenant sends a slip over LINE) — nothing the owner does in this tab
+  // would otherwise trigger a refetch.
+  const pending = usePendingCounts(id)
 
   useEffect(() => {
     let alive = true
@@ -273,6 +297,7 @@ export function ApartmentLayout() {
             apartments={ctx.apartments}
             logoUrl={logoUrl}
             logoByApt={logoByApt}
+            pending={pending}
           />
         </aside>
       )}
@@ -291,6 +316,7 @@ export function ApartmentLayout() {
             apartments={ctx.apartments}
             logoUrl={logoUrl}
             logoByApt={logoByApt}
+            pending={pending}
             onNavigate={() => setDrawerOpen(false)}
           />
         </Drawer>

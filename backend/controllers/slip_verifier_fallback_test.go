@@ -11,9 +11,9 @@ import (
 	"sabuyhor/backend/helpers"
 )
 
-// easySlipStub mimics EasySlip: the JSON (QR payload) call fails with
-// "invalid_image" — exactly what production returned for LINE-forwarded slips —
-// while the multipart (image) call succeeds.
+// easySlipStub mimics EasySlip's two endpoints. The JSON (QR payload) branch is
+// retained deliberately: verification is image-only now, so a test that trips it
+// is proving we called an endpoint we shouldn't have.
 func easySlipStub(t *testing.T, payloadStatus int, payloadBody string, imageOK bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,10 +39,11 @@ func verifierWith(url string) *SlipVerifier {
 	return &SlipVerifier{EasySlip: helpers.NewEasySlipClient("test-key", url)}
 }
 
-// The production bug: the LINE path only tried the QR payload, so a slip that
-// EasySlip could read from the IMAGE was failed outright ("invalid_image" is not
-// retriable). The fallback must recover it.
-func TestVerifyWithFallback_ImageRecoversRejectedPayload(t *testing.T) {
+// The original production bug in its final form: LINE recompresses forwarded
+// slips so the embedded QR is unreadable, but EasySlip reads the same slip fine
+// from the IMAGE. Now that the image is the ONLY call, this is simply the happy
+// path — kept because it uses a realistic payload and asserts the parsed fields.
+func TestVerifyWithFallback_ReadsSlipFromImage(t *testing.T) {
 	srv := easySlipStub(t, http.StatusBadRequest, `{"status":400,"message":"invalid_image"}`, true)
 	defer srv.Close()
 
@@ -62,30 +63,37 @@ func TestVerifyWithFallback_ImageRecoversRejectedPayload(t *testing.T) {
 	}
 }
 
-// A good QR must NOT trigger a needless image upload (it costs an extra call).
-func TestVerifyWithFallback_UsesQRWhenItWorks(t *testing.T) {
-	calls := 0
+// EasySlip bills per call, so when an image is present it must be the ONLY
+// call — the QR-payload endpoint is never touched. This is the credit-saving
+// contract (owner: "keep only image verify to reduce credit use"); the previous
+// QR-then-image order billed twice for every chat-compressed slip.
+func TestVerifyWithFallback_ImageOnly_NeverCallsQREndpoint(t *testing.T) {
+	calls, imageCalls := 0, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
-			t.Error("image upload must not happen when the QR payload succeeds")
+			imageCalls++
+		} else {
+			t.Error("the QR-payload endpoint must NOT be called when an image is available — it costs a credit")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":200,"data":{"transRef":"QR-OK","amount":{"local":{"amount":51}}}}`))
+		_, _ = w.Write([]byte(`{"status":200,"data":{"transRef":"IMG-OK","amount":{"local":{"amount":51}}}}`))
 	}))
 	defer srv.Close()
 
 	slip, err := verifierWith(srv.URL).verifyWithFallback(context.Background(), "payload", []byte("img"), "image/jpeg")
-	if err != nil || slip.TransRef != "QR-OK" {
-		t.Fatalf("expected QR success, got slip=%+v err=%v", slip, err)
+	if err != nil || slip.TransRef != "IMG-OK" {
+		t.Fatalf("expected the image call to carry it, got slip=%+v err=%v", slip, err)
 	}
-	if calls != 1 {
-		t.Fatalf("expected exactly 1 EasySlip call, got %d", calls)
+	if calls != 1 || imageCalls != 1 {
+		t.Fatalf("expected exactly ONE EasySlip call and it must be the image one, got calls=%d image=%d", calls, imageCalls)
 	}
 }
 
-// When both fail we surface the IMAGE error (the more relevant final signal).
-func TestVerifyWithFallback_BothFail(t *testing.T) {
+// The image call failing is the whole story now — its error is what
+// handleVerifyError classifies. (Pre-image-only this asserted a QR-vs-image
+// tiebreak; with one call there is no tiebreak left to get wrong.)
+func TestVerifyWithFallback_ImageErrorSurfaces(t *testing.T) {
 	srv := easySlipStub(t, http.StatusBadRequest, `{"status":400,"message":"invalid_payload"}`, false)
 	defer srv.Close()
 
@@ -99,22 +107,15 @@ func TestVerifyWithFallback_BothFail(t *testing.T) {
 	}
 }
 
-// THE CRITICAL INVARIANT (user: "some bank still need retry" + "image retry on
-// every attempt no matter what it failed from"). The image IS attempted even
-// when the QR failed with the retriable slip_not_found — but the surfaced error
-// must STAY retriable, because handleVerifyError decides retry-vs-give-up purely
-// on that error. If the image's non-retriable "invalid_image" leaked out here it
-// would kill the 10-min retry window slow banks depend on.
-func TestVerifyWithFallback_SlipNotFoundStaysRetriableEvenAfterImage(t *testing.T) {
-	imageCalls := 0
+// STILL THE CRITICAL INVARIANT (user: "some bank still need retry"). With a
+// single call there is no tiebreak to get wrong — the one error's retriability
+// drives handleVerifyError directly — so a slow bank's slip_not_found from the
+// IMAGE call must keep the 10-min retry window alive.
+func TestVerifyWithFallback_SlipNotFoundFromImageStaysRetriable(t *testing.T) {
+	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
-			imageCalls++
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"status":400,"message":"invalid_image"}`))
-			return
-		}
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"status":404,"message":"slip_not_found"}`))
 	}))
@@ -125,19 +126,19 @@ func TestVerifyWithFallback_SlipNotFoundStaysRetriableEvenAfterImage(t *testing.
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if imageCalls != 1 {
-		t.Fatalf("image must be tried on every attempt, got %d image calls", imageCalls)
+	if calls != 1 {
+		t.Fatalf("a failed attempt must still cost exactly ONE credit, got %d calls", calls)
 	}
 	if !helpers.IsRetriable(err) {
 		t.Fatalf("slip_not_found must stay RETRIABLE so slow banks get retried, got %v", err)
 	}
 }
 
-// The image rescues a slow-bank-looking failure: EasySlip reports slip_not_found
-// for OUR locally decoded payload (which was subtly wrong), but re-reads the QR
-// off the image itself and finds the transfer. Before this, such a slip retried
-// fruitlessly for an hour and then failed.
-func TestVerifyWithFallback_ImageRescuesSlipNotFound(t *testing.T) {
+// EasySlip re-reads the QR off the image itself, which is exactly why the
+// separate payload call was droppable: anything the payload could have told us,
+// the image call tells us too. The stub here still answers the (now unused) QR
+// endpoint with slip_not_found to prove we never consult it.
+func TestVerifyWithFallback_ImageAloneFindsTheSlip(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
@@ -157,11 +158,9 @@ func TestVerifyWithFallback_ImageRescuesSlipNotFound(t *testing.T) {
 	}
 }
 
-// The REVERSE tiebreak direction: non-retriable QR + retriable image. The
-// surfaced error must be the retriable one so the slip keeps retrying. Without
-// this, a "simplification" of the tiebreak to `return nil, qrErr` would pass
-// every other test in this file while silently killing the retry window.
-func TestVerifyWithFallback_NonRetriableQRPlusRetriableImageStaysRetriable(t *testing.T) {
+// A retriable IMAGE error (rate_limit) must keep the slip retriable — this is
+// the guarantee slow banks depend on, and the only error source that remains.
+func TestVerifyWithFallback_RetriableImageErrorStaysRetriable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
@@ -185,8 +184,9 @@ func TestVerifyWithFallback_NonRetriableQRPlusRetriableImageStaysRetriable(t *te
 	}
 }
 
-// Both retriable → still retriable (the image error is fine to surface).
-func TestVerifyWithFallback_BothRetriableStaysRetriable(t *testing.T) {
+// A retriable image error stays retriable regardless of what the (unused) QR
+// endpoint would have said.
+func TestVerifyWithFallback_RetriableStaysRetriable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)

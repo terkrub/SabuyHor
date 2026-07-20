@@ -30,12 +30,14 @@ type Dependencies struct {
 	BillAttachment     *controllers.PublicBillAttachmentController
 	SlipTest           *controllers.SlipTestController
 	SlipReview         *controllers.SlipReviewController
-	ApartmentMember    *controllers.ApartmentMemberController
-	Admin              *controllers.AdminController
-	Lease              *controllers.LeaseContractController
-	PublicLease        *controllers.PublicLeaseController
-	JWTSecret          string
-	AdminPhones        string
+	// Sidebar badge counts (slip reviews + tenant requests) in one request.
+	PendingCounts   *controllers.PendingCountsController
+	ApartmentMember *controllers.ApartmentMemberController
+	Admin           *controllers.AdminController
+	Lease           *controllers.LeaseContractController
+	PublicLease     *controllers.PublicLeaseController
+	JWTSecret       string
+	AdminPhones     string
 }
 
 // Register builds the HTTP handler for all routes. Protected routes require
@@ -193,6 +195,9 @@ func Register(deps Dependencies) http.Handler {
 		protected("GET /api/apartments/{apartmentId}/slip-reviews", deps.SlipReview.List)
 		protected("GET /api/apartments/{apartmentId}/slip-reviews/{id}/image", deps.SlipReview.Image)
 		protected("POST /api/slip-reviews/{id}/approve", deps.SlipReview.Approve)
+		if deps.PendingCounts != nil {
+			protected("GET /api/apartments/{apartmentId}/pending-counts", deps.PendingCounts.Get)
+		}
 		protected("POST /api/slip-reviews/{id}/reject", deps.SlipReview.Reject)
 	}
 
