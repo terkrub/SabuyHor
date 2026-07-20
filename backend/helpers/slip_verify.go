@@ -31,9 +31,9 @@ type VerifyResult struct {
 // any one of three "pairings" passing is enough — each pairing requires
 // the matched identity AND the name to agree.
 //
-//   1. PromptPay ID + Name
-//   2. Bank Account Number + Name
-//   3. Bank ID + Account Number + Name
+//  1. PromptPay ID + Name
+//  2. Bank Account Number + Name
+//  3. Bank ID + Account Number + Name
 //
 // Returns valid=true with reason="not_configured" when no expected
 // identity is set — owners who haven't onboarded payment verification
@@ -117,9 +117,10 @@ func boolMark(b bool) string {
 
 // normalisePhone strips spaces/dashes/+/() and the leading 0 or 66
 // country code so two phone formats can be compared.
-//   "0881234567" → "881234567"
-//   "+66881234567" → "881234567"
-//   "0066881234567" → "881234567"
+//
+//	"0881234567" → "881234567"
+//	"+66881234567" → "881234567"
+//	"0066881234567" → "881234567"
 func normalisePhone(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -170,7 +171,12 @@ func accountNumbersMatch(a, b string) bool {
 	if len(short) < 4 {
 		return false
 	}
-	return strings.HasSuffix(long, short)
+	if strings.HasSuffix(long, short) {
+		return true
+	}
+	// Interior-masked account numbers ("xxx-x-x4223-x") lose alignment when the
+	// mask is stripped, so fall back to the wildcard comparison.
+	return maskedIdentityMatch(a, b)
 }
 
 // promptPayMatch compares a slip's receiver PromptPay / e-wallet proxy against
@@ -184,7 +190,99 @@ func promptPayMatch(slipProxy, expected string) bool {
 	if rp != "" && rp == ep {
 		return true
 	}
-	return accountNumbersMatch(slipProxy, expected)
+	if accountNumbersMatch(slipProxy, expected) {
+		return true
+	}
+	// Thai slips routinely MASK the PromptPay number ("098-xxx-6557"). Stripping
+	// the mask as punctuation collapses it to "0986557", which then matches
+	// nothing — so a real payment to the right account read as wrong-receiver.
+	return maskedIdentityMatch(slipProxy, expected)
+}
+
+// maskedIdentityMatch compares a possibly-MASKED identity from a slip against
+// the full value we expect, treating mask characters as single-digit wildcards
+// and aligning from the right.
+//
+// Banks print things like "098-xxx-6557" or "xxx-x-x4223-x". The mask hides
+// interior digits, so neither equality nor a prefix/suffix comparison can work:
+// removing the mask characters silently shortens the number and destroys
+// alignment. Comparing position-by-position from the right preserves it, and
+// right-alignment also absorbs the leading-zero / country-code variations
+// ("0988456557" vs "988456557" vs "66988456557").
+//
+// Guard against false positives: at least minRevealed digits must be visible
+// AND every visible digit must agree. A heavily masked number simply doesn't
+// match rather than matching everything. Note every caller pairs this with a
+// NAME check, which is the same way a human eyeballs a slip.
+func maskedIdentityMatch(masked, expected string) bool {
+	const minRevealed = 4
+
+	// Keep digits; map any mask glyph to '?'. Everything else is punctuation.
+	toPattern := func(s string) string {
+		var b strings.Builder
+		for _, r := range strings.ToLower(s) {
+			switch {
+			case r >= '0' && r <= '9':
+				b.WriteRune(r)
+			case r == 'x' || r == '*' || r == '#' || r == '•' || r == '·':
+				b.WriteByte('?')
+			}
+		}
+		return b.String()
+	}
+
+	// Strip phone prefixes before aligning. Right-alignment alone can't absorb
+	// them, because the local form's leading "0" is REPLACED by "66" in the
+	// international form rather than prefixed — so "098???6557" and
+	// "66988456557" would misalign by one digit. Only concrete (unmasked)
+	// leading characters are trimmed; a mask at the front is left alone.
+	trimPhonePrefix := func(p string) string {
+		if strings.HasPrefix(p, "0066") {
+			p = p[4:]
+		} else if strings.HasPrefix(p, "66") && len(p) > 9 {
+			p = p[2:]
+		}
+		for strings.HasPrefix(p, "0") {
+			p = p[1:]
+		}
+		return p
+	}
+
+	mp := trimPhonePrefix(toPattern(masked))
+	ep := trimPhonePrefix(toPattern(expected))
+	if mp == "" || ep == "" {
+		return false
+	}
+	// The expected side must be a concrete number; if it is itself masked we
+	// have nothing trustworthy to compare against.
+	if strings.Contains(ep, "?") {
+		return false
+	}
+	if !strings.Contains(mp, "?") {
+		return false // not masked — the plain comparators already handled it
+	}
+
+	// Right-align and compare over the overlap.
+	n := len(mp)
+	if len(ep) < n {
+		n = len(ep)
+	}
+	if n < minRevealed {
+		return false
+	}
+	revealed := 0
+	for i := 1; i <= n; i++ {
+		mc := mp[len(mp)-i]
+		ec := ep[len(ep)-i]
+		if mc == '?' {
+			continue
+		}
+		if mc != ec {
+			return false
+		}
+		revealed++
+	}
+	return revealed >= minRevealed
 }
 
 // namesMatch is a fuzzy comparator tolerant of common Thai-name
