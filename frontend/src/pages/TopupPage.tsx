@@ -15,6 +15,7 @@ import {
   type CreditTransaction,
   type TopupOptions,
   type TopupPackage,
+  type TopupQR,
   type TopupResult,
 } from '../lib/credits'
 import { useServiceRates } from '../lib/serviceRates'
@@ -54,6 +55,34 @@ export function TopupPage() {
 
   const pkgs = options?.packages ?? []
   const selectedPkg = pkgs.find((p) => p.amount === selected) ?? null
+
+  // PromptPay QR carrying the CHOSEN amount. The static QR the admin uploads
+  // has no amount in it, so the payer has to type the number themselves —
+  // the easiest way to mistype a top-up and land in the wrong-amount rejection.
+  // Falls back to the static QR if generation fails, so paying is never blocked.
+  const [amountQR, setAmountQR] = useState<TopupQR | null>(null)
+  const [qrFailed, setQrFailed] = useState(false)
+  useEffect(() => {
+    if (!selectedPkg) {
+      setAmountQR(null)
+      setQrFailed(false)
+      return
+    }
+    let alive = true
+    setAmountQR(null)
+    setQrFailed(false)
+    creditsApi
+      .topupQR(selectedPkg.amount)
+      .then((qr) => {
+        if (alive) setAmountQR(qr)
+      })
+      .catch(() => {
+        if (alive) setQrFailed(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [selectedPkg?.amount])
   // The highest-value package gets the crown.
   const bestAmount = pkgs.reduce((m, p) => Math.max(m, p.amount), 0)
 
@@ -246,12 +275,30 @@ export function TopupPage() {
                   <span className="font-medium text-slate-700">โอนเงินเข้าพร้อมเพย์</span>
                 </div>
                 <div className="rounded-xl border border-dashed border-slate-300 p-4">
-                  {options?.receivingQrDataUrl ? (
-                    <img
-                      src={options.receivingQrDataUrl}
-                      alt="PromptPay QR"
-                      className="mx-auto mb-3 h-40 w-40 rounded-lg border border-slate-200 object-contain"
-                    />
+                  {amountQR ? (
+                    <div className="mb-3 flex flex-col items-center">
+                      <img
+                        src={amountQR.imageDataUrl}
+                        alt={`PromptPay QR ฿${nf.format(amountQR.amount)}`}
+                        className="h-40 w-40 rounded-lg border border-slate-200 object-contain"
+                      />
+                      <span className="mt-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                        ระบุยอด ฿{nf.format(amountQR.amount)} ในคิวอาร์แล้ว — สแกนแล้วกดยืนยันได้เลย
+                      </span>
+                    </div>
+                  ) : options?.receivingQrDataUrl ? (
+                    <div className="mb-3 flex flex-col items-center">
+                      <img
+                        src={options.receivingQrDataUrl}
+                        alt="PromptPay QR"
+                        className="h-40 w-40 rounded-lg border border-slate-200 object-contain"
+                      />
+                      <span className="mt-1.5 text-xs text-slate-400">
+                        {qrFailed
+                          ? 'สร้างคิวอาร์ระบุยอดไม่สำเร็จ — กรุณากรอกยอดเอง'
+                          : 'กำลังสร้างคิวอาร์ระบุยอด…'}
+                      </span>
+                    </div>
                   ) : null}
                   <dl className="space-y-1.5 text-sm">
                     <div className="flex justify-between gap-2">

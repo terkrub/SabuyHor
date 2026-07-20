@@ -34,6 +34,16 @@ export type TopupResult = {
   bonus: number // bonus credits
 }
 
+/** A generated PromptPay QR for one top-up amount. */
+export type TopupQR = {
+  amount: number
+  /** `data:image/png;base64,…` — render directly in an <img>. */
+  imageDataUrl: string
+  /** EMVCo payload encoded in the QR (tag 54 carries the amount). */
+  payload: string
+  receiverName: string
+}
+
 /** Admin-configurable per-action credit charges (from service_config). */
 export type ServiceRates = {
   billCharge: number // credits to create one room-month bill
@@ -51,6 +61,12 @@ export const credits = {
   },
   async topupOptions() {
     return api<TopupOptions>('/credits/topup-options')
+  },
+  /** PromptPay QR with the amount already encoded, so the payer scans and
+   *  confirms instead of typing the number into their banking app. Free —
+   *  EasySlip does not bill QR generation against the verification quota. */
+  async topupQR(amount: number) {
+    return api<TopupQR>(`/credits/topup-qr?amount=${encodeURIComponent(amount)}`)
   },
   async submitTopupSlip(amount: number, imageDataUrl: string) {
     return api<TopupResult>('/credits/topup-slip', {

@@ -76,6 +76,7 @@ func Register(deps Dependencies) http.Handler {
 	// Real, slip-verified credit top-up (packages + bonus, paid via bank transfer).
 	if deps.Topup != nil {
 		protected("GET /api/credits/topup-options", deps.Topup.Options)
+		protected("GET /api/credits/topup-qr", deps.Topup.QR)
 		protected("POST /api/credits/topup-slip", deps.Topup.SubmitSlip)
 	}
 

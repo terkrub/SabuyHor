@@ -263,3 +263,123 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
+
+// ─── QR generation ──────────────────────────────────────────────────────────
+
+// QRResult is a generated PromptPay QR: the PNG itself plus the EMVCo payload
+// string encoded inside it.
+type QRResult struct {
+	// ImageDataURL is a ready-to-render `data:image/png;base64,…` string.
+	ImageDataURL string
+	// Payload is the EMVCo QR string. Kept because it identifies the QR
+	// independently of the image bytes.
+	Payload string
+}
+
+// promptPayIDField decides WHICH PromptPay field EasySlip expects for an
+// identifier, since the API takes exactly one of msisdn / natId / eWalletId and
+// we only store a bare string.
+//
+// Classified by shape, which is unambiguous in Thailand:
+//   - 13 digits → national ID
+//   - 15 digits → e-wallet ID
+//   - anything else that looks like a phone → msisdn (normalised to 0XXXXXXXXX,
+//     because the API documents that format and a stored +66/66 form would
+//     otherwise be rejected)
+func promptPayIDField(raw string) (field, value string, ok bool) {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, raw)
+	switch {
+	case len(digits) == 13:
+		return "natId", digits, true
+	case len(digits) == 15:
+		return "eWalletId", digits, true
+	}
+	// Phone: accept 0XXXXXXXXX, 66XXXXXXXXX and 0066XXXXXXXXX, emit 0XXXXXXXXX.
+	national := strings.TrimPrefix(strings.TrimPrefix(digits, "0066"), "66")
+	national = strings.TrimLeft(national, "0")
+	if len(national) == 9 {
+		return "msisdn", "0" + national, true
+	}
+	return "", "", false
+}
+
+// GeneratePromptPayQR asks EasySlip for a PromptPay QR that already carries the
+// amount, so the payer scans and confirms instead of typing the number in.
+//
+// Does NOT consume verification quota (EasySlip documents QR generation as
+// free), and the generated QR is valid indefinitely — so the result is safe to
+// cache by (id, amount).
+func (c *EasySlipClient) GeneratePromptPayQR(
+	ctx context.Context,
+	promptPayID string,
+	amount float64,
+) (*QRResult, error) {
+	field, value, ok := promptPayIDField(promptPayID)
+	if !ok {
+		return nil, fmt.Errorf("promptpay id %q is not a phone, national id or e-wallet id", promptPayID)
+	}
+	body := map[string]any{"type": "PROMPTPAY", field: value}
+	if amount > 0 {
+		body["amount"] = amount
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/qr/generate", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	var parsed struct {
+		Status  int    `json:"status"`
+		Message string `json:"message"`
+		Data    struct {
+			Image   string `json:"image"`
+			Mime    string `json:"mime"`
+			Payload string `json:"payload"`
+		} `json:"data"`
+	}
+	// The PNG can be a few hundred KB of base64, so allow a generous cap.
+	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	// snippet keeps error logs readable — never echo a whole base64 image.
+	snippet := func() string {
+		if len(bodyBytes) > 400 {
+			return string(bodyBytes[:400]) + "…"
+		}
+		return string(bodyBytes)
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("easyslip qr: bad response (http %d): %s", res.StatusCode, snippet())
+	}
+	if res.StatusCode < 200 || res.StatusCode > 299 || parsed.Data.Image == "" {
+		return nil, &EasySlipError{
+			HTTPStatus: res.StatusCode,
+			Code:       parsed.Message,
+			Raw:        snippet(),
+		}
+	}
+
+	mime := parsed.Data.Mime
+	if mime == "" {
+		mime = "image/png"
+	}
+	return &QRResult{
+		ImageDataURL: "data:" + mime + ";base64," + parsed.Data.Image,
+		Payload:      parsed.Data.Payload,
+	}, nil
+}

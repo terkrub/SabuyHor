@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"sabuyhor/backend/helpers"
@@ -62,6 +64,117 @@ func (c *TopupController) Options(w http.ResponseWriter, r *http.Request) {
 		// Whether top-ups can actually be redeemed right now.
 		"available": c.EasySlip != nil && cfg.ReceivingPromptPayID != "",
 	})
+}
+
+// ─── GET /api/credits/topup-qr?amount=N ─────────────────────────────────────
+//
+// Returns a PromptPay QR with the AMOUNT already encoded, so the buyer scans
+// and confirms instead of typing the number into their banking app — the old
+// static QR carried no amount, which is the single easiest way to mistype a
+// top-up and land in the wrong-amount rejection path.
+//
+// Costs nothing: EasySlip documents QR generation as NOT consuming verification
+// quota, and the QR is valid indefinitely — hence the cache below.
+func (c *TopupController) QR(w http.ResponseWriter, r *http.Request) {
+	if _, err := helpers.CurrentUserID(r.Context()); err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return
+	}
+	if c.EasySlip == nil {
+		helpers.WriteError(w, http.StatusServiceUnavailable,
+			"ระบบยังไม่ได้ตั้งค่า EasySlip", "easyslip_not_configured")
+		return
+	}
+	amount, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("amount")), 10, 64)
+	if err != nil || amount <= 0 {
+		helpers.WriteError(w, http.StatusBadRequest, "จำนวนเงินไม่ถูกต้อง", "invalid_amount")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	cfg, err := c.Config.Get(ctx)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดการตั้งค่าไม่สำเร็จ", "load_failed")
+		return
+	}
+	if strings.TrimSpace(cfg.ReceivingPromptPayID) == "" {
+		helpers.WriteError(w, http.StatusServiceUnavailable,
+			"ยังไม่ได้ตั้งค่าบัญชีรับเงิน", "receiver_not_configured")
+		return
+	}
+	// Only the offered packages. An arbitrary amount would produce a QR whose
+	// payment can never match a package and would be rejected after the buyer
+	// has already transferred — better to refuse before money moves.
+	valid := false
+	for _, p := range cfg.Packages {
+		if p.Amount == amount {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"จำนวนเงินนี้ไม่อยู่ในแพ็กเกจที่เปิดให้เติม", "amount_not_offered")
+		return
+	}
+
+	key := cfg.ReceivingPromptPayID + "|" + strconv.FormatInt(amount, 10)
+	if hit, ok := topupQRCache.get(key); ok {
+		helpers.WriteJSON(w, http.StatusOK, hit)
+		return
+	}
+
+	qr, err := c.EasySlip.GeneratePromptPayQR(ctx, cfg.ReceivingPromptPayID, float64(amount))
+	if err != nil {
+		log.Printf("[topup] qr generate failed amount=%d: %v", amount, err)
+		helpers.WriteError(w, http.StatusBadGateway,
+			"สร้าง QR ไม่สำเร็จ กรุณาสแกน QR ด้านล่างแล้วกรอกจำนวนเงินเอง", "qr_generate_failed")
+		return
+	}
+	out := map[string]any{
+		"amount":       amount,
+		"imageDataUrl": qr.ImageDataURL,
+		"payload":      qr.Payload,
+		"receiverName": cfg.ReceivingName,
+	}
+	topupQRCache.put(key, out)
+	helpers.WriteJSON(w, http.StatusOK, out)
+}
+
+// topupQRCache memoises generated QRs. The (promptpay, amount) pair fully
+// determines the image and EasySlip states the QR never expires, so this is a
+// pure win: the page can be reloaded freely without a round-trip each time.
+// Bounded so a config change can't grow it without limit.
+var topupQRCache = newQRCache(64)
+
+type qrCache struct {
+	mu    sync.Mutex
+	max   int
+	items map[string]map[string]any
+}
+
+func newQRCache(max int) *qrCache {
+	return &qrCache{max: max, items: make(map[string]map[string]any, max)}
+}
+
+func (c *qrCache) get(k string) (map[string]any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.items[k]
+	return v, ok
+}
+
+func (c *qrCache) put(k string, v map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.items) >= c.max {
+		// Crude but sufficient: the key space is (few accounts x few packages),
+		// so a full reset is cheaper than tracking LRU metadata.
+		c.items = make(map[string]map[string]any, c.max)
+	}
+	c.items[k] = v
 }
 
 type submitTopupRequest struct {
