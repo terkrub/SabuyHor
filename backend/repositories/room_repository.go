@@ -94,6 +94,61 @@ func (r *RoomRepository) ListByApartment(
 	return out, nil
 }
 
+// RoomCounts is the live occupancy for one apartment.
+type RoomCounts struct{ Total, Vacant int }
+
+// CountsByApartments returns live total/vacant counts for many apartments in a
+// SINGLE aggregation, keyed by apartment id.
+//
+// Occupancy is derived data: the rooms collection is the only thing that knows
+// it. The apartment document also carries denormalized total_rooms /
+// available_rooms counters, but they drift the moment ANY code path changes a
+// room's tenant without resyncing — completing a move-in did exactly that, and
+// an apartment with every room occupied reported "0/50 (0%)". Serving the count
+// live removes that whole failure mode: there is no counter left to go stale.
+//
+// "Vacant" matches CountVacantByApartment exactly (tenant_name empty or absent)
+// so every occupancy number in the app agrees.
+func (r *RoomRepository) CountsByApartments(
+	ctx context.Context,
+	apartmentIDs []bson.ObjectID,
+) (map[bson.ObjectID]RoomCounts, error) {
+	out := make(map[bson.ObjectID]RoomCounts, len(apartmentIDs))
+	if len(apartmentIDs) == 0 {
+		return out, nil
+	}
+	cur, err := r.coll.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"apartment_id": bson.M{"$in": apartmentIDs}}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":   "$apartment_id",
+			"total": bson.M{"$sum": 1},
+			"vacant": bson.M{"$sum": bson.M{"$cond": bson.A{
+				bson.M{"$in": bson.A{
+					bson.M{"$ifNull": bson.A{"$tenant_name", ""}},
+					bson.A{"", nil},
+				}},
+				1, 0,
+			}}},
+		}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	for cur.Next(ctx) {
+		var row struct {
+			ID     bson.ObjectID `bson:"_id"`
+			Total  int           `bson:"total"`
+			Vacant int           `bson:"vacant"`
+		}
+		if err := cur.Decode(&row); err != nil {
+			return nil, err
+		}
+		out[row.ID] = RoomCounts{Total: row.Total, Vacant: row.Vacant}
+	}
+	return out, cur.Err()
+}
+
 // GetByIDUnscoped fetches a room by _id without owner-scoping. Used
 // by controllers that operate on /rooms/{id} (no apartmentID in path):
 // they need to read the room first to learn its apartment_id, then run

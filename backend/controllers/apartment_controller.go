@@ -121,11 +121,62 @@ func (c *ApartmentController) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	c.applyLiveRoomCounts(ctx, items)
+
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // Get returns one apartment when the requester is owner OR member.
 // Sets MyRole on the response so the frontend can gate UI.
+// applyLiveRoomCounts overwrites each apartment's denormalized total/available
+// room counters with the live truth from the rooms collection.
+//
+// Those stored counters only stay correct while EVERY code path that changes a
+// room's tenant remembers to resync them — and one didn't: completing a move-in
+// occupied a room without touching them, so a fully tenanted building reported
+// "0/50 (0%)" indefinitely. Rather than hunt for the next path that forgets,
+// serve the derived value derived. One aggregation covers the whole list.
+//
+// Best-effort: on error the stored values are left in place, which is no worse
+// than before. The stored fields are still maintained (other code reads them);
+// this just guarantees the API never hands out a stale one.
+func (c *ApartmentController) applyLiveRoomCounts(ctx context.Context, items []models.Apartment) {
+	if c.Rooms == nil || len(items) == 0 {
+		return
+	}
+	ids := make([]bson.ObjectID, 0, len(items))
+	for i := range items {
+		ids = append(ids, items[i].ID)
+	}
+	counts, err := c.Rooms.CountsByApartments(ctx, ids)
+	if err != nil {
+		log.Printf("warning: live room counts failed: %v", err)
+		return
+	}
+	for i := range items {
+		// An apartment with NO room records keeps whatever the owner typed into
+		// the apartment form — there is nothing authoritative to replace it with,
+		// and zeroing it would erase what they entered.
+		if rc, ok := counts[items[i].ID]; ok && rc.Total > 0 {
+			items[i].TotalRooms = rc.Total
+			items[i].AvailableRooms = rc.Vacant
+		}
+	}
+}
+
+// applyLiveRoomCountsOne is the single-apartment variant. It takes a POINTER on
+// purpose: passing []models.Apartment{*a} would mutate a copy while the handler
+// serializes the original, so the correction would silently do nothing.
+func (c *ApartmentController) applyLiveRoomCountsOne(ctx context.Context, a *models.Apartment) {
+	if a == nil {
+		return
+	}
+	one := []models.Apartment{*a}
+	c.applyLiveRoomCounts(ctx, one)
+	a.TotalRooms = one[0].TotalRooms
+	a.AvailableRooms = one[0].AvailableRooms
+}
+
 func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 	requesterID, err := helpers.CurrentUserID(r.Context())
 	if err != nil {
@@ -161,6 +212,9 @@ func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 				decision.Apartment.OwnerCredits = &bal
 			}
 		}
+		// Live occupancy — this response feeds the sidebar rail, which is where
+		// the stale "0/50 (0%)" was showing.
+		c.applyLiveRoomCountsOne(ctx, decision.Apartment)
 		helpers.WriteJSON(w, http.StatusOK, decision.Apartment)
 		return
 	}
@@ -176,6 +230,7 @@ func (c *ApartmentController) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.MyRole = models.RoleOwner
+	c.applyLiveRoomCountsOne(ctx, a)
 	helpers.WriteJSON(w, http.StatusOK, a)
 }
 
