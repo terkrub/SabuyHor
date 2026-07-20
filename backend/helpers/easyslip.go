@@ -121,7 +121,21 @@ func IsRetriable(err error) bool {
 	var es *EasySlipError
 	if errors.As(err, &es) {
 		switch es.Code {
-		case "slip_not_found", "rate_limit", "internal_server_error":
+		case "slip_not_found", "rate_limit", "internal_server_error",
+			// slip_pending — EasySlip has the slip but the bank hasn't finished
+			// processing it. Transient by definition, and it echoes the payload
+			// back. Seen in production 2026-07-20 on a REAL payment: we had it
+			// classified as permanent, so the slip went failed_final on attempt
+			// one and never retried.
+			"slip_pending":
+			return true
+		}
+		// UNKNOWN code → fall back to the HTTP status. EasySlip can introduce a
+		// code we've never seen (slip_pending was exactly that), and defaulting
+		// those to "permanent" silently drops real payments. 429 and 5xx are
+		// transient by definition; the 1-hour deadline bounds the retries either
+		// way, so erring toward retry is the cheaper mistake for money.
+		if es.HTTPStatus == 429 || es.HTTPStatus >= 500 {
 			return true
 		}
 		return false
