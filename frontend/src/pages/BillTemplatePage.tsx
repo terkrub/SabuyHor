@@ -872,7 +872,7 @@ export function BillTemplatePage() {
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <Text strong className="text-sm">
-                      แจ้งเตือนอัตโนมัติทาง LINE (ทุก 5 วันที่ค้างชำระ)
+                      แจ้งเตือนอัตโนมัติทาง LINE (ทุกวันที่ค้างชำระ)
                     </Text>
                     <div className="text-[11px] text-slate-500">
                       ส่งเฉพาะผู้เช่าที่เชื่อม LINE และไม่ส่งซ้ำในวันเดียวกัน · 09:00–21:00

@@ -534,7 +534,7 @@ func main() {
 			}
 		}
 	}()
-	log.Printf("bill reminder worker started (15m interval, 09:00-21:00 Asia/Bangkok, every-5-days)")
+	log.Printf("bill reminder worker started (15m interval, 09:00-21:00 Asia/Bangkok, daily-per-overdue-bill)")
 
 	// Slip-verification retry worker. Ticks every minute, lets the
 	// verifier pick up any pending rows whose next_attempt_at is due.
