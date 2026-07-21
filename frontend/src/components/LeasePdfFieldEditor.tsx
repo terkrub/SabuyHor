@@ -68,7 +68,7 @@ const MIN_H = 0.025
  * the tenant sign page and the pdf-lib stamp reproduce them exactly.
  */
 export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange }: Props) {
-  const { message } = AntApp.useApp()
+  const { message, modal } = AntApp.useApp()
   const [pageNum, setPageNum] = useState(1)
   const [numPages, setNumPages] = useState(0)
   const [addType, setAddType] = useState<LeaseFieldType>('signature')
@@ -175,7 +175,8 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
       try {
         detected = await buildDetectedFields(dataUrl, [])
       } catch (err) {
-        console.error('[blank-detect] auto-run after upload failed:', err)
+        // The upload still lands; the modal explains why no boxes appeared.
+        showDetectError(err)
       } finally {
         setDetecting(false)
       }
@@ -215,6 +216,61 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
       ...(addType === 'input' ? { label: addLabel.trim() } : {}),
     }
     setFields([...fields, f])
+  }
+
+  // DIAGNOSTIC modal (temporary, at the owner's request): a toast auto-hides
+  // in seconds and truncates, which made the iPad failure unreportable. The
+  // modal shows the full error + user agent, selectable, with one-tap copy —
+  // everything needed to identify a device-specific failure from a photo or
+  // pasted text. Remove (or demote back to a toast) once the iPad cause is
+  // confirmed and fixed.
+  function showDetectError(err: unknown) {
+    console.error('[blank-detect] failed:', err)
+    const detail =
+      err instanceof Error
+        ? `${err.name}: ${err.message}
+
+${(err.stack ?? '').slice(0, 1200)}`
+        : (() => {
+            try {
+              return JSON.stringify(err)
+            } catch {
+              return String(err)
+            }
+          })()
+    const report = `${detail}
+
+— UA: ${navigator.userAgent}`
+    modal.error({
+      title: 'ตรวจหาช่องว่างไม่สำเร็จ',
+      width: 560,
+      okText: 'ปิด',
+      content: (
+        <div>
+          <div className="mb-2 text-xs text-slate-500">
+            ส่งข้อความด้านล่างให้ผู้พัฒนา (แตะ “คัดลอก” แล้ววางในแชทได้เลย)
+          </div>
+          <pre
+            className="max-h-64 select-text overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[11px] leading-snug text-slate-700"
+            style={{ userSelect: 'text', WebkitUserSelect: 'text' }}
+          >
+            {report}
+          </pre>
+          <Button
+            size="small"
+            className="mt-2"
+            onClick={() => {
+              navigator.clipboard?.writeText(report).then(
+                () => void message.success('คัดลอกแล้ว'),
+                () => void message.warning('คัดลอกไม่สำเร็จ — แตะค้างที่ข้อความเพื่อเลือกเอง'),
+              )
+            }}
+          >
+            คัดลอกข้อความ
+          </Button>
+        </div>
+      ),
+    })
   }
 
   // Shared by the toolbar button and the post-upload auto-run. Throws with the
@@ -264,10 +320,7 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
         `เพิ่ม ${added.length} ช่องจากช่องว่างในเอกสาร — ลากปรับตำแหน่ง แก้ชนิด หรือลบได้`,
       )
     } catch (err) {
-      // Name the cause: an owner report of a bare failure toast is undebuggable.
-      console.error('[blank-detect] failed:', err)
-      const detail = err instanceof Error && err.message ? ` (${err.message.slice(0, 80)})` : ''
-      void message.error(`ตรวจหาช่องว่างไม่สำเร็จ${detail}`)
+      showDetectError(err)
     } finally {
       setDetecting(false)
     }
