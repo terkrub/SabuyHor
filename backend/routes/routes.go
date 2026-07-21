@@ -176,6 +176,7 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/line-users/{id}/pause-ai", deps.LineUser.PauseAI)
 	protected("DELETE /api/apartments/{apartmentId}/line-users/{id}/pause-ai", deps.LineUser.ResumeAI)
 	protected("POST /api/apartments/{apartmentId}/rooms/{roomId}/line-link-code", deps.LineUser.GenerateLinkCode)
+	protected("POST /api/apartments/{apartmentId}/owner-line-link-code", deps.LineUser.GenerateOwnerLinkCode)
 	protected("POST /api/apartments/{apartmentId}/line-broadcast", deps.LineUser.Broadcast)
 
 	// Send bills to a tenant's LINE — recipient is derived server-side from

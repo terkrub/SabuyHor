@@ -56,6 +56,48 @@ func (r *RoomLineLinkCodeRepository) Replace(
 	return err
 }
 
+// ReplaceOwnerCode rotates the apartment's single OWNER link code.
+//
+// Deliberately NOT reusing Replace: that deletes by (apartment_id, room_id),
+// and an owner code has no room — room_id is `omitempty`, so the field is
+// absent from the document and a zero-ObjectID filter would match nothing,
+// silently leaving stale owner codes behind. Matching on kind is exact.
+func (r *RoomLineLinkCodeRepository) ReplaceOwnerCode(
+	ctx context.Context,
+	c *models.RoomLineLinkCode,
+) error {
+	c.Kind = models.LinkCodeOwner
+	c.CreatedAt = time.Now().UTC()
+	if _, err := r.coll.DeleteMany(ctx, bson.M{
+		"apartment_id": c.ApartmentID,
+		"kind":         models.LinkCodeOwner,
+	}); err != nil {
+		return err
+	}
+	_, err := r.coll.InsertOne(ctx, c)
+	return err
+}
+
+// GetActiveOwnerCode returns the apartment's current owner code, or (nil, nil).
+func (r *RoomLineLinkCodeRepository) GetActiveOwnerCode(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (*models.RoomLineLinkCode, error) {
+	var c models.RoomLineLinkCode
+	err := r.coll.FindOne(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"kind":         models.LinkCodeOwner,
+	}).Decode(&c)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 // Consume looks up + atomically deletes a code so it's single-use.
 // Returns ErrNotFound if the code doesn't exist. We no longer filter
 // by expires_at — codes are issued with a 100-year horizon and are

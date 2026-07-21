@@ -1,5 +1,4 @@
 import {
-  CrownOutlined,
   CrownTwoTone,
   DisconnectOutlined,
   HomeOutlined,
@@ -30,6 +29,7 @@ import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { OwnerLineLinkCard } from '../components/OwnerLineLinkCard'
 import { apartments } from '../lib/apartments'
 import { lineSendApi, lineSettingsApi, lineUsersApi, type LineUser } from '../lib/lineSettings'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
@@ -138,45 +138,6 @@ export function LineUsersPage() {
       void message.success(`หยุด AI สำหรับ ${u.displayName} แล้ว ${hours} ชั่วโมง`)
     } catch (err: any) {
       void message.error(err?.message ?? 'หยุด AI ไม่สำเร็จ')
-    }
-  }
-
-  async function handleSetOwner(u: LineUser) {
-    const isCurrentOwner = ownerLineUserId === u.lineUserId
-    const confirmed = await new Promise<boolean>((resolve) => {
-      modal.confirm({
-        title: isCurrentOwner
-          ? `ยกเลิกการเป็นเจ้าของหอ?`
-          : `ตั้ง ${u.displayName || 'ผู้ใช้นี้'} เป็นเจ้าของหอ?`,
-        content: isCurrentOwner ? (
-          <div>
-            <div>เจ้าของหอจะไม่ได้รับการแจ้งเตือนผ่าน LINE อีกต่อไป (เช่น เมื่อมีคำขอย้ายออกใหม่)</div>
-          </div>
-        ) : (
-          <div>
-            <div>เจ้าของหอจะได้รับการแจ้งเตือนผ่าน LINE เมื่อมีคำขอจากผู้เช่า เช่น คำขอย้ายออก</div>
-            <div className="mt-2 text-xs text-slate-500">
-              เลือกบัญชี LINE ของคุณเอง (ที่เพิ่มเป็นเพื่อนกับ Bot ของหอนี้)
-            </div>
-          </div>
-        ),
-        okText: isCurrentOwner ? 'ยกเลิก' : 'ตั้งเป็นเจ้าของ',
-        cancelText: 'ยกเลิก',
-        okButtonProps: isCurrentOwner ? { danger: true } : undefined,
-        onOk: () => resolve(true),
-        onCancel: () => resolve(false),
-      })
-    })
-    if (!confirmed) return
-
-    try {
-      await lineSettingsApi.save(apartmentId, {
-        ownerLineUserId: isCurrentOwner ? '' : u.lineUserId,
-      })
-      setOwnerLineUserId(isCurrentOwner ? '' : u.lineUserId)
-      void message.success(isCurrentOwner ? 'ยกเลิกการเป็นเจ้าของแล้ว' : 'ตั้งเป็นเจ้าของหอแล้ว')
-    } catch (err: any) {
-      void message.error(err?.message ?? 'อัปเดตไม่สำเร็จ')
     }
   }
 
@@ -315,15 +276,15 @@ export function LineUsersPage() {
         const isOwner = ownerLineUserId === u.lineUserId
         return (
           <Space size="small" wrap>
-            <Button
-              size="small"
-              icon={isOwner ? <CrownTwoTone twoToneColor="#f59e0b" /> : <CrownOutlined />}
-              onClick={() => handleSetOwner(u)}
-              title={isOwner ? 'ยกเลิกการเป็นเจ้าของ' : 'ตั้งเป็นเจ้าของหอ — รับแจ้งเตือนผ่าน LINE'}
-              className={isOwner ? '!border-amber-500 !text-amber-700' : ''}
-            >
-              {isOwner ? 'เจ้าของหอ' : 'ตั้งเป็นเจ้าของ'}
-            </Button>
+            {/* Read-only marker. Designating the owner moved to a link code
+                (see the banner above) — picking an account out of this list
+                required the owner to recognise their own opaque LINE id, and
+                only worked after they'd already messaged the bot. */}
+            {isOwner && (
+              <Tag icon={<CrownTwoTone twoToneColor="#f59e0b" />} color="gold">
+                เจ้าของหอ
+              </Tag>
+            )}
             {u.roomId &&
               (paused ? (
                 <Button
@@ -389,6 +350,22 @@ export function LineUsersPage() {
           </Button>
         </Space>
       </div>
+
+      {/* Shown ONLY while no owner LINE account is linked. Once linked it
+          disappears — the owner row in the table carries a เจ้าของหอ tag. */}
+      {!loading && !ownerLineUserId && (
+        <OwnerLineLinkCard
+          apartmentId={apartmentId}
+          onRefresh={() => {
+            // Re-read settings so the banner disappears the moment the owner
+            // actually sends the code to the bot and we see the binding.
+            void lineSettingsApi
+              .fetch(apartmentId)
+              .then((st) => setOwnerLineUserId(st?.ownerLineUserId ?? ''))
+              .catch(() => {})
+          }}
+        />
+      )}
 
       {users.length === 0 && !loading && (
         <Alert
@@ -479,31 +456,15 @@ export function LineUsersPage() {
                         : '—'}
                     </dd>
                   </dl>
-                  <div className="mt-3 flex flex-col gap-2">
-                    {/* Owner toggle — available for any LINE user, not just
-                        linked-to-room ones, since the owner themselves may
-                        not be tied to a room. */}
-                    <Button
-                      block
-                      icon={
-                        ownerLineUserId === u.lineUserId ? (
-                          <CrownTwoTone twoToneColor="#f59e0b" />
-                        ) : (
-                          <CrownOutlined />
-                        )
-                      }
-                      onClick={() => handleSetOwner(u)}
-                      className={
-                        ownerLineUserId === u.lineUserId
-                          ? '!border-amber-500 !text-amber-700 !bg-amber-50'
-                          : ''
-                      }
-                    >
-                      {ownerLineUserId === u.lineUserId
-                        ? 'ผู้นี้คือเจ้าของหอ (แตะเพื่อยกเลิก)'
-                        : 'ตั้งผู้นี้เป็นเจ้าของหอ'}
-                    </Button>
-                  </div>
+                  {/* Read-only marker. Designating the owner moved to a link
+                      code (banner at the top of the page). */}
+                  {ownerLineUserId === u.lineUserId && (
+                    <div className="mt-3">
+                      <Tag icon={<CrownTwoTone twoToneColor="#f59e0b" />} color="gold">
+                        เจ้าของหอ
+                      </Tag>
+                    </div>
+                  )}
                   {u.roomId && (
                     <div className="mt-3 flex flex-col gap-2">
                       {isAIPaused(u) ? (

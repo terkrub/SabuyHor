@@ -105,6 +105,32 @@ func (r *ApartmentLineSettingsRepository) Upsert(
 	return &stored, nil
 }
 
+// SetOwnerLineUserID binds (or clears, with "") the apartment owner's LINE
+// account. Scoped by APARTMENT only, deliberately: the caller is the LINE
+// webhook, which has no logged-in user — its authority is the HMAC signature
+// verified against that apartment's channel secret, so the apartment id is the
+// strongest identity available and re-deriving an owner id would add nothing.
+func (r *ApartmentLineSettingsRepository) SetOwnerLineUserID(
+	ctx context.Context,
+	apartmentID bson.ObjectID,
+	lineUserID string,
+) error {
+	res, err := r.coll.UpdateOne(ctx,
+		bson.M{"apartment_id": apartmentID},
+		bson.M{"$set": bson.M{
+			"owner_line_user_id": lineUserID,
+			"updated_at":         time.Now().UTC(),
+		}},
+	)
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *ApartmentLineSettingsRepository) DeleteByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,

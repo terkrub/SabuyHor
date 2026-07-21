@@ -207,6 +207,52 @@ func (c *LineUserController) Unlink(w http.ResponseWriter, r *http.Request) {
 // ─── POST /apartments/{apartmentId}/rooms/{roomId}/line-link-code ───────────
 // Generates (or reuses) a 6-digit code the tenant types into the bot to bind
 // their LINE user record to this room. Rotates if `force=true`.
+// GenerateOwnerLinkCode issues the apartment's OWNER link code.
+//
+// Replaces the old "pick your account out of the LINE-users table and press
+// ตั้งเป็นเจ้าของ" flow, which only worked once the owner had already messaged
+// the bot AND required them to recognise their own opaque LINE user id among
+// everyone else's. Sending a code from their own phone proves control of that
+// account directly — the same proof the tenant flow already uses.
+//
+// GET returns the existing code (so reopening the dialog shows the same one);
+// ?force=1 rotates it.
+func (c *LineUserController) GenerateOwnerLinkCode(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	force := r.URL.Query().Get("force") == "1"
+	if !force {
+		if existing, _ := c.Codes.GetActiveOwnerCode(ctx, ownerID, apartmentID); existing != nil {
+			helpers.WriteJSON(w, http.StatusOK, map[string]any{"code": existing})
+			return
+		}
+	}
+
+	code, err := helpers.GenerateLinkCode()
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "สร้างรหัสไม่สำเร็จ", "code_failed")
+		return
+	}
+	doc := &models.RoomLineLinkCode{
+		OwnerID:     ownerID,
+		ApartmentID: apartmentID,
+		Kind:        models.LinkCodeOwner,
+		Code:        code,
+		// Same ~no-expiry horizon as room codes; rotation is explicit.
+		ExpiresAt: time.Now().UTC().AddDate(100, 0, 0),
+	}
+	if err := c.Codes.ReplaceOwnerCode(ctx, doc); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกรหัสไม่สำเร็จ", "code_save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusCreated, map[string]any{"code": doc})
+}
+
 func (c *LineUserController) GenerateLinkCode(w http.ResponseWriter, r *http.Request) {
 	ownerID, apartmentID, ok := c.resolveApartment(w, r)
 	if !ok {
@@ -904,8 +950,8 @@ func (c *LineUserController) renderMonthlyBillTemplate(
 		tpl = models.DefaultMonthlyBillMessage
 	}
 	return helpers.RenderTemplate(tpl, map[string]string{
-		"ชื่อผู้เช่า":  bill.TenantName,
-		"หมายเลขห้อง":  bill.RoomNumber,
+		"ชื่อผู้เช่า": bill.TenantName,
+		"หมายเลขห้อง": bill.RoomNumber,
 		"เลขที่บิล":   bill.BillNumber,
 		"งวด":         periodLabel,
 		"ยอดรวม":      formatTHBString(bill.GrandTotal),
@@ -913,8 +959,8 @@ func (c *LineUserController) renderMonthlyBillTemplate(
 		"ชื่อหอพัก":   bill.TemplateSnapshot.BusinessName,
 		// Live-computed extras (caller annotates the bill first). On a
 		// bill that isn't overdue these render as "0.00" / the base total.
-		"ค่าปรับ":      formatTHBString(bill.PenaltyAmount),
-		"ยอดรวมสุทธิ":  formatTHBString(bill.GrandTotal + bill.PenaltyAmount),
+		"ค่าปรับ":     formatTHBString(bill.PenaltyAmount),
+		"ยอดรวมสุทธิ": formatTHBString(bill.GrandTotal + bill.PenaltyAmount),
 	})
 }
 
@@ -929,8 +975,8 @@ func (c *LineUserController) renderMoveInBillTemplate(
 		tpl = models.DefaultMoveInBillMessage
 	}
 	return helpers.RenderTemplate(tpl, map[string]string{
-		"ชื่อผู้เช่า":  bill.TenantName,
-		"หมายเลขห้อง":  bill.RoomNumber,
+		"ชื่อผู้เช่า": bill.TenantName,
+		"หมายเลขห้อง": bill.RoomNumber,
 		"เลขที่บิล":   bill.BillNumber,
 		"งวด":         periodLabel,
 		"ยอดรวม":      formatTHBString(bill.GrandTotal),
@@ -938,8 +984,8 @@ func (c *LineUserController) renderMoveInBillTemplate(
 		"ชื่อหอพัก":   bill.TemplateSnapshot.BusinessName,
 		// Move-in bills carry no late fee — zero-fill so a shared template
 		// using the penalty placeholders never leaks a literal "{ค่าปรับ}".
-		"ค่าปรับ":      formatTHBString(0),
-		"ยอดรวมสุทธิ":  formatTHBString(bill.GrandTotal),
+		"ค่าปรับ":     formatTHBString(0),
+		"ยอดรวมสุทธิ": formatTHBString(bill.GrandTotal),
 	})
 }
 

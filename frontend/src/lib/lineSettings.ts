@@ -138,8 +138,13 @@ export const lineUsersApi = {
 export type RoomLineLinkCode = {
   id?: string
   apartmentId: string
-  roomId: string
-  roomNumber: string
+  /** 'room' binds the sender to a room; 'owner' binds them as the apartment
+   *  owner. Absent on codes issued before owner-linking existed — treat a
+   *  missing value as 'room'. */
+  kind?: 'room' | 'owner'
+  /** Absent on an owner code — it binds no room. */
+  roomId?: string
+  roomNumber?: string
   code: string
   expiresAt: string
   createdAt?: string
@@ -155,6 +160,17 @@ export const lineLinkCodesApi = {
     const qs = force ? '?force=1' : ''
     const res = await api<{ code: RoomLineLinkCode }>(
       `/apartments/${apartmentId}/rooms/${roomId}/line-link-code${qs}`,
+      { method: 'POST', body: '{}' },
+    )
+    return res.code
+  },
+  /** The apartment's OWNER link code — the owner sends it to the bot from
+   *  their own phone to bind that LINE account as the owner's. Reuses the
+   *  active code; `force=true` rotates it. */
+  async generateOwner(apartmentId: string, force = false): Promise<RoomLineLinkCode> {
+    const qs = force ? '?force=1' : ''
+    const res = await api<{ code: RoomLineLinkCode }>(
+      `/apartments/${apartmentId}/owner-line-link-code${qs}`,
       { method: 'POST', body: '{}' },
     )
     return res.code

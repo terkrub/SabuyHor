@@ -500,6 +500,28 @@ func (c *LineWebhookController) tryLink(
 		return
 	}
 
+	// An OWNER code binds the sender's LINE account as the apartment owner's,
+	// so owner-side notifications reach them. No room is involved.
+	if consumed.IsOwnerCode() {
+		if err := c.Settings.SetOwnerLineUserID(ctx, apartmentID, ev.Source.UserID); err != nil {
+			log.Printf("owner line link error apartment=%s line=%s: %v",
+				apartmentID.Hex(), ev.Source.UserID, err)
+			if ev.ReplyToken != "" {
+				_ = client.Reply(ctx, ev.ReplyToken, []helpers.LineMessage{
+					helpers.LineTextMessage("เกิดข้อผิดพลาดในการเชื่อมโยง กรุณาลองใหม่อีกครั้ง"),
+				})
+			}
+			return
+		}
+		if ev.ReplyToken != "" {
+			_ = client.Reply(ctx, ev.ReplyToken, []helpers.LineMessage{
+				helpers.LineTextMessage("✅ เชื่อม LINE เจ้าของหอสำเร็จ\n\n" +
+					"ต่อจากนี้คุณจะได้รับแจ้งเตือนฝั่งเจ้าของหอทาง LINE นี้ เช่น สลิปที่รอตรวจสอบ และคำขอจากผู้เช่า"),
+			})
+		}
+		return
+	}
+
 	if _, err := c.Users.LinkRoom(ctx, apartmentID, ev.Source.UserID, consumed.RoomID); err != nil {
 		if ev.ReplyToken != "" {
 			_ = client.Reply(ctx, ev.ReplyToken, []helpers.LineMessage{
