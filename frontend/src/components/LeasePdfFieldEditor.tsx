@@ -166,9 +166,30 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
         void message.error(problem)
         return
       }
-      // A new document invalidates old placements.
-      onChange({ pdfDataUrl: dataUrl, pdfFileName: file.name, signatureFields: [] })
+      // A new document invalidates old placements — and detection runs
+      // IMMEDIATELY so the owner never has to know the button exists: upload,
+      // see the boxes, adjust. Detection failure must not fail the upload;
+      // the document lands either way and the button remains as the retry.
+      setDetecting(true)
+      let detected: LeaseSignatureField[] = []
+      try {
+        detected = await buildDetectedFields(dataUrl, [])
+      } catch (err) {
+        console.error('[blank-detect] auto-run after upload failed:', err)
+      } finally {
+        setDetecting(false)
+      }
+      onChange({ pdfDataUrl: dataUrl, pdfFileName: file.name, signatureFields: detected })
       setPageNum(1)
+      if (detected.length > 0) {
+        void message.success(
+          `อัปโหลดแล้ว — วางช่องให้อัตโนมัติ ${detected.length} จุด ลากปรับหรือลบได้`,
+        )
+      } else {
+        void message.info(
+          'อัปโหลดแล้ว — ไม่พบช่องว่างอัตโนมัติ ลองปุ่ม "ตรวจหาช่องอัตโนมัติ" หรือวางช่องเอง',
+        )
+      }
     } catch {
       void message.error('อ่านไฟล์ไม่สำเร็จ')
     }
@@ -196,6 +217,33 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
     setFields([...fields, f])
   }
 
+  // Shared by the toolbar button and the post-upload auto-run. Throws with the
+  // real cause — the old blanket catch reduced every failure to
+  // "ตรวจหาช่องว่างไม่สำเร็จ", which made the owner's iPad report undebuggable.
+  async function buildDetectedFields(
+    dataUrl: string,
+    existing: LeaseSignatureField[],
+  ): Promise<LeaseSignatureField[]> {
+    const pages = await extractPdfTextPages(dataUrl)
+    return detectBlanks(pages, existing).map((b) => {
+      const base = {
+        id: newSignatureFieldId(),
+        page: b.page,
+        x: b.x,
+        y: b.y,
+        w: Math.max(b.w, MIN_W),
+        h: Math.max(b.h, MIN_H),
+      }
+      if (b.kind === 'signature') {
+        return { ...base, type: 'signature' as const, role: b.role ?? 'tenant' }
+      }
+      if (b.variable) {
+        return { ...base, type: 'autofill' as const, variable: b.variable }
+      }
+      return { ...base, type: 'input' as const, label: b.label || 'กรอกข้อมูล' }
+    })
+  }
+
   // One-click field placement: find the document's own dotted fill-in runs
   // ("ชื่อ...........") and drop a box on every one — signature boxes on
   // ลงชื่อ lines (party read from the text after the blank), autofill where
@@ -206,35 +254,20 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
     if (!pdfDataUrl) return
     setDetecting(true)
     try {
-      const pages = await extractPdfTextPages(pdfDataUrl)
-      const blanks = detectBlanks(pages, fields)
-      if (blanks.length === 0) {
-        void message.info('ไม่พบช่องว่าง (เส้นประ) ที่ยังไม่มีกล่องในเอกสาร')
+      const added = await buildDetectedFields(pdfDataUrl, fields)
+      if (added.length === 0) {
+        void message.info('ไม่พบช่องว่าง (เส้นประ/เส้นใต้/ตาราง) ที่ยังไม่มีกล่องในเอกสาร')
         return
       }
-      const added: LeaseSignatureField[] = blanks.map((b) => {
-        const base = {
-          id: newSignatureFieldId(),
-          page: b.page,
-          x: b.x,
-          y: b.y,
-          w: Math.max(b.w, MIN_W),
-          h: Math.max(b.h, MIN_H),
-        }
-        if (b.kind === 'signature') {
-          return { ...base, type: 'signature' as const, role: b.role ?? 'tenant' }
-        }
-        if (b.variable) {
-          return { ...base, type: 'autofill' as const, variable: b.variable }
-        }
-        return { ...base, type: 'input' as const, label: b.label || 'กรอกข้อมูล' }
-      })
       setFields([...fields, ...added])
       void message.success(
-        `เพิ่ม ${added.length} ช่องจากเส้นประในเอกสาร — ลากปรับตำแหน่ง แก้ชนิด หรือลบได้`,
+        `เพิ่ม ${added.length} ช่องจากช่องว่างในเอกสาร — ลากปรับตำแหน่ง แก้ชนิด หรือลบได้`,
       )
-    } catch {
-      void message.error('ตรวจหาช่องว่างไม่สำเร็จ')
+    } catch (err) {
+      // Name the cause: an owner report of a bare failure toast is undebuggable.
+      console.error('[blank-detect] failed:', err)
+      const detail = err instanceof Error && err.message ? ` (${err.message.slice(0, 80)})` : ''
+      void message.error(`ตรวจหาช่องว่างไม่สำเร็จ${detail}`)
     } finally {
       setDetecting(false)
     }

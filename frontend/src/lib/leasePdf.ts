@@ -16,7 +16,7 @@
 // the functions so they never touch the main app chunk.
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
 import type { LeaseSignatureField } from './leaseContract'
-import type { PdfPageText } from './pdfBlankDetect'
+import { extractGraphicsFromOpList, type PdfPageText } from './pdfBlankDetect'
 
 /** Decode a `data:...;base64,xxx` URL into raw bytes. */
 export function dataUrlToBytes(dataUrl: string): Uint8Array {
@@ -334,22 +334,56 @@ export async function extractPdfTextPages(pdfDataUrl: string): Promise<PdfPageTe
   const doc = await pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) }).promise
   try {
     const pages: PdfPageText[] = []
+    let lastErr: unknown = null
     for (let p = 1; p <= doc.numPages; p++) {
-      const page = await doc.getPage(p)
-      const vp = page.getViewport({ scale: 1 })
-      const tc = await page.getTextContent()
-      pages.push({
-        page: p,
-        pageWidth: vp.width,
-        pageHeight: vp.height,
-        items: (tc.items as Array<Record<string, unknown>>)
-          .filter((i) => typeof i.str === 'string')
-          .map((i) => ({
-            str: i.str as string,
-            transform: i.transform as number[],
-            width: (i.width as number) ?? 0,
-          })),
-      })
+      // Per-page resilience: one unreadable page must not kill detection for
+      // the whole document — skip it and keep going.
+      try {
+        const page = await doc.getPage(p)
+        const vp = page.getViewport({ scale: 1 })
+        const tc = await page.getTextContent()
+        const pageOut: PdfPageText = {
+          page: p,
+          pageWidth: vp.width,
+          pageHeight: vp.height,
+          items: (tc.items as Array<Record<string, unknown>>)
+            .filter((i) => typeof i.str === 'string')
+            .map((i) => ({
+              str: i.str as string,
+              transform: i.transform as number[],
+              width: (i.width as number) ?? 0,
+            })),
+        }
+        // Graphics are STRICTLY OPTIONAL. getOperatorList compiles the page's
+        // fonts and can reject where plain rendering succeeds (e.g. a PDF
+        // referencing non-embedded base-14 fonts with no standardFontDataUrl
+        // configured, and engine differences on iOS Safari). Losing it only
+        // loses drawn-line/table detection — the dotted/underscore text runs,
+        // which are the vast majority of Thai contract blanks, still detect.
+        // Failing the WHOLE feature over the enhancement layer is what put
+        // "ตรวจหาช่องว่างไม่สำเร็จ" on the owner's iPad.
+        try {
+          const ops = await page.getOperatorList()
+          const gfx = extractGraphicsFromOpList(
+            ops as { fnArray: number[]; argsArray: unknown[] },
+            pdfjs.OPS as unknown as Record<string, number>,
+            vp.width,
+            vp.height,
+          )
+          pageOut.lines = gfx.lines
+          pageOut.vlines = gfx.vlines
+          pageOut.boxes = gfx.boxes
+        } catch (gfxErr) {
+          console.warn(`[blank-detect] graphics skipped on page ${p}:`, gfxErr)
+        }
+        pages.push(pageOut)
+      } catch (pageErr) {
+        lastErr = pageErr
+        console.warn(`[blank-detect] page ${p} unreadable:`, pageErr)
+      }
+    }
+    if (pages.length === 0) {
+      throw lastErr instanceof Error ? lastErr : new Error('อ่านข้อความจากเอกสารไม่ได้')
     }
     return pages
   } finally {
