@@ -1,4 +1,4 @@
-import { App as AntApp, Button, Checkbox, Input, Result, Spin } from 'antd'
+import { App as AntApp, Button, Checkbox, Result, Spin } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
@@ -28,6 +28,7 @@ export function PublicLeaseSignPage() {
   const [signature, setSignature] = useState('')
   const [consented, setConsented] = useState(false)
   const [signing, setSigning] = useState(false)
+  const [invalidIds, setInvalidIds] = useState<string[]>([])
   const [justSigned, setJustSigned] = useState(false)
   // Tenant-typed values for `input` fields (fieldId → value).
   const [inputValues, setInputValues] = useState<Record<string, string>>({})
@@ -50,8 +51,9 @@ export function PublicLeaseSignPage() {
       if (type === 'autofill') {
         const v = leaseAutofillValue(contract as LeaseContract, f.variable)
         if (v) out[f.id] = v
-      } else if (type === 'input') {
-        const v = (inputValues[f.id] ?? contract?.fieldValues?.[f.id] ?? '').trim()
+      } else if (type === 'input' && contract?.status === 'signed') {
+        // Already-signed view is read-only: show the captured value as text.
+        const v = (contract?.fieldValues?.[f.id] ?? '').trim()
         if (v) out[f.id] = v
       }
     }
@@ -87,10 +89,15 @@ export function PublicLeaseSignPage() {
   }, [token])
 
   const missingInput = inputFields.find((f) => !(inputValues[f.id] ?? '').trim())
+  const filledCount = inputFields.filter((f) => (inputValues[f.id] ?? '').trim()).length
 
   async function handleSign() {
     if (missingInput) {
-      void message.warning(`กรุณากรอก "${missingInput.label}" ก่อนเซ็น`)
+      const missing = inputFields.filter((f) => !(inputValues[f.id] ?? '').trim())
+      setInvalidIds(missing.map((f) => f.id))
+      void message.warning(
+        `กรุณากรอกข้อมูลในกรอบสีม่วงบนสัญญาให้ครบ (เหลือ ${missing.length} ช่อง เช่น "${missingInput.label || 'กรอกข้อมูล'}")`,
+      )
       return
     }
     if (!signature) {
@@ -173,6 +180,13 @@ export function PublicLeaseSignPage() {
         {isPdf && contract.pdfSnapshot?.pdfDataUrl ? (
           <div className="mx-auto mt-3 w-full max-w-[820px]">
             <LeasePdfViewer
+              editableInputs={canSign}
+              inputValues={inputValues}
+              onInputChange={(id, v) => {
+                setInputValues((prev) => ({ ...prev, [id]: v }))
+                setInvalidIds((prev) => prev.filter((x) => x !== id))
+              }}
+              invalidIds={invalidIds}
               pdfDataUrl={contract.pdfSnapshot.pdfDataUrl}
               fields={contract.pdfSnapshot.signatureFields ?? []}
               tenantSignatureDataUrl={signed ? contract.tenantSignatureDataUrl : undefined}
@@ -205,29 +219,11 @@ export function PublicLeaseSignPage() {
         <div className="mx-auto mt-2 w-full max-w-[210mm] px-2 sm:px-0">
           <div className="rounded-xl border border-emerald-200 bg-white p-4 shadow-lg">
             {inputFields.length > 0 && (
-              <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/40 p-3">
-                <div className="mb-2 text-sm font-semibold text-slate-800">
-                  📝 กรอกข้อมูลของคุณ
-                </div>
-                <div className="space-y-2">
-                  {inputFields.map((f) => (
-                    <div key={f.id}>
-                      <div className="mb-0.5 text-xs text-slate-500">
-                        {f.label} <span className="text-rose-500">*</span>
-                      </div>
-                      <Input
-                        value={inputValues[f.id] ?? ''}
-                        placeholder={f.label}
-                        onChange={(e) =>
-                          setInputValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                        }
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-2 text-[11px] text-slate-400">
-                  ข้อมูลนี้จะถูกเติมลงในสัญญา PDF ด้านบนตามช่องที่กำหนดไว้
-                </div>
+              <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/40 p-3 text-sm">
+                <span className="font-semibold text-slate-800">📝 กรอกในสัญญาได้เลย</span>{' '}
+                <span className="text-slate-600">
+                  พิมพ์ลงในกรอบสีม่วงบนสัญญาด้านบน ({filledCount}/{inputFields.length} ช่อง)
+                </span>
               </div>
             )}
             <div className="mb-2 text-base font-semibold text-slate-800">
@@ -248,7 +244,10 @@ export function PublicLeaseSignPage() {
               block
               className="mt-4"
               style={{ background: '#0f766e' }}
-              disabled={!signature || !consented || !!missingInput}
+              /* missingInput deliberately NOT here: a dead button explains
+                 nothing. Clicking runs validation, which outlines the empty
+                 boxes in red and says how many remain. */
+              disabled={!signature || !consented}
               loading={signing}
               onClick={() => void handleSign()}
             >

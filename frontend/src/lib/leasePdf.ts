@@ -16,6 +16,7 @@
 // the functions so they never touch the main app chunk.
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
 import type { LeaseSignatureField } from './leaseContract'
+import type { PdfPageText } from './pdfBlankDetect'
 
 /** Decode a `data:...;base64,xxx` URL into raw bytes. */
 export function dataUrlToBytes(dataUrl: string): Uint8Array {
@@ -321,4 +322,38 @@ export async function checkStampablePdf(pdfDataUrl: string): Promise<string | nu
 export function pdfBytesToBlobUrl(bytes: Uint8Array): string {
   const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' })
   return URL.createObjectURL(blob)
+}
+
+/**
+ * Extract every page's text runs (with positions) for blank-detection.
+ * Feed the result to pdfBlankDetect.detectBlanks — kept separate so the
+ * detection algorithm stays pure and testable outside a browser.
+ */
+export async function extractPdfTextPages(pdfDataUrl: string): Promise<PdfPageText[]> {
+  const pdfjs = await getPdfjs()
+  const doc = await pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) }).promise
+  try {
+    const pages: PdfPageText[] = []
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p)
+      const vp = page.getViewport({ scale: 1 })
+      const tc = await page.getTextContent()
+      pages.push({
+        page: p,
+        pageWidth: vp.width,
+        pageHeight: vp.height,
+        items: (tc.items as Array<Record<string, unknown>>)
+          .filter((i) => typeof i.str === 'string')
+          .map((i) => ({
+            str: i.str as string,
+            transform: i.transform as number[],
+            width: (i.width as number) ?? 0,
+          })),
+      })
+    }
+    return pages
+  } finally {
+    // Shared worker port — cleanup, never destroy (see getPdfjs).
+    void doc.cleanup()
+  }
 }

@@ -15,6 +15,14 @@ type Props = {
    *  yet (the tenant's pre-sign view). */
   showPlaceholders?: boolean
   maxWidth?: number
+  /** Sign-page mode: `input` fields render as REAL text inputs positioned on
+   *  the contract itself, so the tenant types into the document's own blanks
+   *  instead of a detached form below it. */
+  editableInputs?: boolean
+  inputValues?: Record<string, string>
+  onInputChange?: (fieldId: string, value: string) => void
+  /** Field ids to outline in red (missing after a submit attempt). */
+  invalidIds?: string[]
 }
 
 /**
@@ -32,6 +40,10 @@ export function LeasePdfViewer({
   fieldTexts,
   showPlaceholders,
   maxWidth = 820,
+  editableInputs,
+  inputValues,
+  onInputChange,
+  invalidIds,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
@@ -73,6 +85,10 @@ export function LeasePdfViewer({
             ownerSignatureDataUrl={ownerSignatureDataUrl}
             fieldTexts={fieldTexts}
             showPlaceholders={showPlaceholders}
+            editableInputs={editableInputs}
+            inputValues={inputValues}
+            onInputChange={onInputChange}
+            invalidIds={invalidIds}
           />
         ))}
     </div>
@@ -88,6 +104,10 @@ function PdfPage({
   ownerSignatureDataUrl,
   fieldTexts,
   showPlaceholders,
+  editableInputs,
+  inputValues,
+  onInputChange,
+  invalidIds,
 }: {
   pdfDataUrl: string
   page: number
@@ -97,6 +117,10 @@ function PdfPage({
   ownerSignatureDataUrl?: string
   fieldTexts?: Record<string, string>
   showPlaceholders?: boolean
+  editableInputs?: boolean
+  inputValues?: Record<string, string>
+  onInputChange?: (fieldId: string, value: string) => void
+  invalidIds?: string[]
 }) {
   const slotRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState<{ w: number; h: number } | null>(null)
@@ -132,6 +156,34 @@ function PdfPage({
             height: `${f.h * 100}%`,
           }
           const type = f.type ?? 'signature'
+
+          // Sign-page mode: the tenant types INTO the contract's own blank. A
+          // real <input> sits exactly where the field was placed; the dashed
+          // violet border marks it as fillable, red when submit found it empty.
+          if (type === 'input' && editableInputs) {
+            const invalid = invalidIds?.includes(f.id)
+            const border = invalid ? '#e11d48' : '#7c3aed'
+            return (
+              <input
+                key={f.id}
+                type="text"
+                value={inputValues?.[f.id] ?? ''}
+                placeholder={f.label || 'กรอกข้อมูล'}
+                onChange={(e) => onInputChange?.(f.id, e.target.value)}
+                style={{
+                  ...style,
+                  border: `1.5px dashed ${border}`,
+                  background: invalid ? 'rgba(225,29,72,0.08)' : 'rgba(124,58,237,0.08)',
+                  borderRadius: 4,
+                  padding: '0 3px',
+                  fontSize: `clamp(9px, ${f.h * size.h * 0.55}px, 20px)`,
+                  color: '#1e293b',
+                  outline: 'none',
+                }}
+                className="focus:!border-solid"
+              />
+            )
+          }
 
           // Text fields (autofill / tenant-input): show the resolved value, or
           // a dashed labelled placeholder when still empty.

@@ -2,6 +2,7 @@ import { App as AntApp, Button, Input, Segmented, Select, Space, Tag } from 'ant
 import {
   DeleteOutlined,
   FilePdfOutlined,
+  ScanOutlined,
   LeftOutlined,
   RightOutlined,
   UploadOutlined,
@@ -14,7 +15,14 @@ import {
   type LeaseSignRole,
   newSignatureFieldId,
 } from '../lib/leaseContract'
-import { checkStampablePdf, fileToDataUrl, getPdfPageCount, renderPdfPage } from '../lib/leasePdf'
+import {
+  checkStampablePdf,
+  extractPdfTextPages,
+  fileToDataUrl,
+  getPdfPageCount,
+  renderPdfPage,
+} from '../lib/leasePdf'
+import { detectBlanks } from '../lib/pdfBlankDetect'
 
 type Props = {
   pdfDataUrl: string
@@ -68,6 +76,7 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
   const [addVariable, setAddVariable] = useState<string>(LEASE_AUTOFILL_VARS[0])
   const [addLabel, setAddLabel] = useState<string>('')
   const [rendering, setRendering] = useState(false)
+  const [detecting, setDetecting] = useState(false)
 
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasSlotRef = useRef<HTMLDivElement | null>(null)
@@ -185,6 +194,50 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
       ...(addType === 'input' ? { label: addLabel.trim() } : {}),
     }
     setFields([...fields, f])
+  }
+
+  // One-click field placement: find the document's own dotted fill-in runs
+  // ("ชื่อ...........") and drop a box on every one — signature boxes on
+  // ลงชื่อ lines (party read from the text after the blank), autofill where
+  // the caption maps confidently, labeled input everywhere else. Exists
+  // because hand-placing boxes was the hardest part of PDF mode to explain;
+  // the document already says where its blanks are.
+  async function autoDetectFields() {
+    if (!pdfDataUrl) return
+    setDetecting(true)
+    try {
+      const pages = await extractPdfTextPages(pdfDataUrl)
+      const blanks = detectBlanks(pages, fields)
+      if (blanks.length === 0) {
+        void message.info('ไม่พบช่องว่าง (เส้นประ) ที่ยังไม่มีกล่องในเอกสาร')
+        return
+      }
+      const added: LeaseSignatureField[] = blanks.map((b) => {
+        const base = {
+          id: newSignatureFieldId(),
+          page: b.page,
+          x: b.x,
+          y: b.y,
+          w: Math.max(b.w, MIN_W),
+          h: Math.max(b.h, MIN_H),
+        }
+        if (b.kind === 'signature') {
+          return { ...base, type: 'signature' as const, role: b.role ?? 'tenant' }
+        }
+        if (b.variable) {
+          return { ...base, type: 'autofill' as const, variable: b.variable }
+        }
+        return { ...base, type: 'input' as const, label: b.label || 'กรอกข้อมูล' }
+      })
+      setFields([...fields, ...added])
+      void message.success(
+        `เพิ่ม ${added.length} ช่องจากเส้นประในเอกสาร — ลากปรับตำแหน่ง แก้ชนิด หรือลบได้`,
+      )
+    } catch {
+      void message.error('ตรวจหาช่องว่างไม่สำเร็จ')
+    } finally {
+      setDetecting(false)
+    }
   }
 
   function updateField(id: string, patch: Partial<LeaseSignatureField>) {
@@ -364,6 +417,15 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
           )}
           <Button size="small" type="primary" onClick={addField} style={{ background: '#0f766e' }}>
             + วางบนหน้านี้
+          </Button>
+          <Button
+            size="small"
+            icon={<ScanOutlined />}
+            loading={detecting}
+            onClick={autoDetectFields}
+            title="หาเส้นประ (...........) ทุกหน้าแล้ววางช่องให้อัตโนมัติ"
+          >
+            ตรวจหาช่องอัตโนมัติ
           </Button>
         </div>
         <div className="text-[11px] text-slate-400">
