@@ -169,7 +169,7 @@ function PdfPage({
                   background: 'rgba(124,58,237,0.08)',
                   borderRadius: 4,
                   padding: '0 3px',
-                  fontSize: `clamp(9px, ${f.h * size.h * 0.55}px, 20px)`,
+                  fontSize: `clamp(8px, ${f.h * size.h * 0.45}px, 16px)`,
                   color: '#1e293b',
                   outline: 'none',
                 }}
@@ -190,7 +190,7 @@ function PdfPage({
                 >
                   <span
                     className="truncate whitespace-nowrap text-slate-900"
-                    style={{ fontSize: `clamp(8px, ${f.h * (size.h) * 0.62}px, 22px)`, lineHeight: 1 }}
+                    style={{ fontSize: `clamp(8px, ${f.h * (size.h) * 0.5}px, 18px)`, lineHeight: 1 }}
                   >
                     {text}
                   </span>

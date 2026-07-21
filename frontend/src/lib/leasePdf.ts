@@ -177,8 +177,10 @@ function renderTextToPng(text: string, boxAspect: number): string | null {
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
   const family = '"Sarabun","Noto Sans Thai","Prompt","Tahoma",sans-serif'
-  // Shrink font until the text fits the width (leave small padding).
-  let size = Math.floor(H * 0.62)
+  // Shrink font until the text fits the width (leave small padding). 0.5 of
+  // the box height matches the on-screen viewer size, so the downloaded PDF
+  // looks like what the tenant saw.
+  let size = Math.floor(H * 0.5)
   const padX = 4
   for (; size >= 8; size -= 2) {
     ctx.font = `${size}px ${family}`

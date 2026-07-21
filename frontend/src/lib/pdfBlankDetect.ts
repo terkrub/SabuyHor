@@ -651,5 +651,16 @@ export function detectBlanks(
     }
   }
 
+  // Breathing room: text-measure positions are approximate (proportional
+  // width estimates over Thai glyphs), so a blank's left edge often lands ON
+  // the tail of its label ("ห้อง[TEST"). Inset text/line blanks slightly to
+  // the right; table cells stay put — they align to real drawn borders.
+  const GAP_X = 0.008
+  for (const b of out) {
+    if (b.source === 'box') continue
+    b.x = Math.min(b.x + GAP_X, 0.98)
+    b.w = Math.max(b.w - GAP_X, 0.02)
+  }
+
   return out
 }
