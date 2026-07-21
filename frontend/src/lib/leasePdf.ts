@@ -14,9 +14,10 @@
 // no Content-Type dependency, and it works identically in dev and prod. The
 // multi-hundred-KB pdfjs / pdf-lib bundles are still dynamic-imported inside
 // the functions so they never touch the main app chunk.
-import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
+import PdfWorker from './pdfWorkerEntry?worker&inline'
 import type { LeaseSignatureField } from './leaseContract'
 import { extractGraphicsFromOpList, type PdfPageText } from './pdfBlankDetect'
+import { installPdfjsCompat } from './pdfjsCompat'
 
 /** Decode a `data:...;base64,xxx` URL into raw bytes. */
 export function dataUrlToBytes(dataUrl: string): Uint8Array {
@@ -66,6 +67,11 @@ export function fileToDataUrl(file: File): Promise<string> {
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null
 async function getPdfjs() {
   if (!pdfjsPromise) {
+    // Before pdf.js runs anywhere: Safari (any version, incl. iPadOS 26) and
+    // Chrome/WebView < 124 lack ReadableStream async iteration, which
+    // getTextContent relies on — without this, blank detection dies on every
+    // page with "TypeError: undefined is not a function".
+    installPdfjsCompat()
     pdfjsPromise = import('pdfjs-dist').then((m) => {
       // One shared inline worker for the whole session. pdf.js multiplexes
       // multiple documents over a single workerPort, so this serves every
