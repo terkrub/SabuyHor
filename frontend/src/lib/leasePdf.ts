@@ -329,9 +329,25 @@ export function pdfBytesToBlobUrl(bytes: Uint8Array): string {
  * Feed the result to pdfBlankDetect.detectBlanks — kept separate so the
  * detection algorithm stays pure and testable outside a browser.
  */
-export async function extractPdfTextPages(pdfDataUrl: string): Promise<PdfPageText[]> {
+/** name+message of anything throwable — for warning lines, no stack. */
+function briefErr(e: unknown): string {
+  if (e instanceof Error) return `${e.name}: ${e.message}`
+  try {
+    return JSON.stringify(e)
+  } catch {
+    return String(e)
+  }
+}
+
+export async function extractPdfTextPages(
+  pdfDataUrl: string,
+): Promise<{ pages: PdfPageText[]; warnings: string[] }> {
   const pdfjs = await getPdfjs()
   const doc = await pdfjs.getDocument({ data: dataUrlToBytes(pdfDataUrl) }).promise
+  // Every suppressed failure is recorded, not just logged: on an iPad the
+  // console is unreachable, and the ORIGINAL error behind a degraded (or
+  // failed) detection is exactly what a device report needs.
+  const warnings: string[] = []
   try {
     const pages: PdfPageText[] = []
     let lastErr: unknown = null
@@ -375,17 +391,23 @@ export async function extractPdfTextPages(pdfDataUrl: string): Promise<PdfPageTe
           pageOut.boxes = gfx.boxes
         } catch (gfxErr) {
           console.warn(`[blank-detect] graphics skipped on page ${p}:`, gfxErr)
+          warnings.push(`หน้า ${p} (กราฟิก/ตาราง ถูกข้าม): ${briefErr(gfxErr)}`)
         }
         pages.push(pageOut)
       } catch (pageErr) {
         lastErr = pageErr
         console.warn(`[blank-detect] page ${p} unreadable:`, pageErr)
+        warnings.push(`หน้า ${p} (อ่านไม่ได้ ถูกข้าม): ${briefErr(pageErr)}`)
       }
     }
     if (pages.length === 0) {
-      throw lastErr instanceof Error ? lastErr : new Error('อ่านข้อความจากเอกสารไม่ได้')
+      const e = lastErr instanceof Error ? lastErr : new Error('อ่านข้อความจากเอกสารไม่ได้')
+      // Ride the warnings along so the error modal can show the per-page
+      // originals even when the whole extraction failed.
+      ;(e as Error & { detectWarnings?: string[] }).detectWarnings = warnings
+      throw e
     }
-    return pages
+    return { pages, warnings }
   } finally {
     // Shared worker port — cleanup, never destroy (see getPdfjs).
     void doc.cleanup()

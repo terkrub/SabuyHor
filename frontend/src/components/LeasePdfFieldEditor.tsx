@@ -226,21 +226,42 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
   // confirmed and fixed.
   function showDetectError(err: unknown) {
     console.error('[blank-detect] failed:', err)
-    const detail =
-      err instanceof Error
-        ? `${err.name}: ${err.message}
-
-${(err.stack ?? '').slice(0, 1200)}`
-        : (() => {
-            try {
-              return JSON.stringify(err)
-            } catch {
-              return String(err)
-            }
-          })()
-    const report = `${detail}
-
-— UA: ${navigator.userAgent}`
+    // The FULL story, not just the top layer: walk the cause chain (a wrapped
+    // error's original lives in .cause), include non-standard own props
+    // (pdf.js exceptions carry extras), and append the per-page originals the
+    // resilient extraction suppressed — any of these can be the real iPad bug.
+    const describe = (e: unknown, depth: number): string => {
+      if (depth > 4) return '…'
+      if (e instanceof Error) {
+        let out = `${e.name}: ${e.message}`
+        const extras: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(e)) {
+          if (k !== 'detectWarnings') extras[k] = v
+        }
+        if (Object.keys(extras).length) {
+          try {
+            out += `\n${JSON.stringify(extras).slice(0, 300)}`
+          } catch {
+            /* unserializable extras are not worth failing the report over */
+          }
+        }
+        if (e.stack) out += `\n${e.stack.split('\n').slice(0, 8).join('\n')}`
+        if (e.cause !== undefined) {
+          out += `\n\n⤷ ต้นเหตุ (cause):\n${describe(e.cause, depth + 1)}`
+        }
+        return out
+      }
+      try {
+        return JSON.stringify(e)
+      } catch {
+        return String(e)
+      }
+    }
+    const suppressed = (err as { detectWarnings?: string[] })?.detectWarnings ?? []
+    const suppressedText = suppressed.length
+      ? `\n\n— ข้อผิดพลาดต้นทางที่ถูกข้ามระหว่างอ่านเอกสาร:\n${suppressed.map((w) => `• ${w}`).join('\n')}`
+      : ''
+    const report = `${describe(err, 0)}${suppressedText}\n\n— UA: ${navigator.userAgent}`
     modal.error({
       title: 'ตรวจหาช่องว่างไม่สำเร็จ',
       width: 560,
@@ -280,8 +301,18 @@ ${(err.stack ?? '').slice(0, 1200)}`
     dataUrl: string,
     existing: LeaseSignatureField[],
   ): Promise<LeaseSignatureField[]> {
-    const pages = await extractPdfTextPages(dataUrl)
-    return detectBlanks(pages, existing).map((b) => {
+    const { pages, warnings } = await extractPdfTextPages(dataUrl)
+    try {
+      return mapBlanksToFields(detectBlanks(pages, existing))
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err))
+      ;(e as Error & { detectWarnings?: string[] }).detectWarnings = warnings
+      throw e
+    }
+  }
+
+  function mapBlanksToFields(blanks: ReturnType<typeof detectBlanks>): LeaseSignatureField[] {
+    return blanks.map((b) => {
       const base = {
         id: newSignatureFieldId(),
         page: b.page,
