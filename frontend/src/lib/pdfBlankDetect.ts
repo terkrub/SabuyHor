@@ -25,6 +25,8 @@ export type PdfTextItem = {
 /** A horizontal vector line (or thin filled rect) — a drawn blank. PDF units,
  *  bottom-left origin, same space as text transforms. */
 export type PdfLine = { x1: number; x2: number; y: number }
+/** A vertical rule — with horizontals, the skeleton of a drawn table. */
+export type PdfVLine = { x: number; y1: number; y2: number }
 /** A stroked empty rectangle — a drawn write-in box. */
 export type PdfBox = { x: number; y: number; w: number; h: number }
 
@@ -37,6 +39,7 @@ export type PdfPageText = {
   /** Vector blanks extracted from the page's operator list (optional — text-only
    *  callers may omit). */
   lines?: PdfLine[]
+  vlines?: PdfVLine[]
   boxes?: PdfBox[]
 }
 
@@ -136,8 +139,9 @@ export function extractGraphicsFromOpList(
   OPS: Record<string, number>,
   pageWidth: number,
   pageHeight: number,
-): { lines: PdfLine[]; boxes: PdfBox[] } {
+): { lines: PdfLine[]; vlines: PdfVLine[]; boxes: PdfBox[] } {
   const lines: PdfLine[] = []
+  const vlines: PdfVLine[] = []
   const boxes: PdfBox[] = []
 
   const STROKES = new Set(
@@ -210,6 +214,13 @@ export function extractGraphicsFromOpList(
       lines.push({ x1: x0, x2: x1, y: (y0 + y1) / 2 })
       continue
     }
+    // Thin + tall → a vertical rule. Alone it means nothing; combined with the
+    // horizontals it is a table's column border (Word draws each column line as
+    // ONE full-height segment), which is what lets empty cells become fields.
+    if (w <= 2.5 && h >= pageHeight * 0.01) {
+      vlines.push({ x: (x0 + x1) / 2, y1: y0, y2: y1 })
+      continue
+    }
     // Stroked rectangle of writable proportions → a box. Fills excluded: a
     // large filled rect is shading, not something you write inside.
     if (
@@ -222,7 +233,7 @@ export function extractGraphicsFromOpList(
       boxes.push({ x: x0, y: y0, w, h })
     }
   }
-  return { lines, boxes }
+  return { lines, vlines, boxes }
 }
 
 type Candidate = {
@@ -539,6 +550,103 @@ export function detectBlanks(
           page: pg.page, x, y: yTop, w, h, label,
           variable: mapLabelToVariable(label), source: 'box',
         })
+      }
+    }
+
+    // 7. TABLE CELLS. Word draws a table as a grid of edge segments — one
+    //    full-height vertical per column border, one horizontal per row border
+    //    — never as rectangles, so the standalone-box branch can't see it.
+    //    Reconstruct the grid and emit a field for every EMPTY cell: that is
+    //    precisely the write-in column of a checklist. (The same row borders
+    //    are refused by the ruled-paper filter above, and rightly so — a
+    //    border is not a blank; the CELL between borders is.)
+    const vls = pg.vlines ?? []
+    const rawH = pg.lines ?? []
+    if (vls.length >= 2 && rawH.length >= 3) {
+      // Cluster verticals by x and horizontals by y (segments drawn per-cell
+      // merge back into one border line).
+      const xs: Array<{ x: number; y1: number; y2: number }> = []
+      for (const v of [...vls].sort((a, b2) => a.x - b2.x)) {
+        const last = xs[xs.length - 1]
+        if (last && v.x - last.x <= 2.5) {
+          last.y1 = Math.min(last.y1, v.y1)
+          last.y2 = Math.max(last.y2, v.y2)
+        } else xs.push({ ...v })
+      }
+      const ys: Array<{ y: number; x1: number; x2: number }> = []
+      for (const hl of [...rawH].sort((a, b2) => a.y - b2.y)) {
+        const last = ys[ys.length - 1]
+        if (last && hl.y - last.y <= 2.5) {
+          last.x1 = Math.min(last.x1, hl.x1)
+          last.x2 = Math.max(last.x2, hl.x2)
+        } else ys.push({ ...hl })
+      }
+      ys.sort((a, b2) => b2.y - a.y) // top → bottom (PDF y grows upward)
+
+      let cellCount = 0
+      for (let ci = 0; ci + 1 < xs.length && cellCount < 60; ci++) {
+        const xL = xs[ci]
+        const xR = xs[ci + 1]
+        for (let ri = 0; ri + 1 < ys.length && cellCount < 60; ri++) {
+          const yT = ys[ri]
+          const yB = ys[ri + 1]
+          // The four borders must genuinely enclose the cell.
+          const spansX = (hl: { x1: number; x2: number }) =>
+            hl.x1 <= xL.x + 4 && hl.x2 >= xR.x - 4
+          const spansY = (v: { y1: number; y2: number }) =>
+            v.y1 <= yB.y + 4 && v.y2 >= yT.y - 4
+          if (!spansX(yT) || !spansX(yB) || !spansY(xL) || !spansY(xR)) continue
+
+          const w = xR.x - xL.x
+          const h = yT.y - yB.y
+          if (w < pg.pageWidth * 0.03 || w > pg.pageWidth * 0.7) continue
+          if (h < pg.pageHeight * 0.012 || h > pg.pageHeight * 0.15) continue
+
+          // Only EMPTY cells become fields — a cell with content is data.
+          const hasText = pg.items.some((it) => {
+            if (!it.str.trim()) return false
+            const [, , , , e, f] = it.transform
+            if (f <= yB.y + 1 || f >= yT.y - 1) return false
+            const right = e + it.width
+            return Math.min(right, xR.x - 2) - Math.max(e, xL.x + 2) > 1
+          })
+          if (hasText) continue
+
+          // Caption = the FIRST column's text on the same row ("เตียง ที่นอน"
+          // names the whole checklist row).
+          let label = ''
+          if (ci > 0) {
+            const parts: Array<{ x: number; s: string }> = []
+            for (const it of pg.items) {
+              const [, , , , e, f] = it.transform
+              if (f <= yB.y + 1 || f >= yT.y - 1) continue
+              if (e >= xs[0].x - 2 && e + it.width <= xs[1].x + 6) parts.push({ x: e, s: it.str })
+            }
+            parts.sort((a, b2) => a.x - b2.x)
+            label = cleanLabel(parts.map((p2) => p2.s).join(''))
+          }
+
+          const nx = Math.max(0, xL.x / pg.pageWidth)
+          const nw = Math.min(1 - nx, w / pg.pageWidth)
+          const ny = Math.max(0, 1 - yT.y / pg.pageHeight)
+          const nh = Math.min(1 - ny, h / pg.pageHeight)
+          const cx = nx + nw / 2
+          const cy = ny + nh / 2
+          const clash = existing.some((ex) => {
+            if (ex.page !== pg.page) return false
+            return cx >= ex.x && cx <= ex.x + ex.w && cy >= ex.y && cy <= ex.y + ex.h
+          })
+          if (clash) continue
+
+          out.push({
+            page: pg.page,
+            x: nx, y: ny, w: nw, h: nh,
+            label,
+            variable: undefined,
+            source: 'box',
+          })
+          cellCount++
+        }
       }
     }
   }
