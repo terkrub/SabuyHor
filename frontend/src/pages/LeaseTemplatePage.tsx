@@ -40,9 +40,6 @@ import {
 import {
   apartmentProfileApi,
   applyProfile,
-  blankSharedFields,
-  EMPTY_PROFILE,
-  pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 
@@ -69,8 +66,9 @@ export function LeaseTemplatePage() {
     let alive = true
     setLoading(true)
     // Local cache renders instantly; the server copy (when present) wins. The
-    // shared identity fields (business/address/logo) come from the apartment
-    // profile — editing them here saves back to the profile (applies to all docs).
+    // profile is read ONLY to prefill identity fields a template left blank
+    // (one-way, display-side): the lease template is deliberately isolated —
+    // saving it never writes the profile, so bill settings can't be affected.
     setTpl(loadLeaseTemplate(apartmentId))
     Promise.all([
       leaseTemplateApi.fetch(apartmentId).catch(() => null),
@@ -176,18 +174,15 @@ export function LeaseTemplatePage() {
     }
     setSaving(true)
     try {
-      // Shared identity (business/address/logo) → apartment profile (applies to
-      // all documents); the template stores them blank so it always inherits.
-      const nextProfile = { ...(profile ?? EMPTY_PROFILE), ...pickSharedFromTemplate(tpl) }
-      const [saved, savedProfile] = await Promise.all([
-        leaseTemplateApi.save(apartmentId, blankSharedFields(tpl)),
-        apartmentProfileApi.save(apartmentId, nextProfile),
-      ])
-      setProfile(savedProfile)
-      const shown = applyProfile(saved, savedProfile)
+      // ISOLATED by owner's choice (unlike the three bill-type templates): the
+      // lease template stores its OWN identity values and NEVER writes the
+      // shared apartment profile — saving here cannot affect bill/reservation/
+      // move-in settings. The profile is still read once on load, only to
+      // prefill blank fields; after the first save the lease owns its copy.
+      const saved = await leaseTemplateApi.save(apartmentId, tpl)
       saveLeaseTemplate(apartmentId, saved)
-      setTpl(shown)
-      initialRef.current = shown
+      setTpl(saved)
+      initialRef.current = saved
       void message.success('บันทึกรูปแบบสัญญาเรียบร้อยแล้ว')
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
