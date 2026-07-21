@@ -28,7 +28,6 @@ export function PublicLeaseSignPage() {
   const [signature, setSignature] = useState('')
   const [consented, setConsented] = useState(false)
   const [signing, setSigning] = useState(false)
-  const [invalidIds, setInvalidIds] = useState<string[]>([])
   const [justSigned, setJustSigned] = useState(false)
   // Tenant-typed values for `input` fields (fieldId → value).
   const [inputValues, setInputValues] = useState<Record<string, string>>({})
@@ -88,18 +87,11 @@ export function PublicLeaseSignPage() {
     }
   }, [token])
 
-  const missingInput = inputFields.find((f) => !(inputValues[f.id] ?? '').trim())
   const filledCount = inputFields.filter((f) => (inputValues[f.id] ?? '').trim()).length
 
   async function handleSign() {
-    if (missingInput) {
-      const missing = inputFields.filter((f) => !(inputValues[f.id] ?? '').trim())
-      setInvalidIds(missing.map((f) => f.id))
-      void message.warning(
-        `กรุณากรอกข้อมูลในกรอบสีม่วงบนสัญญาให้ครบ (เหลือ ${missing.length} ช่อง เช่น "${missingInput.label || 'กรอกข้อมูล'}")`,
-      )
-      return
-    }
+    // Input boxes are OPTIONAL by design (owner's call): a blank box is simply
+    // left blank on the signed PDF. Only the signature + consent are required.
     if (!signature) {
       void message.warning('กรุณาเซ็นลายมือชื่อก่อน')
       return
@@ -184,9 +176,7 @@ export function PublicLeaseSignPage() {
               inputValues={inputValues}
               onInputChange={(id, v) => {
                 setInputValues((prev) => ({ ...prev, [id]: v }))
-                setInvalidIds((prev) => prev.filter((x) => x !== id))
               }}
-              invalidIds={invalidIds}
               pdfDataUrl={contract.pdfSnapshot.pdfDataUrl}
               fields={contract.pdfSnapshot.signatureFields ?? []}
               tenantSignatureDataUrl={signed ? contract.tenantSignatureDataUrl : undefined}
@@ -220,9 +210,10 @@ export function PublicLeaseSignPage() {
           <div className="rounded-xl border border-emerald-200 bg-white p-4 shadow-lg">
             {inputFields.length > 0 && (
               <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/40 p-3 text-sm">
-                <span className="font-semibold text-slate-800">📝 กรอกในสัญญาได้เลย</span>{' '}
+                <span className="font-semibold text-slate-800">📝 กรอกในสัญญาได้เลย (ไม่บังคับ)</span>{' '}
                 <span className="text-slate-600">
-                  พิมพ์ลงในกรอบสีม่วงบนสัญญาด้านบน ({filledCount}/{inputFields.length} ช่อง)
+                  พิมพ์ลงในกรอบสีม่วงบนสัญญาด้านบนเฉพาะช่องที่ต้องการ ({filledCount}/
+                  {inputFields.length} ช่อง) — ช่องที่เว้นไว้จะเป็นช่องว่างในสัญญา
                 </span>
               </div>
             )}
@@ -244,9 +235,6 @@ export function PublicLeaseSignPage() {
               block
               className="mt-4"
               style={{ background: '#0f766e' }}
-              /* missingInput deliberately NOT here: a dead button explains
-                 nothing. Clicking runs validation, which outlines the empty
-                 boxes in red and says how many remain. */
               disabled={!signature || !consented}
               loading={signing}
               onClick={() => void handleSign()}
