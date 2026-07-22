@@ -297,15 +297,16 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	//   - oldName != "" + (newName == "" OR newName != oldName) → real
 	//     turnover (vacating OR replacement).
 	var turnover bool
-	var oldName, oldPhone string
+	var oldName, oldPhone, sweepNewName string
 	if req.TenantName != nil || req.TenantPhone != nil {
 		existing, getErr := c.Rooms.GetOwned(ctx, ownerID, id)
 		if getErr == nil && existing != nil {
 			oldName = strings.TrimSpace(existing.TenantName)
 			oldPhone = strings.TrimSpace(existing.TenantPhone)
+			turnover = tenantTurnover(oldName, oldPhone, req.TenantName, req.TenantPhone)
+			sweepNewName = oldName
 			if req.TenantName != nil {
-				newName := strings.TrimSpace(*req.TenantName)
-				turnover = oldName != newName && oldName != ""
+				sweepNewName = strings.TrimSpace(*req.TenantName)
 			}
 		}
 	}
@@ -328,7 +329,8 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	// Tenant turnover sweep — best-effort. Failures log + continue so a
 	// flaky Mongo write doesn't reject the owner's tenant edit.
 	if turnover {
-		c.sweepLineBindings(ctx, ownerID, updated.ApartmentID, id, oldName, strings.TrimSpace(*req.TenantName))
+		sweepRoomLineBindings(ctx, c.LineUsers, c.LinkCodes,
+			ownerID, updated.ApartmentID, id, oldName, sweepNewName)
 	}
 
 	// A NEW tenant phone = a move-in (or a corrected number): text the LINE
@@ -344,9 +346,30 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	helpers.WriteJSON(w, http.StatusOK, updated)
 }
 
-// sweepLineBindings cleans up LINE state for a room that just changed
-// hands. Called from Update() when the tenant_name changes from a
-// non-empty value. Two ops:
+// tenantTurnover decides whether a room edit means the room CHANGED HANDS —
+// which triggers the LINE-binding sweep (old tenant must lose chat access).
+// nil = field not edited in this request. Two independent signals:
+//   - name axis: a non-empty old name edited to anything different
+//     (vacating OR replacement).
+//   - phone axis: a non-empty old phone edited to a DIFFERENT non-empty
+//     number — a new tenant moving in identified by their phone. Clearing
+//     the phone, or setting a first phone for the current tenant, is not
+//     a turnover (there is nobody to evict).
+func tenantTurnover(oldName, oldPhone string, newName, newPhone *string) bool {
+	if newName != nil && oldName != "" && strings.TrimSpace(*newName) != oldName {
+		return true
+	}
+	if newPhone != nil && oldPhone != "" {
+		if np := strings.TrimSpace(*newPhone); np != "" && np != oldPhone {
+			return true
+		}
+	}
+	return false
+}
+
+// sweepRoomLineBindings cleans up LINE state for a room that just changed
+// hands. Called on tenant turnover from RoomController.Update and from the
+// move-in bill flow (a move-in over a previously-occupied room). Two ops:
 //  1. Unlink every LINE user record currently pointing at this room
 //     → old tenant's bot chat immediately reverts to "please type a
 //     6-digit code" (the AI handler short-circuits on missing room_id).
@@ -354,23 +377,26 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 //     a freshly-generated code; the old one can't accidentally bind.
 //
 // Both ops are no-ops when nothing matches (vacant room, never-linked
-// tenant). Errors are logged, not surfaced — the room edit itself
-// already succeeded and partial cleanup is better than rolling back.
-func (c *RoomController) sweepLineBindings(
+// tenant) and nil-safe on both repos. Errors are logged, not surfaced —
+// the triggering write already succeeded and partial cleanup is better
+// than rolling back.
+func sweepRoomLineBindings(
 	ctx context.Context,
+	lineUsers *repositories.ApartmentLineUserRepository,
+	linkCodes *repositories.RoomLineLinkCodeRepository,
 	ownerID, apartmentID, roomID bson.ObjectID,
 	oldName, newName string,
 ) {
 	var unlinked, codesGone int64
-	if c.LineUsers != nil {
-		n, err := c.LineUsers.UnlinkAllByRoom(ctx, ownerID, roomID)
+	if lineUsers != nil {
+		n, err := lineUsers.UnlinkAllByRoom(ctx, ownerID, roomID)
 		if err != nil {
 			log.Printf("turnover unlink error room=%s err=%v", roomID.Hex(), err)
 		}
 		unlinked = n
 	}
-	if c.LinkCodes != nil {
-		n, err := c.LinkCodes.DeleteByRoom(ctx, ownerID, apartmentID, roomID)
+	if linkCodes != nil {
+		n, err := linkCodes.DeleteByRoom(ctx, ownerID, apartmentID, roomID)
 		if err != nil {
 			log.Printf("turnover code-wipe error room=%s err=%v", roomID.Hex(), err)
 		}

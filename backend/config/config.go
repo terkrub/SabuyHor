@@ -92,7 +92,7 @@ func Load() (*Config, error) {
 		AdminPhones:     getEnv("ADMIN_PHONES", ""),
 		BoostSMSAPIKey:  getEnv("BOOST_SMS_API_KEY", ""),
 		BoostSMSBaseURL:    getEnv("BOOST_SMS_BASE_URL", "https://app.boost-sms.com"),
-		BoostSMSSender:     getEnv("BOOST_SMS_SENDER", "SabaiHor"),
+		BoostSMSSender:     getEnv("BOOST_SMS_SENDER", "Sabaihor"),
 		OTPDevMode:         getEnv("OTP_DEV_MODE", "") == "true",
 		OTPMaxPerIP:        int(parseInt64(getEnv("OTP_MAX_PER_IP", "10"))),
 		OTPMaxPerMinGlobal: int(parseInt64(getEnv("OTP_MAX_PER_MIN_GLOBAL", "60"))),

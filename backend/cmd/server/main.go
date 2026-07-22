@@ -337,6 +337,8 @@ func main() {
 	moveInBillCtrl.BillAssets = billAssetRepo
 	moveInBillCtrl.Profiles = apartmentProfileRepo
 	moveInBillCtrl.CodeSMS = lineCodeSMS
+	moveInBillCtrl.LineUsers = lineUserRepo
+	moveInBillCtrl.LinkCodes = lineLinkCodeRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)

@@ -104,7 +104,7 @@ func TestLineCodeSMS_Send(t *testing.T) {
 
 	svc := &LineCodeSMS{
 		SMS:          helpers.NewBoostSMSClient("test-key", stub.URL, false),
-		Sender:       "SabaiHor",
+		Sender:       "Sabaihor",
 		LineSettings: settingsRepo,
 		Codes:        codesRepo,
 	}
@@ -135,8 +135,8 @@ func TestLineCodeSMS_Send(t *testing.T) {
 		if got := atomic.LoadInt32(&calls); got != 1 {
 			t.Fatalf("expected exactly 1 SMS call, got %d", got)
 		}
-		if last.Sender != "SabaiHor" || last.To != "0812345678" {
-			t.Fatalf("sender/to = %q/%q, want SabaiHor/0812345678", last.Sender, last.To)
+		if last.Sender != "Sabaihor" || last.To != "0812345678" {
+			t.Fatalf("sender/to = %q/%q, want Sabaihor/0812345678", last.Sender, last.To)
 		}
 		code := regexp.MustCompile(`\b\d{6}\b`).FindString(last.Message)
 		if code == "" {
@@ -203,7 +203,7 @@ func TestLineCodeSMS_Send(t *testing.T) {
 		defer fail.Close()
 		failing := &LineCodeSMS{
 			SMS:          helpers.NewBoostSMSClient("test-key", fail.URL, false),
-			Sender:       "SabaiHor",
+			Sender:       "Sabaihor",
 			LineSettings: settingsRepo,
 			Codes:        codesRepo,
 		}
@@ -225,7 +225,7 @@ func TestSendSMS_DevModeSkipsNetwork(t *testing.T) {
 	}))
 	defer stub.Close()
 	c := helpers.NewBoostSMSClient("", stub.URL, true)
-	res, err := c.SendSMS(context.Background(), "SabaiHor", "0812345678", "hi")
+	res, err := c.SendSMS(context.Background(), "Sabaihor", "0812345678", "hi")
 	if err != nil || res == nil || res.Status != "sent" {
 		t.Fatalf("dev mode should fake success, got res=%+v err=%v", res, err)
 	}

@@ -39,6 +39,12 @@ type MoveInBillController struct {
 	// CodeSMS (optional) texts the room's 6-digit LINE link code to the new
 	// tenant when a move-in bill stamps them onto the room. nil = no SMS.
 	CodeSMS *LineCodeSMS
+	// LineUsers + LinkCodes (optional) power the tenant-turnover sweep when
+	// a move-in bill lands on a previously-occupied room: the OLD tenant's
+	// LINE binding is unlinked and their code wiped, exactly like the sweep
+	// in RoomController.Update. nil = skip (old tenant would stay linked).
+	LineUsers *repositories.ApartmentLineUserRepository
+	LinkCodes *repositories.RoomLineLinkCodeRepository
 	// BillAssets dedups the template logo out of each snapshot (see
 	// BillController.BillAssets). Wired from main.go; nil keeps logos inline.
 	BillAssets *repositories.BillAssetRepository
@@ -509,11 +515,23 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 	// via move-in still read "0/63 (0%)".
 	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
 
+	// A move-in over a previously-occupied room = tenant turnover: unlink the
+	// OLD tenant's LINE binding and wipe their code BEFORE texting the new
+	// tenant, so the SMS below always carries a freshly-minted code and the
+	// old tenant stops receiving this room's bills immediately.
+	newPhone := strings.TrimSpace(req.TenantPhone)
+	oldName := strings.TrimSpace(room.TenantName)
+	oldPhone := strings.TrimSpace(room.TenantPhone)
+	if tenantTurnover(oldName, oldPhone, &tenantName, &req.TenantPhone) {
+		sweepRoomLineBindings(ctx, c.LineUsers, c.LinkCodes,
+			ownerID, apartmentID, roomOID, oldName, tenantName)
+	}
+
 	// New tenant with a phone → text them the room's LINE link code. Skipped
 	// when the room already had this exact phone (the room-save path texted
 	// them, or the owner is re-issuing the bill) so nobody gets double SMS.
-	if phone := strings.TrimSpace(req.TenantPhone); phone != "" && phone != strings.TrimSpace(room.TenantPhone) {
-		c.CodeSMS.Dispatch(ownerID, apartmentID, roomOID, room.Number, phone)
+	if newPhone != "" && newPhone != oldPhone {
+		c.CodeSMS.Dispatch(ownerID, apartmentID, roomOID, room.Number, newPhone)
 	}
 
 	// Re-attach the deduped logo to the response (persisted snapshot keeps only
