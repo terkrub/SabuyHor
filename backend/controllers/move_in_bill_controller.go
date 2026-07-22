@@ -36,6 +36,9 @@ type MoveInBillController struct {
 	// When nil it falls back to legacy owner-only. Wired from main.go
 	// after construction.
 	Authz *helpers.ApartmentAuthz
+	// CodeSMS (optional) texts the room's 6-digit LINE link code to the new
+	// tenant when a move-in bill stamps them onto the room. nil = no SMS.
+	CodeSMS *LineCodeSMS
 	// BillAssets dedups the template logo out of each snapshot (see
 	// BillController.BillAssets). Wired from main.go; nil keeps logos inline.
 	BillAssets *repositories.BillAssetRepository
@@ -505,6 +508,13 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 	// showing the room as available: an apartment whose rooms were all filled
 	// via move-in still read "0/63 (0%)".
 	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
+
+	// New tenant with a phone → text them the room's LINE link code. Skipped
+	// when the room already had this exact phone (the room-save path texted
+	// them, or the owner is re-issuing the bill) so nobody gets double SMS.
+	if phone := strings.TrimSpace(req.TenantPhone); phone != "" && phone != strings.TrimSpace(room.TenantPhone) {
+		c.CodeSMS.Dispatch(ownerID, apartmentID, roomOID, room.Number, phone)
+	}
 
 	// Re-attach the deduped logo to the response (persisted snapshot keeps only
 	// LogoAssetID) so the move-in bill prints with its logo without a reload.

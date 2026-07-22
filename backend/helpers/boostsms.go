@@ -166,6 +166,56 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// SMSSendResult is Boost's POST /api/v1/sms/send success payload.
+type SMSSendResult struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"` // pending | sent | delivered | failed
+	Used      int    `json:"sms_used"`
+	Remaining int    `json:"sms_remaining"`
+}
+
+// SendSMS pushes one free-text SMS to a single Thai number (local 0XXXXXXXXX
+// format per Boost's docs). Costs 1 SMS from the Boost balance. In DevMode it
+// logs the message instead of sending — same bypass as SendOTP.
+func (c *BoostSMSClient) SendSMS(ctx context.Context, sender, to, message string) (*SMSSendResult, error) {
+	if !c.Enabled() {
+		return nil, ErrOTPNotConfigured
+	}
+	if c.DevMode {
+		log.Printf("[SMS DEV MODE] to=%s sender=%s message=%q", to, sender, message)
+		return &SMSSendResult{ID: "DEV-" + to, Status: "sent"}, nil
+	}
+	payload, _ := json.Marshal(map[string]string{"sender": sender, "to": to, "message": message})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/sms/send", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrOTPProvider, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body := readBodySnippet(resp.Body)
+	if is2xx(resp.StatusCode) {
+		var out SMSSendResult
+		_ = json.Unmarshal(body, &out)
+		return &out, nil
+	}
+	log.Printf("[SMS] send failed: status=%d body=%s", resp.StatusCode, string(body))
+	switch resp.StatusCode {
+	case http.StatusBadRequest:
+		return nil, ErrOTPBadPhone // sender/to/message rejected
+	case http.StatusPaymentRequired:
+		return nil, ErrSMSInsufficient
+	case http.StatusTooManyRequests:
+		return nil, ErrOTPRateLimited // 10 req/min cap
+	default:
+		return nil, ErrOTPProvider
+	}
+}
+
 // VerifyOTP checks code against the provider ref. ok is true only when the
 // provider reports the code both valid AND verified.
 func (c *BoostSMSClient) VerifyOTP(ctx context.Context, ref, code string) (bool, error) {

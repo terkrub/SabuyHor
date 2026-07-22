@@ -294,6 +294,18 @@ func main() {
 	// deletes the old 6-digit code.
 	roomCtrl.LineUsers = lineUserRepo
 	roomCtrl.LinkCodes = lineLinkCodeRepo
+	// Move-in SMS: a new tenant phone on a room triggers a text with the
+	// room's 6-digit LINE link code (best-effort, detached).
+	lineCodeSMS := &controllers.LineCodeSMS{
+		SMS:          smsClient,
+		Sender:       cfg.BoostSMSSender,
+		LineSettings: lineSettingsRepo,
+		Codes:        lineLinkCodeRepo,
+	}
+	roomCtrl.CodeSMS = lineCodeSMS
+	if smsClient.Enabled() {
+		log.Printf("line-code SMS on move-in enabled (sender=%s)", cfg.BoostSMSSender)
+	}
 	// Multi-user authz chokepoint — Members + CoOwners can act on rooms.
 	roomCtrl.Authz = apartmentAuthz
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
@@ -324,6 +336,7 @@ func main() {
 	moveInBillCtrl.Authz = apartmentAuthz
 	moveInBillCtrl.BillAssets = billAssetRepo
 	moveInBillCtrl.Profiles = apartmentProfileRepo
+	moveInBillCtrl.CodeSMS = lineCodeSMS
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)

@@ -51,6 +51,10 @@ type Config struct {
 	BoostSMSAPIKey string
 	// BoostSMSBaseURL — provider endpoint (no trailing slash).
 	BoostSMSBaseURL string
+	// BoostSMSSender is the registered sender name used for free-text SMS
+	// (the LINE-link-code text on move-in). Must match a sender approved in
+	// the Boost dashboard or sends fail with 400.
+	BoostSMSSender string
 	// OTPDevMode bypasses the SMS provider: OTP send logs a fixed code (123456)
 	// and verify accepts it. For local/dev only — MUST be false in production.
 	OTPDevMode bool
@@ -88,6 +92,7 @@ func Load() (*Config, error) {
 		AdminPhones:     getEnv("ADMIN_PHONES", ""),
 		BoostSMSAPIKey:  getEnv("BOOST_SMS_API_KEY", ""),
 		BoostSMSBaseURL:    getEnv("BOOST_SMS_BASE_URL", "https://app.boost-sms.com"),
+		BoostSMSSender:     getEnv("BOOST_SMS_SENDER", "SabaiHor"),
 		OTPDevMode:         getEnv("OTP_DEV_MODE", "") == "true",
 		OTPMaxPerIP:        int(parseInt64(getEnv("OTP_MAX_PER_IP", "10"))),
 		OTPMaxPerMinGlobal: int(parseInt64(getEnv("OTP_MAX_PER_MIN_GLOBAL", "60"))),

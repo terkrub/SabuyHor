@@ -31,6 +31,9 @@ type RoomController struct {
 	// leaves the old tenant linked).
 	LineUsers *repositories.ApartmentLineUserRepository
 	LinkCodes *repositories.RoomLineLinkCodeRepository
+	// CodeSMS (optional) texts the room's 6-digit LINE link code to a NEW
+	// tenant's phone (create-with-phone / phone change). nil = no SMS.
+	CodeSMS *LineCodeSMS
 	// Authz is the multi-user chokepoint. When set, resolveApartment
 	// allows Owner / CoOwner / Manager access. When nil it falls back
 	// to legacy owner-only. Wired from main.go after construction.
@@ -189,6 +192,11 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	c.syncApartmentCounts(ctx, ownerID, apartmentID)
 
+	// New room with a tenant phone = a move-in: text them the LINE link code.
+	if rm.TenantPhone != "" {
+		c.CodeSMS.Dispatch(ownerID, apartmentID, rm.ID, rm.Number, rm.TenantPhone)
+	}
+
 	helpers.WriteJSON(w, http.StatusCreated, rm)
 }
 
@@ -289,13 +297,16 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	//   - oldName != "" + (newName == "" OR newName != oldName) → real
 	//     turnover (vacating OR replacement).
 	var turnover bool
-	var oldName string
-	if req.TenantName != nil {
+	var oldName, oldPhone string
+	if req.TenantName != nil || req.TenantPhone != nil {
 		existing, getErr := c.Rooms.GetOwned(ctx, ownerID, id)
 		if getErr == nil && existing != nil {
 			oldName = strings.TrimSpace(existing.TenantName)
-			newName := strings.TrimSpace(*req.TenantName)
-			turnover = oldName != newName && oldName != ""
+			oldPhone = strings.TrimSpace(existing.TenantPhone)
+			if req.TenantName != nil {
+				newName := strings.TrimSpace(*req.TenantName)
+				turnover = oldName != newName && oldName != ""
+			}
 		}
 	}
 
@@ -318,6 +329,16 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	// flaky Mongo write doesn't reject the owner's tenant edit.
 	if turnover {
 		c.sweepLineBindings(ctx, ownerID, updated.ApartmentID, id, oldName, strings.TrimSpace(*req.TenantName))
+	}
+
+	// A NEW tenant phone = a move-in (or a corrected number): text the LINE
+	// link code. Runs AFTER the turnover sweep so a fresh code is minted for
+	// the incoming tenant, never the outgoing one's wiped code. Same-phone
+	// saves don't re-text.
+	if req.TenantPhone != nil {
+		if newPhone := strings.TrimSpace(*req.TenantPhone); newPhone != "" && newPhone != oldPhone {
+			c.CodeSMS.Dispatch(ownerID, updated.ApartmentID, id, updated.Number, newPhone)
+		}
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, updated)
