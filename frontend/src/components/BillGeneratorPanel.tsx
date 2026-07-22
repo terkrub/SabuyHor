@@ -12,6 +12,7 @@ import {
   ExperimentOutlined,
   EyeOutlined,
   PrinterOutlined,
+  SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
@@ -144,6 +145,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null)
   const [generating, setGenerating] = useState<string | null>(null) // roomId being generated
+  const [savingMeters, setSavingMeters] = useState(false)
   const [generatedRooms, setGeneratedRooms] = useState<Set<string>>(new Set())
   const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
   // Room ids that already have a (non-void) bill for the selected period →
@@ -603,6 +605,63 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     if (ranOut) notifyOutOfCredits()
   }
 
+  // Save the typed meter values to the SERVER without creating any bill (and
+  // without touching credits) — the จดมิเตอร์ walk: note meters room by room,
+  // save, come back later. The saved values feed the same meter_readings rows
+  // the autofill reads, so they reappear on ANY device (the localStorage draft
+  // is this-device-only) and the eventual bill overwrites the same keys.
+  async function handleSaveMeters() {
+    if (!roomList || !tpl) return
+    if (!waterItem && !electricItem) {
+      void message.warning('เทมเพลตนี้ไม่มีรายการที่ใช้มิเตอร์')
+      return
+    }
+    // Only rooms with SOMETHING entered/carried — writing 0/0 rows for
+    // untouched rooms would shadow next load's previous-month carry-over.
+    const rooms = roomList.filter((r) => {
+      if (!selected.has(r.id)) return false
+      const m = meterData[r.id]
+      return (
+        m &&
+        ((m.waterBefore ?? 0) > 0 || (m.waterAfter ?? 0) > 0 ||
+          (m.electricBefore ?? 0) > 0 || (m.electricAfter ?? 0) > 0)
+      )
+    })
+    if (rooms.length === 0) {
+      void message.warning('ยังไม่มีค่ามิเตอร์ให้บันทึก — กรอกเลขมิเตอร์ก่อน')
+      return
+    }
+    setSavingMeters(true)
+    let saved = 0
+    let failed = 0
+    try {
+      for (const room of rooms) {
+        const m = meterData[room.id]
+        const readings: MeterReading[] = []
+        if (waterItem) {
+          readings.push({ itemId: waterItem.id, before: m.waterBefore ?? 0, after: m.waterAfter ?? 0 })
+        }
+        if (electricItem) {
+          readings.push({ itemId: electricItem.id, before: m.electricBefore ?? 0, after: m.electricAfter ?? 0 })
+        }
+        try {
+          await billsApi.saveMeterReadings(apartmentId, room.id, year, month, readings)
+          saved++
+        } catch {
+          failed++
+        }
+      }
+      if (saved > 0) {
+        void message.success(`บันทึกค่ามิเตอร์ ${saved} ห้องแล้ว (ยังไม่สร้างบิล ไม่หักเครดิต)`)
+      }
+      if (failed > 0) {
+        void message.error(`บันทึกไม่สำเร็จ ${failed} ห้อง — ลองอีกครั้ง`)
+      }
+    } finally {
+      setSavingMeters(false)
+    }
+  }
+
   function handleClearDraft() {
     clearDraft(apartmentId)
     setGeneratedRooms(new Set())
@@ -889,16 +948,27 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                 {afterBalance.toLocaleString('th-TH')}
               </div>
             )}
-            <Button
-              type="primary"
-              size="large"
-              icon={<PrinterOutlined />}
-              onClick={handleGenerateSelected}
-              disabled={selected.size === 0 || notEnoughCredits}
-              loading={generating !== null}
-            >
-              สร้างบิลที่เลือก ({selected.size} ห้อง)
-            </Button>
+            <Space wrap className="justify-end">
+              <Button
+                size="large"
+                icon={<SaveOutlined />}
+                onClick={() => void handleSaveMeters()}
+                disabled={selected.size === 0 || generating !== null}
+                loading={savingMeters}
+              >
+                บันทึกค่ามิเตอร์
+              </Button>
+              <Button
+                type="primary"
+                size="large"
+                icon={<PrinterOutlined />}
+                onClick={handleGenerateSelected}
+                disabled={selected.size === 0 || notEnoughCredits || savingMeters}
+                loading={generating !== null}
+              >
+                สร้างบิลที่เลือก ({selected.size} ห้อง)
+              </Button>
+            </Space>
           </Col>
         </Row>
       </div>

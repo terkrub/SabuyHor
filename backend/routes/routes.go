@@ -108,6 +108,7 @@ func Register(deps Dependencies) http.Handler {
 
 	// Bills — persisted invoices with meter reading history.
 	protected("GET /api/apartments/{apartmentId}/meter-readings", deps.Bill.GetMeterReadings)
+	protected("PUT /api/apartments/{apartmentId}/meter-readings", deps.Bill.SaveMeterReadings)
 	protected("POST /api/apartments/{apartmentId}/bills", deps.Bill.Create)
 	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
 	protected("GET /api/bills/{id}", deps.Bill.Get)

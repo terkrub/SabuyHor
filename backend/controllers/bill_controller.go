@@ -136,6 +136,91 @@ func (c *BillController) GetMeterReadings(w http.ResponseWriter, r *http.Request
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"readings": result})
 }
 
+// ─── PUT /apartments/{apartmentId}/meter-readings ───────────────────────────
+// SaveMeterReadings persists typed meter values for a room+month WITHOUT
+// creating a bill — the "จดมิเตอร์ไว้ก่อน" flow: the owner walks the building
+// noting meters room by room, saves each, and generates the bills later.
+// Writes the SAME keys the bill-create path upserts, so GetMeterReadings
+// restores these numbers into the generate modal and the eventual bill simply
+// overwrites them — never a duplicate row.
+func (c *BillController) SaveMeterReadings(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+
+	var req models.SaveMeterReadingsRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	roomID, err := bson.ObjectIDFromHex(strings.TrimSpace(req.RoomID))
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "roomId ไม่ถูกต้อง", "invalid_room_id")
+		return
+	}
+	if req.Year < 2000 || req.Year > 2100 {
+		helpers.WriteError(w, http.StatusBadRequest, "ปีไม่ถูกต้อง", "invalid_year")
+		return
+	}
+	if req.Month < 1 || req.Month > 12 {
+		helpers.WriteError(w, http.StatusBadRequest, "เดือนไม่ถูกต้อง", "invalid_month")
+		return
+	}
+	if len(req.Readings) == 0 {
+		helpers.WriteError(w, http.StatusBadRequest, "ไม่มีค่ามิเตอร์ให้บันทึก", "empty_readings")
+		return
+	}
+	if len(req.Readings) > 50 {
+		helpers.WriteError(w, http.StatusBadRequest, "รายการมิเตอร์มากเกินไป", "too_many_readings")
+		return
+	}
+	for _, rd := range req.Readings {
+		if strings.TrimSpace(rd.ItemID) == "" {
+			helpers.WriteError(w, http.StatusBadRequest, "รายการมิเตอร์ไม่ถูกต้อง", "invalid_item")
+			return
+		}
+		if rd.Before < 0 || rd.After < 0 {
+			helpers.WriteError(w, http.StatusBadRequest, "ค่ามิเตอร์ต้องไม่ติดลบ", "invalid_reading")
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	// The room must exist AND live in this apartment — otherwise a stray
+	// roomId would write orphan readings under this apartment's keys.
+	room, err := c.Rooms.GetOwned(ctx, ownerID, roomID)
+	if err != nil || room == nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
+		return
+	}
+	if room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusBadRequest, "ห้องไม่ได้อยู่ในหอพักนี้", "room_apartment_mismatch")
+		return
+	}
+
+	snapshots := make([]models.MeterSnapshot, 0, len(req.Readings))
+	for _, rd := range req.Readings {
+		snapshots = append(snapshots, models.MeterSnapshot{
+			OwnerID:     ownerID,
+			ApartmentID: apartmentID,
+			RoomID:      roomID,
+			ItemID:      strings.TrimSpace(rd.ItemID),
+			Year:        req.Year,
+			Month:       req.Month,
+			Before:      rd.Before,
+			After:       rd.After,
+		})
+	}
+	if err := c.Meters.UpsertBatch(ctx, snapshots); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกค่ามิเตอร์ไม่สำเร็จ", "save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"saved": len(snapshots)})
+}
+
 // ─── POST /apartments/{apartmentId}/bills ───────────────────────────────────
 // Creates a new bill: calculates line totals, persists the bill, saves meter
 // readings, and creates a pending finance entry — all in one request.

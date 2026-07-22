@@ -114,6 +114,16 @@ type ItemOverride struct {
 	UnitPrice *float64 `json:"unitPrice,omitempty"`
 }
 
+// SaveMeterReadingsRequest is the payload for PUT
+// /api/apartments/{apartmentId}/meter-readings — persists typed meter values
+// for a room+month WITHOUT creating a bill ("จดมิเตอร์ไว้ก่อน").
+type SaveMeterReadingsRequest struct {
+	RoomID   string         `json:"roomId"`
+	Year     int            `json:"year"`
+	Month    int            `json:"month"` // 1-12
+	Readings []MeterReading `json:"readings"`
+}
+
 // GenerateBillRequest is the payload for POST
 // /api/apartments/{apartmentId}/bill-template/generate
 type GenerateBillRequest struct {

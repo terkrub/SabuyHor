@@ -559,6 +559,23 @@ export const billsApi = {
     return res.readings ?? []
   },
 
+  /** Save typed meter values for a room+month WITHOUT creating a bill —
+   *  the walk-the-building flow. getMeterReadings restores them later and
+   *  the eventual bill overwrites the same keys. */
+  async saveMeterReadings(
+    apartmentId: string,
+    roomId: string,
+    year: number,
+    month: number,
+    readings: MeterReading[],
+  ): Promise<number> {
+    const res = await api<{ saved: number }>(`/apartments/${apartmentId}/meter-readings`, {
+      method: 'PUT',
+      body: JSON.stringify({ roomId, year, month, readings }),
+    })
+    return res.saved ?? 0
+  },
+
   /** Create a new bill (saves bill + meters + finance entry in one call). */
   /**
    * Create (or regenerate) a bill for one room-month. A fresh bill spends 1
