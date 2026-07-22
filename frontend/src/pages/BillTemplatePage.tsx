@@ -58,6 +58,7 @@ import {
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
 import { BillGeneratorPanel } from '../components/BillGeneratorPanel'
+import { ensureSiblingBillTemplates } from '../lib/ensureSiblingTemplates'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -468,6 +469,14 @@ export function BillTemplatePage() {
         penaltyRef.current = next
       }
       void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
+      // One save covers all documents: create any sibling template (move-in /
+      // reservation) that was never saved, so those flows work without the
+      // owner ever opening their settings pages.
+      void ensureSiblingBillTemplates(apartmentId, 'bill').then((created) => {
+        if (created.length > 0) {
+          void message.info(`ตั้งค่าเริ่มต้นให้เอกสารอื่นแล้ว: ${created.join(', ')}`)
+        }
+      })
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
     } finally {

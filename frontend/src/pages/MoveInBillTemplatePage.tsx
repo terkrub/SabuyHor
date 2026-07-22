@@ -45,6 +45,7 @@ import {
   pickSharedFromTemplate,
   type ApartmentProfile,
 } from '../lib/apartmentProfile'
+import { ensureSiblingBillTemplates } from '../lib/ensureSiblingTemplates'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -215,6 +216,12 @@ export function MoveInBillTemplatePage() {
       setTpl(shown)
       initialRef.current = shown
       void message.success('บันทึกรูปแบบเรียบร้อยแล้ว')
+      // One save covers all documents — create missing sibling templates.
+      void ensureSiblingBillTemplates(apartmentId, 'movein').then((created) => {
+        if (created.length > 0) {
+          void message.info(`ตั้งค่าเริ่มต้นให้เอกสารอื่นแล้ว: ${created.join(', ')}`)
+        }
+      })
     } catch (err: any) {
       void message.error(err.message ?? 'บันทึกไม่สำเร็จ')
     } finally {
