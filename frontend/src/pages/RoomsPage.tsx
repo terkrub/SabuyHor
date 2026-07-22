@@ -9,6 +9,7 @@ import {
   HistoryOutlined,
   HomeOutlined,
   LoginOutlined,
+  LogoutOutlined,
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
@@ -44,6 +45,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { useNavigate, useParams } from 'react-router-dom'
 import { LineLinkCodeModal } from '../components/LineLinkCodeModal'
 import { MoveInBillModal } from '../components/MoveInBillModal'
+import { MoveOutBillModal } from '../components/MoveOutBillModal'
 import { ReservationModal } from '../components/ReservationModal'
 import { ReservationPrintView } from '../components/ReservationPrintView'
 import { RoomBulkModal } from '../components/RoomBulkModal'
@@ -96,6 +98,7 @@ export function RoomsPage() {
   const [reservationsByRoom, setReservationsByRoom] = useState<Record<string, Reservation>>({})
   const [reservingRoom, setReservingRoom] = useState<Room | null>(null)
   const [movingInRoom, setMovingInRoom] = useState<Room | null>(null)
+  const [movingOutRoom, setMovingOutRoom] = useState<Room | null>(null)
   const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
   const [lineLinkRoom, setLineLinkRoom] = useState<Room | null>(null)
   // Pending move-out requests count, surfaced as a badge on the menu so
@@ -475,6 +478,15 @@ export function RoomsPage() {
             label: 'ยกเลิกจอง',
             danger: true,
             onClick: () => handleCancelReservation(record),
+          })
+        }
+        if (s === 'occupied' || s === 'occupiedQueued') {
+          items.push({
+            key: 'move-out',
+            icon: <LogoutOutlined />,
+            label: 'ย้ายออก / คืนเงินประกัน',
+            danger: true,
+            onClick: () => setMovingOutRoom(record),
           })
         }
         items.push({ type: 'divider' })
@@ -920,6 +932,15 @@ export function RoomsPage() {
               })
               kebabItems.push({ type: 'divider' })
             }
+            if (s === 'occupied' || s === 'occupiedQueued') {
+              kebabItems.push({
+                key: 'move-out',
+                label: 'ย้ายออก / คืนเงินประกัน',
+                danger: true,
+                onClick: () => setMovingOutRoom(record),
+              })
+              kebabItems.push({ type: 'divider' })
+            }
             kebabItems.push({
               key: 'line-link',
               label: <span><span className="mr-2 text-[#06c755]">●</span>เชื่อม LINE</span>,
@@ -1164,6 +1185,21 @@ export function RoomsPage() {
         onIssued={() => {
           // Move-in bill flips reservation → converted and stamps the room as
           // occupied; refetch both to reflect that.
+          void refreshReservations()
+          if (apartmentId) {
+            void roomsApi.list(apartmentId).then(setItems).catch(() => undefined)
+          }
+        }}
+      />
+
+      <MoveOutBillModal
+        open={movingOutRoom !== null}
+        apartmentId={apartmentId}
+        room={movingOutRoom}
+        onClose={() => setMovingOutRoom(null)}
+        onIssued={() => {
+          // Move-out bill vacates the room server-side (clears tenant data,
+          // unlinks LINE); refetch both to reflect that.
           void refreshReservations()
           if (apartmentId) {
             void roomsApi.list(apartmentId).then(setItems).catch(() => undefined)

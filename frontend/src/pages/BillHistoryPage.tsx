@@ -8,6 +8,7 @@ import {
   FileTextOutlined,
   FormOutlined,
   LoginOutlined,
+  LogoutOutlined,
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
@@ -40,6 +41,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { BillPrintView } from '../components/BillPrintView'
 import { MoveInBillPrintView } from '../components/MoveInBillPrintView'
+import { MoveOutBillPrintView } from '../components/MoveOutBillPrintView'
 import { ReservationPrintView } from '../components/ReservationPrintView'
 import {
   billsApi,
@@ -50,6 +52,7 @@ import {
 import { SendBillToLineModal } from '../components/SendBillToLineModal'
 import { useApartmentCtx } from '../lib/layoutCtx'
 import { moveInBillsApi, type MoveInBill } from '../lib/moveInTemplate'
+import { moveOutBillsApi, type MoveOutBill } from '../lib/moveOutBills'
 import {
   reservationsApi,
   type Reservation,
@@ -106,6 +109,12 @@ const RESERVATION_STATUS: Record<ReservationStatus, { color: string; label: stri
   converted: { color: 'green', label: 'ทำสัญญาแล้ว' },
   forfeited: { color: 'red', label: 'ยึดเงินประกัน' },
   cancelled: { color: 'default', label: 'ยกเลิก/คืนเงิน' },
+}
+
+const MOVE_OUT_STATUS: Record<BillStatus, { color: string; label: string; icon: React.ReactNode }> = {
+  pending: { color: 'orange', label: 'รอดำเนินการ', icon: <SyncOutlined spin /> },
+  paid: { color: 'green', label: 'เสร็จสิ้น', icon: <CheckCircleOutlined /> },
+  void: { color: 'red', label: 'ยกเลิก', icon: <CloseCircleOutlined /> },
 }
 
 function formatThaiDate(value?: string | null) {
@@ -166,7 +175,7 @@ export function BillHistoryPage() {
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
 
-  const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn'>('monthly')
+  const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn' | 'moveOut'>('monthly')
   const [year, setYear] = useState(dayjs().year())
   // Default to the current calendar month so owners see the bills they
   // most likely care about. Clearing the filter (the X button on the Select)
@@ -187,10 +196,13 @@ export function BillHistoryPage() {
   const [reservationsLoading, setReservationsLoading] = useState(false)
   const [moveInBills, setMoveInBills] = useState<MoveInBill[]>([])
   const [moveInLoading, setMoveInLoading] = useState(false)
+  const [moveOutBills, setMoveOutBills] = useState<MoveOutBill[]>([])
+  const [moveOutLoading, setMoveOutLoading] = useState(false)
 
   const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
   const [previewReservation, setPreviewReservation] = useState<Reservation | null>(null)
   const [previewMoveIn, setPreviewMoveIn] = useState<MoveInBill | null>(null)
+  const [previewMoveOut, setPreviewMoveOut] = useState<MoveOutBill | null>(null)
 
   // Edit-due-date modal — owners/managers can override a single bill's
   // due date here (e.g. when a tenant negotiates a late-payment extension).
@@ -238,11 +250,24 @@ export function BillHistoryPage() {
     }
   }, [apartmentId, message])
 
-  // Fetch all three lists eagerly so the tab labels show accurate counts
+  const fetchMoveOut = useCallback(async () => {
+    if (!apartmentId) return
+    setMoveOutLoading(true)
+    try {
+      const data = await moveOutBillsApi.list(apartmentId)
+      setMoveOutBills(data)
+    } catch {
+      void message.error('โหลดรายการบิลย้ายออกไม่สำเร็จ')
+    } finally {
+      setMoveOutLoading(false)
+    }
+  }, [apartmentId, message])
+
+  // Fetch all four lists eagerly so the tab labels show accurate counts
   // before the user clicks into them. Monthly bills re-fetch when the
   // year/month filter changes (handled by fetchBills' dependency array);
-  // reservations + move-in bills are not period-filtered so they only
-  // run on apartment change.
+  // reservations + move-in/move-out bills are not period-filtered so they
+  // only run on apartment change.
   useEffect(() => {
     void fetchBills()
   }, [fetchBills])
@@ -250,7 +275,8 @@ export function BillHistoryPage() {
   useEffect(() => {
     void fetchReservations()
     void fetchMoveIn()
-  }, [fetchReservations, fetchMoveIn])
+    void fetchMoveOut()
+  }, [fetchReservations, fetchMoveIn, fetchMoveOut])
 
   const yearOptions = useMemo(() => {
     const current = dayjs().year()
@@ -399,6 +425,16 @@ export function BillHistoryPage() {
     try {
       const updated = await moveInBillsApi.updateStatus(bill.id, newStatus)
       setMoveInBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+      void message.success('อัปเดตสถานะแล้ว')
+    } catch {
+      void message.error('อัปเดตสถานะไม่สำเร็จ')
+    }
+  }
+
+  async function handleMoveOutStatusChange(bill: MoveOutBill, newStatus: BillStatus) {
+    try {
+      const updated = await moveOutBillsApi.updateStatus(bill.id, newStatus)
+      setMoveOutBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
       void message.success('อัปเดตสถานะแล้ว')
     } catch {
       void message.error('อัปเดตสถานะไม่สำเร็จ')
@@ -805,6 +841,126 @@ export function BillHistoryPage() {
     )
   }
 
+  function renderMoveOutCards(list: MoveOutBill[]) {
+    if (list.length === 0) {
+      return (
+        <Empty
+          description={
+            <div className="space-y-1">
+              <div className="font-medium text-slate-700">ยังไม่มีบิลย้ายออก</div>
+              <div className="text-xs text-slate-500">
+                บิลย้ายออกสร้างจากหน้าห้องพัก เมื่อมีผู้เช่าย้ายออก
+              </div>
+            </div>
+          }
+          className="!my-8"
+        >
+          <Button
+            type="primary"
+            icon={<LogoutOutlined />}
+            onClick={() => navigate(`/apartments/${apartmentId}/rooms`)}
+          >
+            ไปหน้าห้องพัก
+          </Button>
+        </Empty>
+      )
+    }
+    return (
+      <div className="space-y-3">
+        {list.map((b) => {
+          const cfg = MOVE_OUT_STATUS[b.status]
+          const paidLabel = b.dueAmount > 0 ? 'บันทึกว่าเก็บเงินแล้ว' : 'บันทึกว่าคืนเงินแล้ว'
+          const kebab: Array<
+            { key: string; label: string; danger?: boolean; onClick: () => void } | { type: 'divider' }
+          > = []
+          if (b.status === 'pending') {
+            kebab.push({
+              key: 'mark-paid',
+              label: paidLabel,
+              onClick: () => handleMoveOutStatusChange(b, 'paid'),
+            })
+            kebab.push({ type: 'divider' })
+          }
+          if (b.status !== 'void') {
+            kebab.push({
+              key: 'void',
+              label: 'ยกเลิกบิล',
+              danger: true,
+              onClick: () => handleMoveOutStatusChange(b, 'void'),
+            })
+          }
+          return (
+            <Card
+              key={b.id}
+              size="small"
+              className={`border-slate-200 ${b.status === 'void' ? 'opacity-50' : ''}`}
+              styles={{ body: { padding: 14 } }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Text strong className="text-[#1e5a8a]">{b.billNumber}</Text>
+                    <Tag color="blue">{b.roomNumber}</Tag>
+                    <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+                  </div>
+                  <div className="mt-1.5 truncate text-base text-slate-700">
+                    {b.tenantName || <span className="text-slate-400">—</span>}
+                  </div>
+                </div>
+                {kebab.length > 0 && (
+                  <Dropdown menu={{ items: kebab }} trigger={['click']} placement="bottomRight">
+                    <Button type="text" icon={<MoreOutlined />} />
+                  </Dropdown>
+                )}
+              </div>
+              <Divider className="!my-3" />
+              <dl className="grid grid-cols-[100px_1fr] gap-y-1.5 text-sm">
+                <dt className="text-slate-500">ย้ายออก</dt>
+                <dd>{formatThaiDate(b.moveOutDate)}</dd>
+                <dt className="text-slate-500">เงินประกัน</dt>
+                <dd>{thb.format(b.deposit)} ฿</dd>
+                {b.deductionTotal > 0 && (
+                  <>
+                    <dt className="text-slate-500">หัก</dt>
+                    <dd className="text-amber-700">−{thb.format(b.deductionTotal)} ฿</dd>
+                  </>
+                )}
+                <dt className="text-slate-500">ยอดสุทธิ</dt>
+                <dd>
+                  {b.dueAmount > 0 ? (
+                    <Text strong className="text-red-600">เก็บเพิ่ม +{thb.format(b.dueAmount)} ฿</Text>
+                  ) : (
+                    <Text strong className="text-emerald-600">คืน {thb.format(b.refundAmount)} ฿</Text>
+                  )}
+                </dd>
+              </dl>
+              <div className="mt-3 flex flex-col gap-2">
+                <Button
+                  block
+                  type="primary"
+                  icon={<EyeOutlined />}
+                  onClick={() => setPreviewMoveOut(b)}
+                >
+                  ดูบิล
+                </Button>
+                {b.status === 'pending' && (
+                  <Button
+                    block
+                    icon={<DollarOutlined />}
+                    onClick={() => handleMoveOutStatusChange(b, 'paid')}
+                    className="!bg-green-600 !border-green-600 !text-white hover:!bg-green-500"
+                  >
+                    {paidLabel}
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+    )
+  }
+
   // ─── Columns ──────────────────────────────────────────────────────────────
 
   const billColumns: ColumnsType<Bill> = [
@@ -1055,6 +1211,90 @@ export function BillHistoryPage() {
     },
   ]
 
+  const moveOutColumns: ColumnsType<MoveOutBill> = [
+    {
+      title: 'เลขที่บิล',
+      dataIndex: 'billNumber',
+      render: (v: string) => <Text strong className="text-[#1e5a8a]">{v}</Text>,
+    },
+    { title: 'ห้อง', dataIndex: 'roomNumber', width: 90, render: (v: string) => <Tag color="blue">{v}</Tag> },
+    { title: 'ผู้เช่า', dataIndex: 'tenantName', ellipsis: true },
+    {
+      title: 'วันที่ย้ายออก',
+      dataIndex: 'moveOutDate',
+      width: 140,
+      render: formatThaiDate,
+    },
+    {
+      title: 'เงินประกัน',
+      dataIndex: 'deposit',
+      width: 110,
+      align: 'right',
+      render: (v: number) => thb.format(v),
+    },
+    {
+      title: 'หัก',
+      dataIndex: 'deductionTotal',
+      width: 100,
+      align: 'right',
+      render: (v: number) => (v > 0 ? <Text className="text-amber-700">−{thb.format(v)}</Text> : '—'),
+    },
+    {
+      title: 'ยอดสุทธิ',
+      width: 150,
+      align: 'right',
+      render: (_: unknown, r: MoveOutBill) =>
+        r.dueAmount > 0 ? (
+          <Text strong className="text-red-600">เก็บเพิ่ม +{thb.format(r.dueAmount)} ฿</Text>
+        ) : (
+          <Text strong className="text-emerald-600">คืน {thb.format(r.refundAmount)} ฿</Text>
+        ),
+    },
+    {
+      title: 'สถานะ',
+      dataIndex: 'status',
+      width: 130,
+      render: (s: BillStatus) => {
+        const cfg = MOVE_OUT_STATUS[s]
+        return <Tag icon={cfg.icon} color={cfg.color}>{cfg.label}</Tag>
+      },
+    },
+    {
+      title: 'จัดการ',
+      key: 'actions',
+      width: 176,
+      fixed: 'right',
+      render: (_: unknown, record: MoveOutBill) => {
+        const items: Array<
+          | { key: string; label: string; icon?: React.ReactNode; danger?: boolean; onClick: () => void }
+          | { type: 'divider' }
+        > = []
+        if (record.status === 'pending') {
+          items.push({
+            key: 'mark-paid',
+            icon: <DollarOutlined />,
+            label: record.dueAmount > 0 ? 'บันทึกว่าเก็บเงินแล้ว' : 'บันทึกว่าคืนเงินแล้ว',
+            onClick: () => handleMoveOutStatusChange(record, 'paid'),
+          })
+          items.push({ type: 'divider' })
+        }
+        if (record.status !== 'void') {
+          items.push({ key: 'void', icon: <CloseCircleOutlined />, label: 'ยกเลิกบิล', danger: true, onClick: () => handleMoveOutStatusChange(record, 'void') })
+        }
+        return (
+          <div className="flex flex-nowrap items-center justify-end gap-1">
+            <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewMoveOut(record)}>ดู</Button>
+            {items.length > 0 && (
+              <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                <Button type="text" size="small" icon={<MoreOutlined />} aria-label="ตัวเลือกเพิ่มเติม" />
+              </Dropdown>
+            )}
+          </div>
+        )
+      },
+    },
+  ]
+
   return (
     <>
       <div className="space-y-6">
@@ -1117,6 +1357,26 @@ export function BillHistoryPage() {
                   <Table
                     dataSource={moveInBills}
                     columns={moveInColumns}
+                    rowKey="id"
+                    pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
+                    scroll={{ x: 1040 }}
+                    rowClassName={(r) => (r.status === 'void' ? 'opacity-50' : '')}
+                  />
+                ),
+              },
+              {
+                key: 'moveOut',
+                label: <span><LogoutOutlined /> บิลย้ายออก ({moveOutBills.length})</span>,
+                children: moveOutLoading ? (
+                  <div className="flex justify-center py-12"><Spin size="large" /></div>
+                ) : moveOutBills.length === 0 ? (
+                  renderMoveOutCards(moveOutBills)
+                ) : isMobile ? (
+                  renderMoveOutCards(moveOutBills)
+                ) : (
+                  <Table
+                    dataSource={moveOutBills}
+                    columns={moveOutColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
                     scroll={{ x: 1040 }}
@@ -1327,6 +1587,21 @@ export function BillHistoryPage() {
       >
         {previewMoveIn && (
           <MoveInBillPrintView bills={[previewMoveIn]} onBack={() => setPreviewMoveIn(null)} />
+        )}
+      </Modal>
+
+      <Modal
+        open={previewMoveOut !== null}
+        footer={null}
+        onCancel={() => setPreviewMoveOut(null)}
+        width="100%"
+        className="!m-0 !max-w-full !p-0"
+        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+        destroyOnClose
+        closeIcon={null}
+      >
+        {previewMoveOut && (
+          <MoveOutBillPrintView bills={[previewMoveOut]} onBack={() => setPreviewMoveOut(null)} />
         )}
       </Modal>
 

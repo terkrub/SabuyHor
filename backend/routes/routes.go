@@ -20,6 +20,7 @@ type Dependencies struct {
 	Bill               *controllers.BillController
 	Reservation        *controllers.ReservationController
 	MoveInBill         *controllers.MoveInBillController
+	MoveOutBill        *controllers.MoveOutBillController
 	MoveOutRequest     *controllers.MoveOutRequestController
 	DueDateRequest     *controllers.DueDateChangeRequestController
 	MaintenanceRequest *controllers.MaintenanceRequestController
@@ -130,6 +131,13 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.Create)
 	protected("GET /api/apartments/{apartmentId}/move-in-bills", deps.MoveInBill.List)
 	protected("PATCH /api/move-in-bills/{id}/status", deps.MoveInBill.UpdateStatus)
+
+	// Move-out settlement bills — creating one completes a move-out: it
+	// records the deposit settlement, clears the room and sweeps the old
+	// tenant's LINE binding.
+	protected("POST /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.Create)
+	protected("GET /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.List)
+	protected("PATCH /api/move-out-bills/{id}/status", deps.MoveOutBill.UpdateStatus)
 
 	// Lease contracts (สัญญาเช่า) — per-apartment template + issued contracts
 	// with e-signature. The tenant-facing signing flow lives on the PUBLIC

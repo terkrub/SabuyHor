@@ -61,6 +61,8 @@ func main() {
 	billRepo.Assets = billAssetRepo
 	moveInBillRepo.Assets = billAssetRepo
 	reservationRepo.Assets = billAssetRepo
+	moveOutBillRepo := repositories.NewMoveOutBillRepository(mongo.Database)
+	moveOutBillRepo.Assets = billAssetRepo
 	// Lease contracts (สัญญาเช่า): template + issued contracts + reminder ledger.
 	leaseTemplateRepo := repositories.NewLeaseTemplateRepository(mongo.Database)
 	leaseContractRepo := repositories.NewLeaseContractRepository(mongo.Database)
@@ -149,6 +151,9 @@ func main() {
 	}
 	if err := moveInTemplateRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_in_template indexes: %v", err)
+	}
+	if err := moveOutBillRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create move_out_bill indexes: %v", err)
 	}
 	if err := moveInBillRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_in_bill indexes: %v", err)
@@ -245,6 +250,7 @@ func main() {
 	// log a warning during cascade and continue.
 	apartmentCtrl.Bills = billRepo
 	apartmentCtrl.MoveInBills = moveInBillRepo
+	apartmentCtrl.MoveOutBills = moveOutBillRepo
 	apartmentCtrl.Reservations = reservationRepo
 	apartmentCtrl.Meters = meterReadingRepo
 	apartmentCtrl.MoveInTemplates = moveInTemplateRepo
@@ -339,6 +345,15 @@ func main() {
 	moveInBillCtrl.CodeSMS = lineCodeSMS
 	moveInBillCtrl.LineUsers = lineUserRepo
 	moveInBillCtrl.LinkCodes = lineLinkCodeRepo
+	moveOutBillCtrl := controllers.NewMoveOutBillController(moveOutBillRepo, roomRepo, apartmentRepo, financeRepo)
+	// Multi-user authz chokepoint — Members + CoOwners can settle move-outs.
+	moveOutBillCtrl.Authz = apartmentAuthz
+	moveOutBillCtrl.BillAssets = billAssetRepo
+	moveOutBillCtrl.Templates = moveInTemplateRepo
+	moveOutBillCtrl.Profiles = apartmentProfileRepo
+	moveOutBillCtrl.MoveOutRequests = moveOutRequestRepo
+	moveOutBillCtrl.LineUsers = lineUserRepo
+	moveOutBillCtrl.LinkCodes = lineLinkCodeRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
@@ -479,6 +494,7 @@ func main() {
 		Bill:               billCtrl,
 		Reservation:        reservationCtrl,
 		MoveInBill:         moveInBillCtrl,
+		MoveOutBill:        moveOutBillCtrl,
 		MoveOutRequest:     moveOutRequestCtrl,
 		DueDateRequest:     dueDateRequestCtrl,
 		MaintenanceRequest: maintenanceRequestCtrl,
