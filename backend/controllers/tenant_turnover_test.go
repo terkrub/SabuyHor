@@ -34,7 +34,7 @@ func TestTenantTurnover(t *testing.T) {
 		{"vacant room gets first tenant", "", "", strp("สมชาย"), nil, false},
 		{"phone replaced = new tenant", "สมชาย", "0811111111", nil, strp("0822222222"), true},
 		{"same phone re-saved", "สมชาย", "0811111111", nil, strp("0811111111"), false},
-		{"phone cleared is not a move-in", "สมชาย", "0811111111", nil, strp(""), false},
+		{"phone cleared = room vacated, must unlink", "สมชาย", "0811111111", nil, strp(""), true},
 		{"first phone for current tenant", "สมชาย", "", nil, strp("0811111111"), false},
 		{"both axes changed", "สมชาย", "0811111111", strp("สมหญิง"), strp("0822222222"), true},
 		{"empty room, phone set", "", "", nil, strp("0811111111"), false},

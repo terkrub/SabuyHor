@@ -351,18 +351,17 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 // nil = field not edited in this request. Two independent signals:
 //   - name axis: a non-empty old name edited to anything different
 //     (vacating OR replacement).
-//   - phone axis: a non-empty old phone edited to a DIFFERENT non-empty
-//     number — a new tenant moving in identified by their phone. Clearing
-//     the phone, or setting a first phone for the current tenant, is not
-//     a turnover (there is nobody to evict).
+//   - phone axis: a non-empty old phone edited to anything different — a
+//     DIFFERENT number is a new tenant moving in, and CLEARING it is the
+//     room being vacated (owner's call: vacating must unlink too). Only
+//     setting a FIRST phone for the current tenant is not a turnover
+//     (there is nobody to evict).
 func tenantTurnover(oldName, oldPhone string, newName, newPhone *string) bool {
 	if newName != nil && oldName != "" && strings.TrimSpace(*newName) != oldName {
 		return true
 	}
-	if newPhone != nil && oldPhone != "" {
-		if np := strings.TrimSpace(*newPhone); np != "" && np != oldPhone {
-			return true
-		}
+	if newPhone != nil && oldPhone != "" && strings.TrimSpace(*newPhone) != oldPhone {
+		return true
 	}
 	return false
 }
