@@ -45,22 +45,16 @@ func TestNormalizeThaiMobile(t *testing.T) {
 }
 
 func TestLineCodeSMSText(t *testing.T) {
-	withLink := lineCodeSMSText("A101", "123456", "@abc1234")
-	for _, want := range []string{"A101", "123456", "https://line.me/R/ti/p/%40abc1234"} {
-		if !strings.Contains(withLink, want) {
-			t.Errorf("message %q missing %q", withLink, want)
+	msg := lineCodeSMSText("A101", "123456")
+	for _, want := range []string{"A101", "123456"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q missing %q", msg, want)
 		}
 	}
-	// Basic ID stored without the leading @ must yield the same link.
-	if lineCodeSMSText("A101", "123456", "abc1234") != withLink {
-		t.Error("basic id with and without @ should produce the same message")
-	}
-	noLink := lineCodeSMSText("A101", "123456", "")
-	if strings.Contains(noLink, "line.me") {
-		t.Errorf("no-basic-id message must not contain a link: %q", noLink)
-	}
-	if !strings.Contains(noLink, "123456") {
-		t.Errorf("no-basic-id message missing the code: %q", noLink)
+	// Owner's call: no links in the SMS — they read as phishing and carriers
+	// may filter them.
+	if strings.Contains(msg, "http") || strings.Contains(msg, "line.me") {
+		t.Errorf("message must not contain a link: %q", msg)
 	}
 }
 
@@ -155,8 +149,8 @@ func TestLineCodeSMS_Send(t *testing.T) {
 		if stored.Code != code {
 			t.Fatalf("texted %q but stored %q — tenant would type a dead code", code, stored.Code)
 		}
-		if !strings.Contains(last.Message, "%40dorm123") {
-			t.Fatalf("message missing the add-friend link: %q", last.Message)
+		if strings.Contains(last.Message, "http") {
+			t.Fatalf("SMS must not contain a link: %q", last.Message)
 		}
 
 		// Second send (e.g. phone corrected) must REUSE the same code, not

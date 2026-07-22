@@ -89,7 +89,7 @@ func (s *LineCodeSMS) send(ctx context.Context, ownerID, apartmentID, roomID bso
 		}
 	}
 
-	msg := lineCodeSMSText(roomNumber, code.Code, settings.BasicID)
+	msg := lineCodeSMSText(roomNumber, code.Code)
 	res, err := s.SMS.SendSMS(ctx, s.Sender, to, msg)
 	if err != nil {
 		log.Printf("line-code sms: room=%s to=%s send failed: %v", roomID.Hex(), to, err)
@@ -100,23 +100,12 @@ func (s *LineCodeSMS) send(ctx context.Context, ownerID, apartmentID, roomID bso
 }
 
 // lineCodeSMSText builds the tenant-facing Thai SMS. Kept short — Thai SMS
-// segments at ~70 chars. When the apartment's LINE Basic ID is known, an
-// add-friend link is included so the tenant can tap straight into the bot.
-func lineCodeSMSText(roomNumber, code, basicID string) string {
-	var b strings.Builder
-	b.WriteString("รหัสเชื่อม LINE ห้อง ")
-	b.WriteString(roomNumber)
-	b.WriteString(": ")
-	b.WriteString(code)
-	b.WriteString("\n")
-	if id := strings.TrimPrefix(strings.TrimSpace(basicID), "@"); id != "" {
-		b.WriteString("เพิ่มเพื่อน https://line.me/R/ti/p/%40")
-		b.WriteString(id)
-		b.WriteString(" แล้วพิมพ์รหัสนี้ในแชท")
-	} else {
-		b.WriteString("เพิ่มเพื่อน LINE ของหอพัก แล้วพิมพ์รหัสนี้ในแชท")
-	}
-	return b.String()
+// segments at ~70 chars. Deliberately NO link (owner's call): links in SMS
+// look like phishing and carriers may filter them; the owner tells the tenant
+// which LINE account to add.
+func lineCodeSMSText(roomNumber, code string) string {
+	return "รหัสเชื่อม LINE ห้อง " + roomNumber + ": " + code +
+		"\nเพิ่มเพื่อน LINE ของหอพัก แล้วพิมพ์รหัสนี้ในแชท"
 }
 
 // normalizeThaiMobile coerces owner-typed phone formats to Boost's local
