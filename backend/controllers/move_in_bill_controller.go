@@ -508,6 +508,24 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 			roomSet["move_in_at"] = t
 		}
 	}
+	// The bill's deposit/keycard lines are what the owner actually collected —
+	// record them on the room too (มัดจำ + คีย์การ์ด in the room info), so the
+	// eventual move-out settlement prefills the right amounts. Matched by the
+	// default template's canonical ids first, label heuristics as fallback for
+	// customised templates. Only positive values stamp (a 0-amount line means
+	// "not collected", which must not wipe anything).
+	for _, ln := range lines {
+		switch {
+		case isDepositBillLine(ln):
+			if ln.Amount > 0 {
+				roomSet["deposit"] = int64(math.Round(ln.Amount))
+			}
+		case isKeyCardBillLine(ln):
+			if ln.Qty > 0 {
+				roomSet["key_cards"] = int(math.Round(ln.Qty))
+			}
+		}
+	}
 	_, _ = c.Rooms.UpdateOwned(ctx, ownerID, roomOID, roomSet, nil)
 	// The room just went vacant → occupied, so the apartment's denormalized
 	// occupancy counters are now stale. Without this the apartment card keeps
@@ -612,6 +630,29 @@ func (c *MoveInBillController) UpdateStatus(w http.ResponseWriter, r *http.Reque
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
+}
+
+// isDepositBillLine identifies the room-deposit line of a move-in bill: the
+// default template's canonical "deposit" item, or a custom item whose label
+// reads as a deposit — but NOT a key/keycard deposit (that feeds key_cards,
+// not the room deposit) and not the reservation-fee credit.
+func isDepositBillLine(ln models.GeneratedBillLine) bool {
+	if ln.ItemID == "deposit" {
+		return true
+	}
+	label := ln.Label
+	if strings.Contains(label, "กุญแจ") || strings.Contains(label, "คีย์การ์ด") ||
+		strings.Contains(label, "จอง") {
+		return false
+	}
+	return strings.Contains(label, "เงินประกัน") || strings.Contains(label, "มัดจำ")
+}
+
+// isKeyCardBillLine identifies the keycard line; its qty is the number of
+// cards handed to the tenant.
+func isKeyCardBillLine(ln models.GeneratedBillLine) bool {
+	return ln.ItemID == "keycard" ||
+		strings.Contains(ln.Label, "คีย์การ์ด") || strings.Contains(ln.Label, "กุญแจ")
 }
 
 // resolveApartment is the controller's gateway to the authz chokepoint.

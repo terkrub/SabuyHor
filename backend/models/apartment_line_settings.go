@@ -76,6 +76,16 @@ const DefaultMoveInBillMessage = `ยินดีต้อนรับ คุณ
 
 หากมีคำถาม สอบถามได้ตลอดนะคะ`
 
+// DefaultMoveOutBillMessage — sent with the move-out settlement bill. There
+// is no per-apartment editor for this yet; the owner can still edit the text
+// per-send in the send-to-LINE modal.
+const DefaultMoveOutBillMessage = `สวัสดีคุณ {ชื่อผู้เช่า} 🙏
+สรุปการย้ายออกห้อง {หมายเลขห้อง} ({งวด})
+
+{ยอดรวม}
+
+ขอบคุณที่พักกับเรา หากมีคำถามสอบถามได้เลยนะคะ`
+
 // UpsertApartmentLineSettingsRequest is the payload for PUT
 // /api/apartments/{apartmentId}/line-settings. An empty token/secret means
 // "do not change" so the owner doesn't have to retype them every time they

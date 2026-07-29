@@ -138,6 +138,10 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.Create)
 	protected("GET /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.List)
 	protected("GET /api/apartments/{apartmentId}/move-out-bills/prefill", deps.MoveOutBill.Prefill)
+	// Server-side auto-save of the move-out modal (survives mobile tab kills).
+	protected("GET /api/apartments/{apartmentId}/move-out-bills/draft", deps.MoveOutBill.GetDraft)
+	protected("PUT /api/apartments/{apartmentId}/move-out-bills/draft", deps.MoveOutBill.SaveDraft)
+	protected("DELETE /api/apartments/{apartmentId}/move-out-bills/draft", deps.MoveOutBill.DeleteDraft)
 	protected("PATCH /api/move-out-bills/{id}/status", deps.MoveOutBill.UpdateStatus)
 
 	// Lease contracts (สัญญาเช่า) — per-apartment template + issued contracts
@@ -193,6 +197,7 @@ func Register(deps Dependencies) http.Handler {
 	// billId → roomId → linked LINE user.
 	protected("POST /api/bills/{billId}/send-line", deps.LineUser.SendMonthlyBill)
 	protected("POST /api/move-in-bills/{billId}/send-line", deps.LineUser.SendMoveInBill)
+	protected("POST /api/move-out-bills/{billId}/send-line", deps.LineUser.SendMoveOutBill)
 
 	// Owner-side slip verification dry-run — runs the full pipeline
 	// against an uploaded image without persisting / marking bills paid.

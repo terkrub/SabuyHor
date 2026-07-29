@@ -212,6 +212,14 @@ export const lineSendApi = {
       body: JSON.stringify(input),
     })
   },
+  /** Recipient comes from the LINE identity snapshotted on the bill — the
+   *  room's link is already swept by the time a move-out bill exists. */
+  async sendMoveOutBill(billId: string, input: SendBillInput = {}): Promise<SendBillResult> {
+    return api<SendBillResult>(`/move-out-bills/${billId}/send-line`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+  },
   async broadcast(apartmentId: string, text: string): Promise<{ sent: number; failed: number }> {
     return api<{ sent: number; failed: number }>(
       `/apartments/${apartmentId}/line-broadcast`,
@@ -224,10 +232,12 @@ export const lineSendApi = {
 
 import { type Bill } from './billTemplate'
 import { type MoveInBill } from './moveInTemplate'
+import { type MoveOutBill } from './moveOutBills'
 
 export type PublicBillResponse =
   | { kind: 'monthly'; bill: Bill }
   | { kind: 'moveIn'; bill: MoveInBill }
+  | { kind: 'moveOut'; bill: MoveOutBill }
 
 export const publicBillApi = {
   async fetch(token: string): Promise<PublicBillResponse> {

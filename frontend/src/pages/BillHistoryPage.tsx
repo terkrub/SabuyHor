@@ -446,6 +446,7 @@ export function BillHistoryPage() {
   const [sendingBill, setSendingBill] = useState<
     | { kind: 'monthly'; data: Bill }
     | { kind: 'moveIn'; data: MoveInBill }
+    | { kind: 'moveOut'; data: MoveOutBill }
     | null
   >(null)
 
@@ -455,6 +456,10 @@ export function BillHistoryPage() {
 
   function handleSendMoveInBillToLine(bill: MoveInBill) {
     setSendingBill({ kind: 'moveIn', data: bill })
+  }
+
+  function handleSendMoveOutBillToLine(bill: MoveOutBill) {
+    setSendingBill({ kind: 'moveOut', data: bill })
   }
 
   async function handleReservationStatus(res: Reservation, status: ReservationStatus) {
@@ -873,6 +878,13 @@ export function BillHistoryPage() {
           const kebab: Array<
             { key: string; label: string; danger?: boolean; onClick: () => void } | { type: 'divider' }
           > = []
+          if (b.status !== 'void' && b.lineUserId) {
+            kebab.push({
+              key: 'send-line',
+              label: 'ส่ง LINE',
+              onClick: () => handleSendMoveOutBillToLine(b),
+            })
+          }
           if (b.status === 'pending') {
             kebab.push({
               key: 'mark-paid',
@@ -919,6 +931,18 @@ export function BillHistoryPage() {
                 <dd>{formatThaiDate(b.moveOutDate)}</dd>
                 <dt className="text-slate-500">เงินประกัน</dt>
                 <dd>{thb.format(b.deposit)} ฿</dd>
+                {(b.keyDeposit ?? 0) > 0 && (
+                  <>
+                    <dt className="text-slate-500">มัดจำกุญแจ</dt>
+                    <dd>{thb.format(b.keyDeposit)} ฿</dd>
+                  </>
+                )}
+                {(b.extraRefundTotal ?? 0) > 0 && (
+                  <>
+                    <dt className="text-slate-500">คืนเพิ่มเติม</dt>
+                    <dd className="text-emerald-700">+{thb.format(b.extraRefundTotal ?? 0)} ฿</dd>
+                  </>
+                )}
                 {(b.subtotal ?? 0) > 0 && (
                   <>
                     <dt className="text-slate-500">ค่าน้ำ-ไฟ</dt>
@@ -1233,10 +1257,11 @@ export function BillHistoryPage() {
     },
     {
       title: 'เงินประกัน',
-      dataIndex: 'deposit',
+      key: 'deposits',
       width: 110,
       align: 'right',
-      render: (v: number) => thb.format(v),
+      render: (_: unknown, r: MoveOutBill) =>
+        thb.format(r.deposit + (r.keyDeposit ?? 0) + (r.extraRefundTotal ?? 0)),
     },
     {
       title: 'หัก',
@@ -1278,6 +1303,9 @@ export function BillHistoryPage() {
           | { key: string; label: string; icon?: React.ReactNode; danger?: boolean; onClick: () => void }
           | { type: 'divider' }
         > = []
+        if (record.status !== 'void' && record.lineUserId) {
+          items.push({ key: 'send-line', icon: <SendOutlined />, label: 'ส่ง LINE', onClick: () => handleSendMoveOutBillToLine(record) })
+        }
         if (record.status === 'pending') {
           items.push({
             key: 'mark-paid',

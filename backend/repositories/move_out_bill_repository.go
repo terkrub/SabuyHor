@@ -83,6 +83,39 @@ func (r *MoveOutBillRepository) GetByIDUnscoped(
 	return &b, nil
 }
 
+// GetByIDPublic fetches without the owner-scope check. ONLY for the
+// public bill-share route which guards access via signed token.
+func (r *MoveOutBillRepository) GetByIDPublic(
+	ctx context.Context,
+	id bson.ObjectID,
+) (*models.MoveOutBill, error) {
+	return r.GetByIDUnscoped(ctx, id)
+}
+
+// GetLatestByApartment returns the apartment's most recent non-void move-out
+// bill, or nil when none exists. Backs the prefill's per-key deposit fee —
+// "whatever the owner charged last time" is the apartment's going rate.
+func (r *MoveOutBillRepository) GetLatestByApartment(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (*models.MoveOutBill, error) {
+	opts := options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})
+	var b models.MoveOutBill
+	err := r.coll.FindOne(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"status":       bson.M{"$ne": models.BillStatusVoid},
+	}, opts).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.hydrate(ctx, &b)
+	return &b, nil
+}
+
 func (r *MoveOutBillRepository) ListByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,

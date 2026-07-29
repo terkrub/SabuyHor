@@ -58,6 +58,9 @@ type LineUserController struct {
 	// LeaseContracts powers POST /lease-contracts/{id}/send-line. Wired from
 	// main.go; nil disables the endpoint (404 via route guard).
 	LeaseContracts *repositories.LeaseContractRepository
+	// MoveOutBill powers POST /move-out-bills/{billId}/send-line. Wired from
+	// main.go after construction.
+	MoveOutBill *repositories.MoveOutBillRepository
 }
 
 func NewLineUserController(
@@ -838,6 +841,115 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// SendMoveOutBill pushes the settlement bill to the tenant's LINE. The room's
+// LINE link was swept when the bill was created, so the recipient comes from
+// the LINE user ID snapshotted ON the bill — not from the (now vacant) room.
+func (c *LineUserController) SendMoveOutBill(w http.ResponseWriter, r *http.Request) {
+	billID, ok := parseObjectIDPath(r, "billId")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสบิลไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, bill, ok := c.resolveMoveOutBillAccess(w, r, billID)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(bill.LineUserID) == "" {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"บิลนี้ไม่มีข้อมูล LINE ของผู้เช่า (ผู้เช่าไม่ได้เชื่อม LINE ตอนย้ายออก)", "no_line_user")
+		return
+	}
+
+	var req SendBillRequest
+	_ = helpers.DecodeJSON(r, &req)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	settings, err := c.Settings.GetByApartment(ctx, ownerID, bill.ApartmentID)
+	if err != nil || settings.ChannelAccessToken == "" {
+		helpers.WriteError(w, http.StatusBadRequest, "ยังไม่ได้ตั้งค่า LINE ของหอพักนี้", "no_settings")
+		return
+	}
+
+	periodLabel := ""
+	if bill.MoveOutDate != "" {
+		periodLabel = "วันที่ย้ายออก " + formatThaiDateString(bill.MoveOutDate)
+	}
+	// The settlement's headline is directional: money back vs money owed.
+	totalLabel := "คืนเงินให้ผู้เช่า " + formatTHBString(bill.RefundAmount) + " บาท"
+	flexTotal := bill.RefundAmount
+	if bill.DueAmount > 0 {
+		totalLabel = "ยอดเรียกเก็บเพิ่ม " + formatTHBString(bill.DueAmount) + " บาท"
+		flexTotal = bill.DueAmount
+	}
+	customMessage := strings.TrimSpace(req.CustomMessage)
+	if customMessage == "" {
+		customMessage = helpers.RenderTemplate(models.DefaultMoveOutBillMessage, map[string]string{
+			"ชื่อผู้เช่า": bill.TenantName,
+			"หมายเลขห้อง": bill.RoomNumber,
+			"เลขที่บิล":   bill.BillNumber,
+			"งวด":         periodLabel,
+			"ยอดรวม":      totalLabel,
+			"ชื่อหอพัก":   bill.TemplateSnapshot.BusinessName,
+		})
+	}
+
+	imageURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveOut", req.ImageDataURL)
+	pdfURL, _ := c.storeAttachment(ctx, ownerID, bill.ApartmentID, billID, "moveOut", req.PDFDataURL)
+	// The owner's payment QR only matters when the tenant still owes money.
+	qrURL := ""
+	if bill.DueAmount > 0 {
+		qrURL, _ = storeBillQRAttachment(ctx, c.Attachments, c.JWTSecret, c.BaseURL,
+			ownerID, bill.ApartmentID, billID, bill.TemplateSnapshot.QrDataURL)
+	}
+
+	messages, err := c.buildBillMessages(billMessageInputs{
+		HeaderTitle:   "🚪 บิลย้ายออก / คืนเงินประกัน",
+		BusinessName:  bill.TemplateSnapshot.BusinessName,
+		RoomNumber:    bill.RoomNumber,
+		TenantName:    bill.TenantName,
+		PeriodLabel:   periodLabel,
+		BillNumber:    bill.BillNumber,
+		GrandTotal:    flexTotal,
+		CustomMessage: customMessage,
+		ImageURL:      imageURL,
+		PDFURL:        pdfURL,
+		ViewURL:       c.billViewURL(billID.Hex(), "moveOut"),
+		QRURL:         qrURL,
+		QRCaption:     bill.TemplateSnapshot.QrCaption,
+	})
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, err.Error(), "build_messages_failed")
+		return
+	}
+
+	// Same credit charge as the monthly/move-in sends — idempotent per bill
+	// (sendline:<billID>); refunded if the push fails.
+	amount, charged, split, status, cmsg, ccode := c.chargeSendLine(ctx, ownerID, bill.ApartmentID, billID, bill.RoomNumber)
+	if status != 0 {
+		helpers.WriteError(w, status, cmsg, ccode)
+		return
+	}
+
+	if err := helpers.NewLineClient(settings.ChannelAccessToken).
+		Push(ctx, bill.LineUserID, messages); err != nil {
+		if charged {
+			c.unwindSendLineCharge(ctx, ownerID, billID, split)
+		}
+		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
+		return
+	}
+
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{
+		"sentTo":        bill.LineUserID,
+		"hasImage":      imageURL != "",
+		"hasPDF":        pdfURL != "",
+		"creditCharged": charged,
+		"creditAmount":  amount,
+	})
+}
+
 // billMessageInputs captures everything needed to build the LINE messages
 // for a bill. Both kinds of bill (monthly + move-in) feed into this same
 // builder so the chat layout stays consistent.
@@ -1338,6 +1450,56 @@ func (c *LineUserController) resolveMoveInBillAccess(
 				return bson.ObjectID{}, nil, false
 			}
 			log.Printf("authz error moveInBill=%s apartment=%s requester=%s: %v",
+				billID.Hex(), bill.ApartmentID.Hex(), requesterID.Hex(), err)
+			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
+			return bson.ObjectID{}, nil, false
+		}
+		return decision.OwnerUserID, bill, true
+	}
+
+	// Legacy fallback: bill.OwnerID must match the requester.
+	if bill.OwnerID != requesterID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	return requesterID, bill, true
+}
+
+// resolveMoveOutBillAccess mirrors resolveMoveInBillAccess for move-out
+// bills at /move-out-bills/{billId}/send-line.
+func (c *LineUserController) resolveMoveOutBillAccess(
+	w http.ResponseWriter, r *http.Request, billID bson.ObjectID,
+) (bson.ObjectID, *models.MoveOutBill, bool) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return bson.ObjectID{}, nil, false
+	}
+	if c.MoveOutBill == nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+		return bson.ObjectID{}, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	bill, err := c.MoveOutBill.GetByIDUnscoped(ctx, billID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+			return bson.ObjectID{}, nil, false
+		}
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดบิลไม่สำเร็จ", "load_failed")
+		return bson.ObjectID{}, nil, false
+	}
+
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, bill.ApartmentID)
+		if err != nil {
+			if errors.Is(err, helpers.ErrApartmentNotFound) || errors.Is(err, helpers.ErrForbidden) {
+				helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+				return bson.ObjectID{}, nil, false
+			}
+			log.Printf("authz error moveOutBill=%s apartment=%s requester=%s: %v",
 				billID.Hex(), bill.ApartmentID.Hex(), requesterID.Hex(), err)
 			helpers.WriteError(w, http.StatusInternalServerError, "ตรวจสอบสิทธิ์ไม่สำเร็จ", "authz_error")
 			return bson.ObjectID{}, nil, false

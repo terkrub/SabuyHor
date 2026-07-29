@@ -23,7 +23,10 @@ import (
 type PublicBillShareController struct {
 	Bills      *repositories.BillRepository
 	MoveInBill *repositories.MoveInBillRepository
-	JWTSecret  string
+	// MoveOutBill serves kind "moveOut" links. Wired from main.go after
+	// construction; nil keeps old links working and 404s move-out ones.
+	MoveOutBill *repositories.MoveOutBillRepository
+	JWTSecret   string
 	// Apartments powers the legacy-bill penalty fallback (bills predating
 	// the per-bill penalty snapshot inherit current apartment settings).
 	// Optional — nil just means legacy bills show no penalty here.
@@ -99,6 +102,20 @@ func (c *PublicBillShareController) Handle(w http.ResponseWriter, r *http.Reques
 		}
 		helpers.WriteJSON(w, http.StatusOK, map[string]any{
 			"kind": "moveIn",
+			"bill": bill,
+		})
+	case "moveOut":
+		if c.MoveOutBill == nil {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+			return
+		}
+		bill, err := c.MoveOutBill.GetByIDPublic(ctx, billID)
+		if err != nil {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล", "not_found")
+			return
+		}
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{
+			"kind": "moveOut",
 			"bill": bill,
 		})
 	default:

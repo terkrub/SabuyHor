@@ -63,6 +63,7 @@ func main() {
 	reservationRepo.Assets = billAssetRepo
 	moveOutBillRepo := repositories.NewMoveOutBillRepository(mongo.Database)
 	moveOutBillRepo.Assets = billAssetRepo
+	moveOutDraftRepo := repositories.NewMoveOutDraftRepository(mongo.Database)
 	// Lease contracts (สัญญาเช่า): template + issued contracts + reminder ledger.
 	leaseTemplateRepo := repositories.NewLeaseTemplateRepository(mongo.Database)
 	leaseContractRepo := repositories.NewLeaseContractRepository(mongo.Database)
@@ -154,6 +155,9 @@ func main() {
 	}
 	if err := moveOutBillRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_out_bill indexes: %v", err)
+	}
+	if err := moveOutDraftRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create move_out_draft indexes: %v", err)
 	}
 	if err := moveInBillRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create move_in_bill indexes: %v", err)
@@ -251,6 +255,7 @@ func main() {
 	apartmentCtrl.Bills = billRepo
 	apartmentCtrl.MoveInBills = moveInBillRepo
 	apartmentCtrl.MoveOutBills = moveOutBillRepo
+	apartmentCtrl.MoveOutDrafts = moveOutDraftRepo
 	apartmentCtrl.Reservations = reservationRepo
 	apartmentCtrl.Meters = meterReadingRepo
 	apartmentCtrl.MoveInTemplates = moveInTemplateRepo
@@ -356,6 +361,7 @@ func main() {
 	moveOutBillCtrl.LinkCodes = lineLinkCodeRepo
 	moveOutBillCtrl.BillTemplates = billTemplateRepo
 	moveOutBillCtrl.Meters = meterReadingRepo
+	moveOutBillCtrl.Drafts = moveOutDraftRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
@@ -370,6 +376,9 @@ func main() {
 	// Lease-contract signing links go out through the LINE controller
 	// (owner-picked recipient; sending is free — no credit charge).
 	lineUserCtrl.LeaseContracts = leaseContractRepo
+	// Move-out settlements are sent to the LINE identity snapshotted on the
+	// bill (the room's link is gone by then).
+	lineUserCtrl.MoveOutBill = moveOutBillRepo
 
 	// Lease contracts (สัญญาเช่า) — template + issue + e-sign flow.
 	leaseCtrl := controllers.NewLeaseContractController(
@@ -468,6 +477,7 @@ func main() {
 	pendingCountsCtrl.Authz = apartmentAuthz
 
 	billShareCtrl := controllers.NewPublicBillShareController(billRepo, moveInBillRepo, cfg.JWTSecret, apartmentRepo)
+	billShareCtrl.MoveOutBill = moveOutBillRepo
 	billAttachmentCtrl := controllers.NewPublicBillAttachmentController(billAttachmentRepo, cfg.JWTSecret)
 
 	// Platform admin back-office (gated by the ADMIN_PHONES allowlist).

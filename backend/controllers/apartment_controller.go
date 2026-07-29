@@ -36,6 +36,7 @@ type ApartmentController struct {
 	Bills                  *repositories.BillRepository
 	MoveInBills            *repositories.MoveInBillRepository
 	MoveOutBills           *repositories.MoveOutBillRepository
+	MoveOutDrafts          *repositories.MoveOutDraftRepository
 	Reservations           *repositories.ReservationRepository
 	Meters                 *repositories.MeterReadingRepository
 	MoveInTemplates        *repositories.MoveInTemplateRepository
@@ -603,6 +604,9 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.MoveOutBills != nil {
 		bestEffort("move_out_bills", func() error { _, err := c.MoveOutBills.DeleteByApartment(ctx, ownerID, id); return err })
+	}
+	if c.MoveOutDrafts != nil {
+		bestEffort("move_out_drafts", func() error { _, err := c.MoveOutDrafts.DeleteByApartment(ctx, ownerID, id); return err })
 	}
 	if c.Reservations != nil {
 		bestEffort("reservations", func() error { _, err := c.Reservations.DeleteByApartment(ctx, ownerID, id); return err })

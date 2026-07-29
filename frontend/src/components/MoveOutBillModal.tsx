@@ -11,14 +11,20 @@ import {
   Tooltip,
   Typography,
 } from 'antd'
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { DeleteOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useEffect, useMemo, useState } from 'react'
-import { billTemplateApi, computeLineTotal } from '../lib/billTemplate'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { billTemplateApi, computeLineTotal, type BillTemplate } from '../lib/billTemplate'
 import { type DeductionLine } from '../lib/moveInTemplate'
-import { moveOutBillsApi, type MoveOutBill } from '../lib/moveOutBills'
+import {
+  moveOutBillsApi,
+  type MoveOutBill,
+  type MoveOutDraft,
+  type MoveOutPrefill,
+} from '../lib/moveOutBills'
 import { type Room } from '../lib/rooms'
 import { MoveOutBillPrintView } from './MoveOutBillPrintView'
+import { SendBillToLineModal } from './SendBillToLineModal'
 
 const { Text } = Typography
 
@@ -72,28 +78,99 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
 
   const [moveOutDate, setMoveOutDate] = useState<Dayjs>(dayjs())
   const [deposit, setDeposit] = useState(0)
+  const [keyCount, setKeyCount] = useState(0)
+  const [keyFee, setKeyFee] = useState(0)
   const [meterLines, setMeterLines] = useState<MeterLineDraft[]>([])
   const [deductions, setDeductions] = useState<DeductionLine[]>([])
+  const [extraRefunds, setExtraRefunds] = useState<DeductionLine[]>([])
   const [note, setNote] = useState('')
   const [issued, setIssued] = useState<MoveOutBill | null>(null)
+  const [sendingLine, setSendingLine] = useState(false)
+  // Server-side auto-save: hydratedRef gates saving until the initial load
+  // (template + prefill + any existing draft) has landed, so hydration never
+  // overwrites a real draft with defaults. restoredAt drives the notice.
+  const [restoredAt, setRestoredAt] = useState<string | null>(null)
+  const hydratedRef = useRef(false)
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const loadedRef = useRef<{ tpl: BillTemplate | null; prefill: MoveOutPrefill } | null>(null)
 
   // Prefill from the room on open, reset on close.
   useEffect(() => {
     if (!open) {
       setMoveOutDate(dayjs())
       setDeposit(0)
+      setKeyCount(0)
+      setKeyFee(0)
       setMeterLines([])
       setDeductions([])
+      setExtraRefunds([])
       setNote('')
       setIssued(null)
+      setSendingLine(false)
+      setRestoredAt(null)
+      hydratedRef.current = false
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       return
     }
     if (room) {
       setDeposit(room.deposit ?? 0)
+      setKeyCount(room.keyCards ?? 0)
       const planned = room.moveOutAt ? dayjs(room.moveOutAt) : null
       setMoveOutDate(planned && planned.isValid() ? planned : dayjs())
     }
   }, [open, room])
+
+  // Reset all inputs to the freshly-loaded defaults (no draft).
+  function applyDefaults(tpl: BillTemplate | null, prefill: MoveOutPrefill) {
+    setKeyFee(prefill.keyFee)
+    setDeposit(room?.deposit ?? 0)
+    setKeyCount(room?.keyCards ?? 0)
+    setDeductions([])
+    setExtraRefunds([])
+    setNote('')
+    const planned = room?.moveOutAt ? dayjs(room.moveOutAt) : null
+    setMoveOutDate(planned && planned.isValid() ? planned : dayjs())
+    const byItem = new Map(prefill.readings.map((r) => [r.itemId, r.before]))
+    setMeterLines(
+      (tpl?.items ?? [])
+        .filter((it) => it.hasMeter)
+        .map((it) => ({
+          itemId: it.id,
+          label: it.label,
+          before: byItem.get(it.id) ?? 0,
+          after: null,
+          unitPrice: it.unitPrice,
+          minCharge: it.minCharge ?? undefined,
+          include: true,
+        })),
+    )
+  }
+
+  // Restore every input from an auto-saved draft.
+  function applyDraft(draft: MoveOutDraft) {
+    setDeposit(draft.deposit)
+    setKeyCount(draft.keyCount)
+    setKeyFee(draft.keyFee)
+    setDeductions(draft.deductions ?? [])
+    setExtraRefunds(draft.extraRefunds ?? [])
+    setNote(draft.note ?? '')
+    if (draft.moveOutDate) {
+      const d = dayjs(draft.moveOutDate)
+      if (d.isValid()) setMoveOutDate(d)
+    }
+    setMeterLines(
+      (draft.meterLines ?? []).map((ln) => ({
+        itemId: ln.itemId,
+        label: ln.label,
+        before: ln.before,
+        after: ln.after ?? null,
+        unitPrice: ln.unitPrice,
+        minCharge: ln.minCharge ?? undefined,
+        include: ln.include,
+      })),
+    )
+    setRestoredAt(draft.updatedAt ?? '')
+  }
 
   // Load the monthly template's meter items (water/electric) and auto-fill
   // the "before" with the NEWEST SAVED reading for this room (from any
@@ -106,24 +183,22 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
     setLoading(true)
     Promise.all([
       billTemplateApi.fetch(apartmentId),
-      moveOutBillsApi.prefill(apartmentId, room.id).catch(() => []),
+      moveOutBillsApi.prefill(apartmentId, room.id).catch(() => ({ readings: [], keyFee: 0 })),
+      moveOutBillsApi.getDraft(apartmentId, room.id).catch(() => null),
     ])
-      .then(([tpl, prefill]) => {
+      .then(([tpl, prefill, draft]) => {
         if (!alive) return
-        const byItem = new Map(prefill.map((r) => [r.itemId, r.before]))
-        setMeterLines(
-          (tpl?.items ?? [])
-            .filter((it) => it.hasMeter)
-            .map((it) => ({
-              itemId: it.id,
-              label: it.label,
-              before: byItem.get(it.id) ?? 0,
-              after: null,
-              unitPrice: it.unitPrice,
-              minCharge: it.minCharge ?? undefined,
-              include: true,
-            })),
-        )
+        loadedRef.current = { tpl, prefill }
+        if (draft && (draft.meterLines?.length || draft.deductions?.length || draft.extraRefunds?.length || draft.deposit > 0)) {
+          applyDraft(draft)
+        } else {
+          applyDefaults(tpl, prefill)
+        }
+        // Arm auto-save only after this batch of state lands (the change
+        // effects from hydration itself run before this timeout fires).
+        setTimeout(() => {
+          if (alive) hydratedRef.current = true
+        }, 0)
       })
       .catch(() => {
         if (alive) void message.warning('โหลดค่ามิเตอร์ล่าสุดไม่สำเร็จ — สามารถทำรายการต่อได้โดยไม่มีค่าน้ำ/ค่าไฟ')
@@ -140,6 +215,64 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
     setMeterLines((prev) => prev.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)))
   }
 
+  function buildDraft(): MoveOutDraft {
+    return {
+      roomId: room?.id ?? '',
+      moveOutDate: moveOutDate.format('YYYY-MM-DD'),
+      deposit,
+      keyCount,
+      keyFee,
+      meterLines: meterLines.map((ln) => ({
+        itemId: ln.itemId,
+        label: ln.label,
+        before: ln.before,
+        after: ln.after,
+        unitPrice: ln.unitPrice,
+        minCharge: ln.minCharge,
+        include: ln.include,
+      })),
+      deductions,
+      extraRefunds,
+      note,
+    }
+  }
+
+  // Debounced server-side auto-save: any edit after hydration re-arms a short
+  // timer, so a killed tab (common on iPhone/iPad) loses at most ~a second of
+  // typing. Best-effort — a failed save never interrupts the owner.
+  useEffect(() => {
+    if (!open || !room || issued || !hydratedRef.current) return
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => {
+      moveOutBillsApi.saveDraft(apartmentId, buildDraft()).catch(() => undefined)
+    }, 800)
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- state snapshot via buildDraft
+  }, [open, room, issued, apartmentId, moveOutDate, deposit, keyCount, keyFee, meterLines, deductions, extraRefunds, note])
+
+  // Closing the form mid-way flushes one immediate save so nothing typed in
+  // the last second is lost either.
+  function handleClose() {
+    if (open && room && !issued && hydratedRef.current) {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      moveOutBillsApi.saveDraft(apartmentId, buildDraft()).catch(() => undefined)
+    }
+    onClose()
+  }
+
+  async function handleDiscardDraft() {
+    if (!room) return
+    try {
+      await moveOutBillsApi.deleteDraft(apartmentId, room.id)
+    } catch {
+      // best-effort — resetting the form is what matters
+    }
+    if (loadedRef.current) applyDefaults(loadedRef.current.tpl, loadedRef.current.prefill)
+    setRestoredAt(null)
+  }
+
   function addDeduction(label = '') {
     setDeductions((prev) => [...prev, { itemId: newDeductionId(), label, amount: 0 }])
   }
@@ -150,6 +283,18 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
 
   function removeDeduction(idx: number) {
     setDeductions((prev) => prev.filter((_, i) => i !== idx))
+  }
+
+  function addExtraRefund(label = '') {
+    setExtraRefunds((prev) => [...prev, { itemId: newDeductionId(), label, amount: 0 }])
+  }
+
+  function updateExtraRefund(idx: number, patch: Partial<DeductionLine>) {
+    setExtraRefunds((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)))
+  }
+
+  function removeExtraRefund(idx: number) {
+    setExtraRefunds((prev) => prev.filter((_, i) => i !== idx))
   }
 
   const includedMeterLines = useMemo(
@@ -171,14 +316,24 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
     () => deductions.reduce((s, d) => s + (d.amount > 0 ? d.amount : 0), 0),
     [deductions],
   )
+  const extraRefundTotal = useMemo(
+    () => extraRefunds.reduce((s, d) => s + (d.amount > 0 ? d.amount : 0), 0),
+    [extraRefunds],
+  )
+  const keyDeposit = keyCount * keyFee
+  const totalReturns = deposit + keyDeposit + extraRefundTotal
   const totalCharges = subtotal + deductionTotal
-  const refund = Math.max(0, deposit - totalCharges)
-  const due = Math.max(0, totalCharges - deposit)
+  const refund = Math.max(0, totalReturns - totalCharges)
+  const due = Math.max(0, totalCharges - totalReturns)
 
   async function handleSubmit() {
     if (!room || !apartmentId) return
     if (deductions.some((d) => d.amount > 0 && !d.label.trim())) {
       void message.error('กรุณากรอกชื่อรายการหักให้ครบ')
+      return
+    }
+    if (extraRefunds.some((d) => d.amount > 0 && !d.label.trim())) {
+      void message.error('กรุณากรอกชื่อรายการคืนให้ครบ')
       return
     }
     const missingMeter = includedMeterLines.find((ln) => ln.after == null)
@@ -199,6 +354,9 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
         roomId: room.id,
         moveOutDate: moveOutDate.format('YYYY-MM-DD'),
         deposit,
+        keyCount,
+        keyFee,
+        extraRefunds: extraRefunds.filter((d) => d.label.trim() && d.amount > 0),
         meterReadings: includedMeterLines.map((ln) => ({
           itemId: ln.itemId,
           before: ln.before,
@@ -222,31 +380,54 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
   }
 
   // After creation, flip to the fullscreen settlement receipt (same pattern
-  // as the move-in bill modal).
+  // as the move-in bill modal). The room's tenant data is already cleared,
+  // so the ส่ง LINE button relies on the LINE identity stored on the bill.
   if (issued) {
     return (
-      <Modal
-        open={open}
-        footer={null}
-        onCancel={onClose}
-        width="100%"
-        className="!m-0 !max-w-full !p-0"
-        styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
-        destroyOnClose
-        closeIcon={null}
-      >
-        <MoveOutBillPrintView bills={[issued]} onBack={onClose} />
-      </Modal>
+      <>
+        <Modal
+          open={open}
+          footer={null}
+          onCancel={onClose}
+          width="100%"
+          className="!m-0 !max-w-full !p-0"
+          styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+          destroyOnClose
+          closeIcon={null}
+        >
+          <MoveOutBillPrintView
+            bills={[issued]}
+            onBack={onClose}
+            headerExtra={
+              issued.lineUserId ? (
+                <Button
+                  icon={<SendOutlined />}
+                  onClick={() => setSendingLine(true)}
+                  style={{ backgroundColor: '#06c755', borderColor: '#06c755', color: '#fff' }}
+                >
+                  ส่ง LINE
+                </Button>
+              ) : null
+            }
+          />
+        </Modal>
+        <SendBillToLineModal
+          open={sendingLine}
+          apartmentId={apartmentId}
+          bill={sendingLine ? { kind: 'moveOut', data: issued } : null}
+          onClose={() => setSendingLine(false)}
+        />
+      </>
     )
   }
 
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={handleClose}
       title={<span className="text-[#1e5a8a]">🚪 ย้ายออก · ห้อง {room?.number ?? ''}</span>}
       footer={[
-        <Button key="cancel" onClick={onClose} disabled={submitting}>
+        <Button key="cancel" onClick={handleClose} disabled={submitting}>
           ยกเลิก
         </Button>,
         <Button key="submit" type="primary" danger loading={submitting} disabled={loading} onClick={handleSubmit}>
@@ -260,6 +441,19 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
         <Skeleton active paragraph={{ rows: 8 }} />
       ) : (
         <div className="space-y-4">
+          {restoredAt !== null && (
+            <Alert
+              type="info"
+              showIcon
+              message="กู้คืนข้อมูลที่กรอกค้างไว้ให้อัตโนมัติ"
+              description="ระบบบันทึกร่างให้ระหว่างกรอกเสมอ ปิดหน้าจอไปก็กลับมากรอกต่อได้"
+              action={
+                <Button size="small" onClick={handleDiscardDraft}>
+                  เริ่มกรอกใหม่
+                </Button>
+              }
+            />
+          )}
           <div className="rounded-lg bg-slate-50 p-3 text-xs sm:text-sm">
             <div>
               ผู้เช่า: <strong>{room?.tenantName || '—'}</strong>
@@ -287,6 +481,38 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
                 className="!w-full"
                 addonAfter="฿"
               />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <Text strong className="text-sm">เงินมัดจำกุญแจ/คีย์การ์ด</Text>
+              <Text strong className="text-slate-700">+{thb.format(keyDeposit)} ฿</Text>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Tooltip title="จำนวนกุญแจ/คีย์การ์ดที่คืน (ดึงจากข้อมูลห้อง)">
+                <InputNumber
+                  min={0}
+                  value={keyCount}
+                  onChange={(v) => setKeyCount(v ?? 0)}
+                  size="small"
+                  className="!w-[120px]"
+                  addonBefore="จำนวน"
+                />
+              </Tooltip>
+              <span className="text-slate-500">×</span>
+              <Tooltip title="มัดจำต่อดอก (จำค่าล่าสุดของหอพักนี้)">
+                <InputNumber
+                  min={0}
+                  step={50}
+                  value={keyFee}
+                  onChange={(v) => setKeyFee(v ?? 0)}
+                  size="small"
+                  className="!w-[140px]"
+                  addonBefore="มัดจำ/ดอก"
+                  addonAfter="฿"
+                />
+              </Tooltip>
             </div>
           </div>
 
@@ -426,13 +652,62 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
             </div>
           </div>
 
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 text-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <Text strong className="text-emerald-700">รายการคืนเพิ่มเติม</Text>
+              <Text strong className="text-emerald-700">+{thb.format(extraRefundTotal)} ฿</Text>
+            </div>
+
+            <div className="space-y-2">
+              {extraRefunds.map((d, idx) => (
+                <div key={d.itemId} className="flex items-center gap-2">
+                  <Input
+                    placeholder="ชื่อรายการ เช่น ค่าเช่าจ่ายล่วงหน้า"
+                    value={d.label}
+                    onChange={(e) => updateExtraRefund(idx, { label: e.target.value })}
+                    className="!flex-1"
+                    size="small"
+                  />
+                  <InputNumber
+                    min={0}
+                    step={100}
+                    value={d.amount}
+                    onChange={(v) => updateExtraRefund(idx, { amount: v ?? 0 })}
+                    size="small"
+                    className="!w-[130px]"
+                    addonAfter="฿"
+                  />
+                  <Button
+                    type="text"
+                    danger
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    onClick={() => removeExtraRefund(idx)}
+                    aria-label="ลบรายการคืน"
+                  />
+                </div>
+              ))}
+              {extraRefunds.length === 0 && (
+                <div className="text-xs italic text-slate-400">
+                  ไม่มีรายการคืนเพิ่มเติม (เช่น ค่าเช่าที่จ่ายล่วงหน้า)
+                </div>
+              )}
+            </div>
+
+            <div className="mt-2">
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addExtraRefund()}>
+                เพิ่มรายการคืน
+              </Button>
+            </div>
+          </div>
+
           <div
             className={`rounded-lg px-3 py-2 text-right ${
               due > 0 ? 'bg-red-50' : 'bg-emerald-50'
             }`}
           >
             <Text type="secondary" className="mr-3 text-xs">
-              เงินประกัน {thb.format(deposit)} − ค่างวดสุดท้าย {thb.format(subtotal)} − หักอื่น ๆ {thb.format(deductionTotal)}
+              คืน {thb.format(totalReturns)} − หัก {thb.format(totalCharges)}
             </Text>
             {due > 0 ? (
               <Text strong className="!text-base text-red-700">

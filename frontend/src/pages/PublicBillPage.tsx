@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { BillPrintView } from '../components/BillPrintView'
 import { MoveInBillPrintView } from '../components/MoveInBillPrintView'
+import { MoveOutBillPrintView } from '../components/MoveOutBillPrintView'
 import { type Bill, type GeneratedBill } from '../lib/billTemplate'
 import { type MoveInBill } from '../lib/moveInTemplate'
 import { publicBillApi, type PublicBillResponse } from '../lib/lineSettings'
@@ -59,6 +60,9 @@ export function PublicBillPage() {
   if (data.kind === 'monthly') {
     const bill = billToGeneratedBill(data.bill)
     return <BillPrintView bills={[bill]} />
+  }
+  if (data.kind === 'moveOut') {
+    return <MoveOutBillPrintView bills={[data.bill]} />
   }
   return <MoveInBillPrintView bills={[data.bill as MoveInBill]} />
 }

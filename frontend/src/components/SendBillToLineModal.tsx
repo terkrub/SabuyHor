@@ -26,6 +26,8 @@ import {
   renderTemplate,
 } from '../lib/messageTemplate'
 import { type MoveInBill } from '../lib/moveInTemplate'
+import { type MoveOutBill } from '../lib/moveOutBills'
+import { MoveOutBillPrintView } from './MoveOutBillPrintView'
 
 const { Text } = Typography
 
@@ -54,10 +56,20 @@ type Props = {
   bill:
     | { kind: 'monthly'; data: Bill }
     | { kind: 'moveIn'; data: MoveInBill }
+    | { kind: 'moveOut'; data: MoveOutBill }
     | null
   onClose: () => void
   onSent?: () => void
 }
+
+// No per-apartment editor for the move-out message yet — this mirrors the
+// backend's DefaultMoveOutBillMessage and is still editable per-send.
+const DEFAULT_MOVE_OUT_MESSAGE = `สวัสดีคุณ {ชื่อผู้เช่า} 🙏
+สรุปการย้ายออกห้อง {หมายเลขห้อง} ({งวด})
+
+{ยอดรวม}
+
+ขอบคุณที่พักกับเรา หากมีคำถามสอบถามได้เลยนะคะ`
 
 // SendBillToLineModal handles the full pipeline: load apartment LINE
 // settings → render the bill offscreen via portal → html2canvas → jsPDF →
@@ -94,6 +106,9 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
     if (bill?.kind === 'moveIn') {
       const tpl = settings.messageMoveInBill || settings.defaultMessageMoveInBill
       return renderTemplate(tpl, vars)
+    }
+    if (bill?.kind === 'moveOut') {
+      return renderTemplate(DEFAULT_MOVE_OUT_MESSAGE, vars)
     }
     return ''
   }, [settings, bill, vars])
@@ -169,8 +184,10 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
       }
       if (bill.kind === 'monthly') {
         await lineSendApi.sendMonthlyBill(bill.data.id, payload)
-      } else {
+      } else if (bill.kind === 'moveIn') {
         await lineSendApi.sendMoveInBill(bill.data.id, payload)
+      } else {
+        await lineSendApi.sendMoveOutBill(bill.data.id, payload)
       }
       void message.success('ส่งบิลทาง LINE สำเร็จ')
       // Sending deducts credits from the owner wallet — refresh both the
@@ -353,6 +370,9 @@ export function SendBillToLineModal({ open, apartmentId, bill, onClose, onSent }
           {bill.kind === 'moveIn' && (
             <MoveInBillPrintView bills={[bill.data]} />
           )}
+          {bill.kind === 'moveOut' && (
+            <MoveOutBillPrintView bills={[bill.data]} />
+          )}
         </div>,
         document.body,
       )}
@@ -374,6 +394,25 @@ function buildVars(bill: Props['bill']) {
       ชื่อหอพัก: b.templateSnapshot.businessName,
       ค่าปรับ: thb.format(b.penaltyAmount ?? 0),
       ยอดรวมสุทธิ: thb.format(b.grandTotal + (b.penaltyAmount ?? 0)),
+    }
+  }
+  if (bill.kind === 'moveOut') {
+    const b = bill.data
+    // The settlement's headline is directional: money back vs money owed.
+    const totalLabel =
+      b.dueAmount > 0
+        ? `ยอดเรียกเก็บเพิ่ม ${thb.format(b.dueAmount)} บาท`
+        : `คืนเงินให้ผู้เช่า ${thb.format(b.refundAmount)} บาท`
+    return {
+      ชื่อผู้เช่า: b.tenantName || '',
+      หมายเลขห้อง: b.roomNumber,
+      เลขที่บิล: b.billNumber,
+      งวด: b.moveOutDate ? `วันที่ย้ายออก ${formatThaiDate(b.moveOutDate)}` : '',
+      ยอดรวม: totalLabel,
+      กำหนดชำระ: '',
+      ชื่อหอพัก: b.templateSnapshot.businessName,
+      ค่าปรับ: thb.format(0),
+      ยอดรวมสุทธิ: totalLabel,
     }
   }
   const b = bill.data

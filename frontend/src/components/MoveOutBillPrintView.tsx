@@ -18,9 +18,11 @@ function formatThaiDate(yyyymmdd: string): string {
 type Props = {
   bills: MoveOutBill[]
   onBack?: () => void
+  /** Extra header actions (e.g. the ส่ง LINE button right after issuance). */
+  headerExtra?: React.ReactNode
 }
 
-export function MoveOutBillPrintView({ bills, onBack }: Props) {
+export function MoveOutBillPrintView({ bills, onBack, headerExtra }: Props) {
   const pagesRef = useRef<HTMLDivElement>(null)
   const [pdfLoading, setPdfLoading] = useState(false)
 
@@ -45,6 +47,7 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
           </strong>
         </div>
         <div className="flex gap-2">
+          {headerExtra}
           {onBack && (
             <button
               onClick={onBack}
@@ -67,9 +70,10 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
         {bills.map((bill, idx) => {
           const t = bill.templateSnapshot
           // Older records may lack the utility-lines fields; Go also encodes
-          // nil slices as JSON null, so guard both list fields defensively.
+          // nil slices as JSON null, so guard all list fields defensively.
           const lines = bill.lines ?? []
           const deductionLines = bill.deductionLines ?? []
+          const extraRefunds = bill.extraRefunds ?? []
           const totalCharges = (bill.subtotal ?? 0) + bill.deductionTotal
           return (
             <div
@@ -133,6 +137,26 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
                         {thb.format(bill.deposit)}
                       </td>
                     </tr>
+                    {(bill.keyDeposit ?? 0) > 0 && (
+                      <tr className="bg-white">
+                        <td className="border-b border-slate-100 px-3 py-2">
+                          เงินมัดจำกุญแจ/คีย์การ์ด ({bill.keyCount} × {thb.format(bill.keyFee)})
+                        </td>
+                        <td colSpan={4} className="border-b border-slate-100 px-3 py-2 text-center text-slate-300">—</td>
+                        <td className="border-b border-slate-100 px-3 py-2 text-right font-semibold">
+                          {thb.format(bill.keyDeposit)}
+                        </td>
+                      </tr>
+                    )}
+                    {extraRefunds.map((d, i) => (
+                      <tr key={d.itemId || `r${i}`} className="bg-emerald-50/40">
+                        <td className="border-b border-emerald-100 px-3 py-2">{d.label}</td>
+                        <td colSpan={4} className="border-b border-emerald-100 px-3 py-2 text-center text-slate-300">—</td>
+                        <td className="border-b border-emerald-100 px-3 py-2 text-right font-semibold text-emerald-700">
+                          {thb.format(d.amount)}
+                        </td>
+                      </tr>
+                    ))}
                     {(lines.length > 0 || deductionLines.length > 0) && (
                       <tr className="bg-amber-50">
                         <td colSpan={6} className="px-3 py-1.5 text-center text-xs font-semibold text-amber-700">

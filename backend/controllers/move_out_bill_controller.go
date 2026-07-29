@@ -45,6 +45,9 @@ type MoveOutBillController struct {
 	// room is best-effort flipped to approved when the settlement completes,
 	// so it doesn't linger in the owner's inbox for an already-vacated room.
 	MoveOutRequests *repositories.MoveOutRequestRepository
+	// Drafts back the modal's server-side auto-save (survives killed tabs on
+	// mobile; works across devices). Optional — nil disables the endpoints.
+	Drafts *repositories.MoveOutDraftRepository
 	// LineUsers + LinkCodes power the tenant-turnover sweep (see
 	// sweepRoomLineBindings). nil = old tenant would stay linked.
 	LineUsers *repositories.ApartmentLineUserRepository
@@ -96,26 +99,41 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "เงินประกันต้องไม่ติดลบ", "invalid_deposit")
 		return
 	}
+	if req.KeyCount < 0 || req.KeyFee < 0 {
+		helpers.WriteError(w, http.StatusBadRequest, "มัดจำกุญแจต้องไม่ติดลบ", "invalid_key_deposit")
+		return
+	}
+	keyDeposit := float64(req.KeyCount) * req.KeyFee
 	if len(req.Deductions) > maxBillItems {
 		helpers.WriteError(w, http.StatusBadRequest, "รายการหักมากเกินไป", "too_many_deductions")
 		return
 	}
-	deductionLines := make([]models.DeductionLine, 0, len(req.Deductions))
-	for _, d := range req.Deductions {
-		label := strings.TrimSpace(d.Label)
-		if label == "" || d.Amount <= 0 {
-			// Blank / zero rows are placeholders the owner never filled in.
-			continue
+	if len(req.ExtraRefunds) > maxBillItems {
+		helpers.WriteError(w, http.StatusBadRequest, "รายการคืนมากเกินไป", "too_many_refunds")
+		return
+	}
+	// Blank / zero rows are placeholders the owner never filled in — drop
+	// them; same cleaning for both directions of ad-hoc rows.
+	cleanLines := func(raw []models.DeductionLine, idPrefix string) []models.DeductionLine {
+		out := make([]models.DeductionLine, 0, len(raw))
+		for _, d := range raw {
+			label := strings.TrimSpace(d.Label)
+			if label == "" || d.Amount <= 0 {
+				continue
+			}
+			id := strings.TrimSpace(d.ItemID)
+			if id == "" {
+				id = idPrefix + bson.NewObjectID().Hex()[:8]
+			}
+			out = append(out, models.DeductionLine{ItemID: id, Label: label, Amount: d.Amount})
 		}
-		id := strings.TrimSpace(d.ItemID)
-		if id == "" {
-			id = "ded_" + bson.NewObjectID().Hex()[:8]
-		}
-		deductionLines = append(deductionLines, models.DeductionLine{
-			ItemID: id,
-			Label:  label,
-			Amount: d.Amount,
-		})
+		return out
+	}
+	deductionLines := cleanLines(req.Deductions, "ded_")
+	extraRefunds := cleanLines(req.ExtraRefunds, "ref_")
+	var extraRefundTotal float64
+	for _, d := range extraRefunds {
+		extraRefundTotal += d.Amount
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -223,16 +241,27 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Settlement math — two clamped fields, never a signed total.
+	// 4. Settlement math — two clamped fields, never a signed total. The
+	// key deposit is returned alongside the room deposit.
 	var deductionTotal float64
 	for _, d := range deductionLines {
 		deductionTotal += d.Amount
 	}
-	refund := req.Deposit - subtotal - deductionTotal
+	refund := req.Deposit + keyDeposit + extraRefundTotal - subtotal - deductionTotal
 	due := 0.0
 	if refund < 0 {
 		due = -refund
 		refund = 0
+	}
+
+	// Snapshot the tenant's LINE identity BEFORE the sweep below erases the
+	// room link — this is what lets the owner send the settlement to the
+	// tenant's LINE after the room is already cleared.
+	lineUserID := ""
+	if c.LineUsers != nil {
+		if lu, err := c.LineUsers.GetActiveByRoom(ctx, ownerID, apartmentID, roomOID); err == nil && lu != nil {
+			lineUserID = lu.LineUserID
+		}
 	}
 
 	moveInDate := ""
@@ -249,26 +278,32 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bill := &models.MoveOutBill{
-		OwnerID:         ownerID,
-		CreatedByUserID: requesterID(r),
-		ApartmentID:     apartmentID,
-		RoomID:          roomOID,
-		RoomNumber:      room.Number,
-		TenantName:      tenantName,
-		TenantPhone:     strings.TrimSpace(room.TenantPhone),
-		BillDate:        billDate,
-		BillNumber:      "MO-" + room.Number + "-" + billDate,
-		MoveInDate:      moveInDate,
-		MoveOutDate:     moveOutDate,
-		Deposit:         req.Deposit,
-		Lines:           lines,
-		Subtotal:        subtotal,
-		DeductionLines:  deductionLines,
-		DeductionTotal:  deductionTotal,
-		RefundAmount:    refund,
-		DueAmount:       due,
-		Status:          models.BillStatusPending,
-		Note:            strings.TrimSpace(req.Note),
+		OwnerID:          ownerID,
+		CreatedByUserID:  requesterID(r),
+		ApartmentID:      apartmentID,
+		RoomID:           roomOID,
+		RoomNumber:       room.Number,
+		TenantName:       tenantName,
+		TenantPhone:      strings.TrimSpace(room.TenantPhone),
+		BillDate:         billDate,
+		BillNumber:       "MO-" + room.Number + "-" + billDate,
+		MoveInDate:       moveInDate,
+		MoveOutDate:      moveOutDate,
+		Deposit:          req.Deposit,
+		KeyCount:         req.KeyCount,
+		KeyFee:           req.KeyFee,
+		KeyDeposit:       keyDeposit,
+		ExtraRefunds:     extraRefunds,
+		ExtraRefundTotal: extraRefundTotal,
+		Lines:            lines,
+		Subtotal:         subtotal,
+		DeductionLines:   deductionLines,
+		DeductionTotal:   deductionTotal,
+		RefundAmount:     refund,
+		DueAmount:        due,
+		Status:           models.BillStatusPending,
+		Note:             strings.TrimSpace(req.Note),
+		LineUserID:       lineUserID,
 		TemplateSnapshot: models.MoveInBillTemplateSnapshot{
 			Title:             "บิลย้ายออก / คืนเงินประกัน",
 			BusinessName:      tpl.BusinessName,
@@ -401,10 +436,126 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 	// 10. Room just went occupied → vacant; refresh the apartment counters.
 	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
 
+	// 11. The settlement is real now — drop the auto-saved draft.
+	if c.Drafts != nil {
+		if err := c.Drafts.DeleteByRoom(ctx, ownerID, roomOID); err != nil {
+			log.Printf("move-out bill %s: draft cleanup failed room=%s err=%v",
+				bill.ID.Hex(), roomOID.Hex(), err)
+		}
+	}
+
 	// Re-attach the deduped logo to the response (persisted snapshot keeps
 	// only LogoAssetID) so the settlement prints without a reload.
 	bill.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{"bill": bill})
+}
+
+// ─── Draft endpoints: server-side auto-save of the modal state ──────────────
+//
+// GET    /apartments/{apartmentId}/move-out-bills/draft?roomId=
+// PUT    /apartments/{apartmentId}/move-out-bills/draft
+// DELETE /apartments/{apartmentId}/move-out-bills/draft?roomId=
+//
+// Saved to Mongo rather than localStorage: iOS Safari evicts script-writable
+// storage aggressively and tab-kills lose in-memory state, while a server
+// draft survives all of that and follows the owner across devices. Drafts
+// TTL-expire 14 days after the last save.
+
+func (c *MoveOutBillController) resolveDraftRoom(
+	w http.ResponseWriter, r *http.Request, roomIDStr string,
+) (bson.ObjectID, bson.ObjectID, bson.ObjectID, bool) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return bson.ObjectID{}, bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	if c.Drafts == nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่รองรับ", "drafts_disabled")
+		return bson.ObjectID{}, bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	roomOID, err := bson.ObjectIDFromHex(roomIDStr)
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "roomId ไม่ถูกต้อง", "invalid_room_id")
+		return bson.ObjectID{}, bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	room, err := c.Rooms.GetOwned(ctx, ownerID, roomOID)
+	if err != nil || room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
+		return bson.ObjectID{}, bson.ObjectID{}, bson.ObjectID{}, false
+	}
+	return ownerID, apartmentID, roomOID, true
+}
+
+func (c *MoveOutBillController) GetDraft(w http.ResponseWriter, r *http.Request) {
+	ownerID, _, roomOID, ok := c.resolveDraftRoom(w, r, r.URL.Query().Get("roomId"))
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	draft, err := c.Drafts.GetByRoom(ctx, ownerID, roomOID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดฉบับร่างไม่สำเร็จ", "load_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"draft": draft})
+}
+
+func (c *MoveOutBillController) SaveDraft(w http.ResponseWriter, r *http.Request) {
+	var req models.SaveMoveOutDraftRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	ownerID, apartmentID, roomOID, ok := c.resolveDraftRoom(w, r, req.RoomID)
+	if !ok {
+		return
+	}
+	// Sanity caps only — a draft is allowed to be half-finished/invalid.
+	if len(req.Deductions) > maxBillItems || len(req.ExtraRefunds) > maxBillItems ||
+		len(req.MeterLines) > maxBillItems {
+		helpers.WriteError(w, http.StatusBadRequest, "รายการมากเกินไป", "too_many_items")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	draft := &models.MoveOutDraft{
+		OwnerID:      ownerID,
+		ApartmentID:  apartmentID,
+		RoomID:       roomOID,
+		MoveOutDate:  strings.TrimSpace(req.MoveOutDate),
+		Deposit:      req.Deposit,
+		KeyCount:     req.KeyCount,
+		KeyFee:       req.KeyFee,
+		MeterLines:   req.MeterLines,
+		Deductions:   req.Deductions,
+		ExtraRefunds: req.ExtraRefunds,
+		Note:         req.Note,
+	}
+	if err := c.Drafts.Upsert(ctx, draft); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกฉบับร่างไม่สำเร็จ", "save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"saved": true, "updatedAt": draft.UpdatedAt})
+}
+
+func (c *MoveOutBillController) DeleteDraft(w http.ResponseWriter, r *http.Request) {
+	ownerID, _, roomOID, ok := c.resolveDraftRoom(w, r, r.URL.Query().Get("roomId"))
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	if err := c.Drafts.DeleteByRoom(ctx, ownerID, roomOID); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "ลบฉบับร่างไม่สำเร็จ", "delete_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
 // ─── GET /apartments/{apartmentId}/move-out-bills/prefill?roomId= ───────────
@@ -466,8 +617,17 @@ func (c *MoveOutBillController) Prefill(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Per-key deposit fee: whatever the apartment charged on its most recent
+	// move-out bill — each apartment sets its own going rate, and the key
+	// COUNT comes from the room itself (room.key_cards, already client-side).
+	keyFee := 0.0
+	if latest, err := c.Bills.GetLatestByApartment(ctx, ownerID, apartmentID); err == nil && latest != nil {
+		keyFee = latest.KeyFee
+	}
+
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
 		"readings": readings,
+		"keyFee":   keyFee,
 		"source":   source,
 	})
 }
