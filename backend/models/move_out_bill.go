@@ -7,11 +7,11 @@ import (
 )
 
 // MoveOutBill is the end-of-tenancy settlement document ("บิลย้ายออก /
-// ใบคืนเงินประกัน"). It records the deposit held for the room, the itemised
-// deductions the owner applied (damage, cleaning, unpaid utilities, …) and
-// the resulting money flow. Creating one is the action that COMPLETES a
-// move-out: the room's tenant data is cleared and the old tenant's LINE
-// binding is swept, exactly like the manual "ล้างข้อมูลผู้เช่า" flow.
+// ใบคืนเงินประกัน"). It records the deposits held for the room, the itemised
+// deductions the owner applied (damage, cleaning, final utilities, …) and
+// the resulting money flow. Creating one stamps the room's move_out_at but
+// does NOT vacate the room — the owner clears the tenant data manually
+// ("ล้างข้อมูลผู้เช่า") once keys are returned.
 //
 // Settlement math keeps two non-negative fields instead of one signed total
 // (the move-in bill clamps its grand total to 0, which would silently eat a
@@ -24,8 +24,8 @@ type MoveOutBill struct {
 	ApartmentID bson.ObjectID `bson:"apartment_id"   json:"apartmentId"`
 	RoomID      bson.ObjectID `bson:"room_id"        json:"roomId"`
 
-	// Snapshotted at issuance — the room's tenant fields are cleared right
-	// after, so this record is the only durable trace of the tenancy.
+	// Snapshotted at issuance — the room's tenant fields get cleared by the
+	// later manual room-clear, so this record is the durable trace.
 	RoomNumber  string `bson:"room_number"            json:"roomNumber"`
 	TenantName  string `bson:"tenant_name"            json:"tenantName"`
 	TenantPhone string `bson:"tenant_phone,omitempty" json:"tenantPhone,omitempty"`
@@ -71,7 +71,7 @@ type MoveOutBill struct {
 	FinanceEntryID *bson.ObjectID `bson:"finance_entry_id,omitempty" json:"financeEntryId,omitempty"`
 
 	// LineUserID is the tenant's LINE identity captured at issuance — the
-	// room's link is swept as part of the same request, so this snapshot is
+	// later manual room-clear sweeps the room's link, and this snapshot is
 	// what lets the owner send the settlement to the tenant afterwards.
 	LineUserID string `bson:"line_user_id,omitempty" json:"lineUserId,omitempty"`
 

@@ -18,11 +18,12 @@ import (
 )
 
 // MoveOutBillController owns the end-of-tenancy settlement flow. Creating a
-// move-out bill is the action that COMPLETES a move-out: it records the
-// deposit settlement (deductions vs refund), then clears the room's tenant
-// data and sweeps the old tenant's LINE binding — the same semantics as the
-// manual "ล้างข้อมูลผู้เช่า" path in RoomController.Update, but with a durable
-// financial record instead of silent data loss.
+// move-out bill records the deposit settlement (deposits + returns vs final
+// utilities + deductions) and stamps the room's move_out_at — but it does
+// NOT vacate the room: the owner clears the tenant data manually (room
+// editor → "ล้างข้อมูลผู้เช่า") once keys are returned. Owner's explicit
+// choice — billing the settlement and handing the room back are separate
+// steps.
 //
 // No credit charge: like move-in bills, settlements are free.
 type MoveOutBillController struct {
@@ -48,10 +49,10 @@ type MoveOutBillController struct {
 	// Drafts back the modal's server-side auto-save (survives killed tabs on
 	// mobile; works across devices). Optional — nil disables the endpoints.
 	Drafts *repositories.MoveOutDraftRepository
-	// LineUsers + LinkCodes power the tenant-turnover sweep (see
-	// sweepRoomLineBindings). nil = old tenant would stay linked.
+	// LineUsers supplies the tenant's LINE identity to snapshot onto the bill
+	// at issuance — the later manual room-clear sweeps the link, and the
+	// snapshot is what keeps ส่ง LINE working after that.
 	LineUsers *repositories.ApartmentLineUserRepository
-	LinkCodes *repositories.RoomLineLinkCodeRepository
 	// BillAssets dedups the template logo out of each snapshot. nil keeps
 	// logos inline.
 	BillAssets *repositories.BillAssetRepository
@@ -254,9 +255,9 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		refund = 0
 	}
 
-	// Snapshot the tenant's LINE identity BEFORE the sweep below erases the
-	// room link — this is what lets the owner send the settlement to the
-	// tenant's LINE after the room is already cleared.
+	// Snapshot the tenant's LINE identity onto the bill: the owner clears the
+	// room manually later (which sweeps the link), and this snapshot is what
+	// keeps ส่ง LINE working after that.
 	lineUserID := ""
 	if c.LineUsers != nil {
 		if lu, err := c.LineUsers.GetActiveByRoom(ctx, ownerID, apartmentID, roomOID); err == nil && lu != nil {
@@ -395,8 +396,8 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Best-effort: a pending tenant-initiated move-out request for this
 	// room is now moot — flip it to approved so the owner's inbox clears.
-	// Done via the repo directly (no LINE notification: the tenant's link
-	// is about to be swept anyway, and the settlement bill IS the answer).
+	// Done via the repo directly (no LINE notification: the settlement bill
+	// IS the answer).
 	if c.MoveOutRequests != nil {
 		if pending, err := c.MoveOutRequests.GetPendingByRoom(ctx, roomOID); err == nil && pending != nil {
 			if _, err := c.MoveOutRequests.UpdateStatus(ctx, ownerID, pending.ID,
@@ -406,37 +407,20 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 8. Vacate the room — same payload as the manual clear flow: tenant
-	// fields wiped, dates $unset, backup_code + room_price untouched (they
-	// are room properties, not tenant data).
-	_, err = c.Rooms.UpdateOwned(ctx, ownerID, roomOID,
-		bson.M{
-			"tenant_name":  "",
-			"tenant_phone": "",
-			"key_cards":    0,
-			"deposit":      0,
-		},
-		bson.M{
-			"move_in_at":  "",
-			"move_out_at": "",
-		},
-	)
-	if err != nil {
-		// The settlement record exists but the room still shows the tenant.
-		// Surface loudly: the owner can clear manually via the room editor.
-		log.Printf("move-out bill %s: room clear FAILED room=%s err=%v",
-			bill.ID.Hex(), roomOID.Hex(), err)
+	// 8. Stamp the move-out date on the room, but deliberately do NOT vacate
+	// it — the owner clears the tenant data manually (room editor →
+	// "ล้างข้อมูลผู้เช่า") once keys are returned and the refund is settled.
+	// That manual clear also runs the LINE turnover sweep. Owner's explicit
+	// choice: settling the bill and handing back the room are separate steps.
+	if t, perr := time.Parse("2006-01-02", moveOutDate); perr == nil {
+		if _, uerr := c.Rooms.UpdateOwned(ctx, ownerID, roomOID,
+			bson.M{"move_out_at": t}, nil); uerr != nil {
+			log.Printf("move-out bill %s: move_out_at stamp failed room=%s err=%v",
+				bill.ID.Hex(), roomOID.Hex(), uerr)
+		}
 	}
 
-	// 9. Tenant turnover cleanup: unlink the old tenant's LINE binding and
-	// wipe the room's link code (best-effort, logged inside).
-	sweepRoomLineBindings(ctx, c.LineUsers, c.LinkCodes,
-		ownerID, apartmentID, roomOID, tenantName, "")
-
-	// 10. Room just went occupied → vacant; refresh the apartment counters.
-	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
-
-	// 11. The settlement is real now — drop the auto-saved draft.
+	// 9. The settlement is real now — drop the auto-saved draft.
 	if c.Drafts != nil {
 		if err := c.Drafts.DeleteByRoom(ctx, ownerID, roomOID); err != nil {
 			log.Printf("move-out bill %s: draft cleanup failed room=%s err=%v",

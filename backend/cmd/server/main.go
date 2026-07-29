@@ -358,7 +358,6 @@ func main() {
 	moveOutBillCtrl.Profiles = apartmentProfileRepo
 	moveOutBillCtrl.MoveOutRequests = moveOutRequestRepo
 	moveOutBillCtrl.LineUsers = lineUserRepo
-	moveOutBillCtrl.LinkCodes = lineLinkCodeRepo
 	moveOutBillCtrl.BillTemplates = billTemplateRepo
 	moveOutBillCtrl.Meters = meterReadingRepo
 	moveOutBillCtrl.Drafts = moveOutDraftRepo

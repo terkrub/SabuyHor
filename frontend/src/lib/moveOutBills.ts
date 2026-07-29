@@ -1,9 +1,9 @@
 // Move-out settlement bills ("บิลย้ายออก / คืนเงินประกัน").
 //
-// Creating one COMPLETES a move-out on the backend: the deposit settlement is
-// recorded (deductions vs refund), then the room's tenant data is cleared and
-// the old tenant's LINE binding is swept — the same semantics as the manual
-// "ล้างข้อมูลผู้เช่า" flow, but with a durable financial record.
+// Creating one records the settlement (deposits + returns vs final utilities
+// + deductions) and stamps the room's move-out date — but does NOT vacate
+// the room. The owner clears the tenant data manually ("ล้างข้อมูลผู้เช่า")
+// once keys are returned.
 
 import { api } from './api'
 import {
