@@ -35,6 +35,12 @@ type MoveOutBillController struct {
 	// never configured one still gets a header from the profile alone.
 	Templates *repositories.MoveInTemplateRepository
 	Profiles  *repositories.ApartmentProfileRepository
+	// BillTemplates (monthly) supplies the meter items (water/electric) for
+	// the final-period charges; Meters persists the handover readings so the
+	// meter history stays continuous for the next tenant. Both optional —
+	// without them the settlement is deposit-vs-deductions only.
+	BillTemplates *repositories.BillTemplateRepository
+	Meters        *repositories.MeterReadingRepository
 	// MoveOutRequests (optional) — a pending tenant-initiated request for the
 	// room is best-effort flipped to approved when the settlement completes,
 	// so it doesn't linger in the owner's inbox for an already-vacated room.
@@ -146,18 +152,6 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		tpl.MergeProfile(c.Profiles.GetOrEmpty(ctx, ownerID, apartmentID))
 	}
 
-	// 3. Settlement math — two clamped fields, never a signed total.
-	var deductionTotal float64
-	for _, d := range deductionLines {
-		deductionTotal += d.Amount
-	}
-	refund := req.Deposit - deductionTotal
-	due := 0.0
-	if refund < 0 {
-		due = -refund
-		refund = 0
-	}
-
 	billDate := strings.TrimSpace(req.BillDate)
 	if billDate == "" {
 		billDate = time.Now().Format("2006-01-02")
@@ -166,6 +160,81 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 	if moveOutDate == "" {
 		moveOutDate = billDate
 	}
+
+	// 3. Final-period utility lines. Only meter items the request actually
+	// sends are charged, and they must exist as meter items on the MONTHLY
+	// bill template (same itemIds keep meter_readings continuity — the next
+	// tenant's move-in "before" auto-fills from these "after" values). Same
+	// line math as the monthly/move-in bill: qty from the meter delta,
+	// optional overrides, minimum-charge floor.
+	lines := make([]models.GeneratedBillLine, 0, len(req.MeterReadings))
+	var subtotal float64
+	if len(req.MeterReadings) > 0 && c.BillTemplates != nil {
+		billTpl, err := c.BillTemplates.GetByApartment(ctx, ownerID, apartmentID)
+		if err != nil && !errors.Is(err, repositories.ErrNotFound) {
+			helpers.WriteError(w, http.StatusInternalServerError,
+				"โหลดเทมเพลตบิลไม่สำเร็จ", "load_bill_template_failed")
+			return
+		}
+		if billTpl != nil {
+			meterItems := make(map[string]models.BillItem, len(billTpl.Items))
+			for _, item := range billTpl.Items {
+				if item.HasMeter {
+					meterItems[item.ID] = item
+				}
+			}
+			overrideMap := make(map[string]models.ItemOverride, len(req.ItemOverrides))
+			for _, ov := range req.ItemOverrides {
+				overrideMap[ov.ItemID] = ov
+			}
+			for _, mr := range req.MeterReadings {
+				item, ok := meterItems[mr.ItemID]
+				if !ok {
+					continue
+				}
+				line := models.GeneratedBillLine{
+					ItemID:    item.ID,
+					Label:     item.Label,
+					HasMeter:  true,
+					Before:    mr.Before,
+					After:     mr.After,
+					UnitPrice: item.UnitPrice,
+				}
+				line.Qty = mr.After - mr.Before
+				if line.Qty < 0 {
+					line.Qty = 0
+				}
+				if ov, ok := overrideMap[item.ID]; ok {
+					if ov.Qty != nil {
+						line.Qty = *ov.Qty
+					}
+					if ov.UnitPrice != nil {
+						line.UnitPrice = *ov.UnitPrice
+					}
+				}
+				amount := line.UnitPrice * line.Qty
+				if item.MinCharge != nil && amount < *item.MinCharge {
+					amount = *item.MinCharge
+				}
+				line.Amount = amount
+				subtotal += amount
+				lines = append(lines, line)
+			}
+		}
+	}
+
+	// 4. Settlement math — two clamped fields, never a signed total.
+	var deductionTotal float64
+	for _, d := range deductionLines {
+		deductionTotal += d.Amount
+	}
+	refund := req.Deposit - subtotal - deductionTotal
+	due := 0.0
+	if refund < 0 {
+		due = -refund
+		refund = 0
+	}
+
 	moveInDate := ""
 	if room.MoveInAt != nil && !room.MoveInAt.IsZero() {
 		moveInDate = room.MoveInAt.Format("2006-01-02")
@@ -192,6 +261,8 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		MoveInDate:      moveInDate,
 		MoveOutDate:     moveOutDate,
 		Deposit:         req.Deposit,
+		Lines:           lines,
+		Subtotal:        subtotal,
 		DeductionLines:  deductionLines,
 		DeductionTotal:  deductionTotal,
 		RefundAmount:    refund,
@@ -220,13 +291,41 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Finance entry for the net money flow (pending until settled).
-	// Refund = money the owner pays OUT → expense; leftover damage charge
-	// beyond the deposit = money coming IN → income. Both zero → no entry.
 	year, month := time.Now().Year(), int(time.Now().Month())
 	if t, err := time.Parse("2006-01-02", moveOutDate); err == nil {
 		year, month = t.Year(), int(t.Month())
 	}
+
+	// 5. Persist the handover meter readings so the history stays continuous:
+	// the next tenant's first bill auto-fills its "before" from these.
+	if c.Meters != nil && len(lines) > 0 {
+		meterSnapshots := make([]models.MeterSnapshot, 0, len(lines))
+		for _, ln := range lines {
+			usage := ln.After - ln.Before
+			if usage < 0 {
+				usage = 0
+			}
+			meterSnapshots = append(meterSnapshots, models.MeterSnapshot{
+				OwnerID:     ownerID,
+				ApartmentID: apartmentID,
+				RoomID:      roomOID,
+				ItemID:      ln.ItemID,
+				Year:        year,
+				Month:       month,
+				Before:      ln.Before,
+				After:       ln.After,
+				Usage:       usage,
+			})
+		}
+		if err := c.Meters.UpsertBatch(ctx, meterSnapshots); err != nil {
+			log.Printf("move-out bill %s: meter snapshot upsert failed room=%s err=%v",
+				bill.ID.Hex(), roomOID.Hex(), err)
+		}
+	}
+
+	// 6. Finance entry for the net money flow (pending until settled).
+	// Refund = money the owner pays OUT → expense; leftover damage charge
+	// beyond the deposit = money coming IN → income. Both zero → no entry.
 	var finEntry *models.FinanceEntry
 	switch {
 	case refund > 0:
@@ -259,7 +358,7 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Best-effort: a pending tenant-initiated move-out request for this
+	// 7. Best-effort: a pending tenant-initiated move-out request for this
 	// room is now moot — flip it to approved so the owner's inbox clears.
 	// Done via the repo directly (no LINE notification: the tenant's link
 	// is about to be swept anyway, and the settlement bill IS the answer).
@@ -272,7 +371,7 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 6. Vacate the room — same payload as the manual clear flow: tenant
+	// 8. Vacate the room — same payload as the manual clear flow: tenant
 	// fields wiped, dates $unset, backup_code + room_price untouched (they
 	// are room properties, not tenant data).
 	_, err = c.Rooms.UpdateOwned(ctx, ownerID, roomOID,
@@ -294,18 +393,83 @@ func (c *MoveOutBillController) Create(w http.ResponseWriter, r *http.Request) {
 			bill.ID.Hex(), roomOID.Hex(), err)
 	}
 
-	// 7. Tenant turnover cleanup: unlink the old tenant's LINE binding and
+	// 9. Tenant turnover cleanup: unlink the old tenant's LINE binding and
 	// wipe the room's link code (best-effort, logged inside).
 	sweepRoomLineBindings(ctx, c.LineUsers, c.LinkCodes,
 		ownerID, apartmentID, roomOID, tenantName, "")
 
-	// 8. Room just went occupied → vacant; refresh the apartment counters.
+	// 10. Room just went occupied → vacant; refresh the apartment counters.
 	syncApartmentRoomCounts(ctx, c.Rooms, c.Apartments, ownerID, apartmentID)
 
 	// Re-attach the deduped logo to the response (persisted snapshot keeps
 	// only LogoAssetID) so the settlement prints without a reload.
 	bill.TemplateSnapshot.LogoDataURL = tpl.LogoDataURL
 	helpers.WriteJSON(w, http.StatusCreated, map[string]any{"bill": bill})
+}
+
+// ─── GET /apartments/{apartmentId}/move-out-bills/prefill?roomId= ───────────
+
+// Prefill returns, per meter item, the reading the settlement should start
+// from: ALWAYS the newest saved reading in meter_readings — regardless of
+// whether it was written by a monthly bill, a move-in bill, or the
+// save-without-billing walk-the-building flow. The owner asked for exactly
+// this rule: "before" = latest saved value, "current" = typed at handover.
+func (c *MoveOutBillController) Prefill(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	roomOID, err := bson.ObjectIDFromHex(r.URL.Query().Get("roomId"))
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "roomId ไม่ถูกต้อง", "invalid_room_id")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	room, err := c.Rooms.GetOwned(ctx, ownerID, roomOID)
+	if err != nil || room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
+		return
+	}
+
+	type PrefillReading struct {
+		ItemID string  `json:"itemId"`
+		Before float64 `json:"before"`
+	}
+	readings := make([]PrefillReading, 0)
+	source := "none"
+
+	if c.Meters != nil {
+		snaps, err := c.Meters.ListByRoom(ctx, ownerID, roomOID, 0)
+		if err != nil {
+			helpers.WriteError(w, http.StatusInternalServerError, "โหลดค่ามิเตอร์ไม่สำเร็จ", "load_failed")
+			return
+		}
+		seen := map[string]bool{}
+		for _, s := range snaps { // sorted year desc, month desc → newest first
+			if seen[s.ItemID] {
+				continue
+			}
+			seen[s.ItemID] = true
+			// A partial save may carry only "before" (previous closing value);
+			// fall back to it so the baseline never regresses to 0.
+			val := s.After
+			if val == 0 && s.Before > 0 {
+				val = s.Before
+			}
+			readings = append(readings, PrefillReading{ItemID: s.ItemID, Before: val})
+		}
+		if len(readings) > 0 {
+			source = "meter_history"
+		}
+	}
+
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{
+		"readings": readings,
+		"source":   source,
+	})
 }
 
 // ─── GET /apartments/{apartmentId}/move-out-bills ───────────────────────────

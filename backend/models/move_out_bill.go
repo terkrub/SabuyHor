@@ -37,12 +37,17 @@ type MoveOutBill struct {
 
 	// Deposit actually held at settlement time (owner-editable in the modal;
 	// prefilled from room.deposit).
-	Deposit        float64         `bson:"deposit"         json:"deposit"`
-	DeductionLines []DeductionLine `bson:"deduction_lines" json:"deductionLines"`
-	DeductionTotal float64         `bson:"deduction_total" json:"deductionTotal"`
-	// RefundAmount = max(0, Deposit - DeductionTotal) — คืนผู้เช่า.
+	Deposit float64 `bson:"deposit" json:"deposit"`
+	// Lines are the final-period utility charges (water/electric) computed
+	// from the monthly bill template's meter items: last recorded reading →
+	// current reading at handover. Subtotal is their sum.
+	Lines          []GeneratedBillLine `bson:"lines"           json:"lines"`
+	Subtotal       float64             `bson:"subtotal"        json:"subtotal"`
+	DeductionLines []DeductionLine     `bson:"deduction_lines" json:"deductionLines"`
+	DeductionTotal float64             `bson:"deduction_total" json:"deductionTotal"`
+	// RefundAmount = max(0, Deposit - Subtotal - DeductionTotal) — คืนผู้เช่า.
 	RefundAmount float64 `bson:"refund_amount" json:"refundAmount"`
-	// DueAmount = max(0, DeductionTotal - Deposit) — เรียกเก็บเพิ่ม.
+	// DueAmount = max(0, Subtotal + DeductionTotal - Deposit) — เรียกเก็บเพิ่ม.
 	DueAmount float64 `bson:"due_amount" json:"dueAmount"`
 
 	// pending = refund not yet paid out (or extra charge not yet collected);
@@ -69,7 +74,15 @@ type CreateMoveOutBillRequest struct {
 	MoveOutDate string `json:"moveOutDate"`
 	// Deposit held — the modal prefills room.deposit but the owner can adjust
 	// (e.g. the recorded amount was stale).
-	Deposit    float64         `json:"deposit"`
-	Deductions []DeductionLine `json:"deductions"`
-	Note       string          `json:"note"`
+	Deposit float64 `json:"deposit"`
+	// Final-period meter readings, keyed to the MONTHLY bill template's meter
+	// items (same itemIds keep the meter_readings history continuous for the
+	// next tenant). Only items sent here are charged — the modal lets the
+	// owner exclude a utility entirely.
+	MeterReadings []MeterReading `json:"meterReadings"`
+	// Per-item price/qty overrides for the meter lines (same semantics as
+	// the monthly/move-in bill).
+	ItemOverrides []ItemOverride  `json:"itemOverrides"`
+	Deductions    []DeductionLine `json:"deductions"`
+	Note          string          `json:"note"`
 }

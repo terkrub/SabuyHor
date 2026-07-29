@@ -137,6 +137,7 @@ func Register(deps Dependencies) http.Handler {
 	// tenant's LINE binding.
 	protected("POST /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.Create)
 	protected("GET /api/apartments/{apartmentId}/move-out-bills", deps.MoveOutBill.List)
+	protected("GET /api/apartments/{apartmentId}/move-out-bills/prefill", deps.MoveOutBill.Prefill)
 	protected("PATCH /api/move-out-bills/{id}/status", deps.MoveOutBill.UpdateStatus)
 
 	// Lease contracts (สัญญาเช่า) — per-apartment template + issued contracts

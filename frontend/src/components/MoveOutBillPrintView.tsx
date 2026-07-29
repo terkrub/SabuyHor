@@ -66,6 +66,11 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
       <div ref={pagesRef} className="print-pages">
         {bills.map((bill, idx) => {
           const t = bill.templateSnapshot
+          // Older records may lack the utility-lines fields; Go also encodes
+          // nil slices as JSON null, so guard both list fields defensively.
+          const lines = bill.lines ?? []
+          const deductionLines = bill.deductionLines ?? []
+          const totalCharges = (bill.subtotal ?? 0) + bill.deductionTotal
           return (
             <div
               key={bill.id || idx}
@@ -113,26 +118,48 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
                   <thead>
                     <tr className="bg-[#1e5a8a] text-white">
                       <th className="rounded-tl-lg px-3 py-2 text-left font-medium">รายการ</th>
+                      <th className="px-3 py-2 text-center font-medium">มิเตอร์ก่อนหน้า</th>
+                      <th className="px-3 py-2 text-center font-medium">มิเตอร์วันย้ายออก</th>
+                      <th className="px-3 py-2 text-center font-medium">จำนวนหน่วย</th>
+                      <th className="px-3 py-2 text-center font-medium">ราคาต่อหน่วย</th>
                       <th className="rounded-tr-lg px-3 py-2 text-right font-medium">จำนวนเงิน (บาท)</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr className="bg-white">
                       <td className="border-b border-slate-100 px-3 py-2">เงินประกันที่รับไว้</td>
+                      <td colSpan={4} className="border-b border-slate-100 px-3 py-2 text-center text-slate-300">—</td>
                       <td className="border-b border-slate-100 px-3 py-2 text-right font-semibold">
                         {thb.format(bill.deposit)}
                       </td>
                     </tr>
-                    {bill.deductionLines.length > 0 && (
+                    {(lines.length > 0 || deductionLines.length > 0) && (
                       <tr className="bg-amber-50">
-                        <td colSpan={2} className="px-3 py-1.5 text-center text-xs font-semibold text-amber-700">
-                          รายการหัก
+                        <td colSpan={6} className="px-3 py-1.5 text-center text-xs font-semibold text-amber-700">
+                          หัก — ค่าใช้จ่ายงวดสุดท้ายและรายการหักอื่น ๆ
                         </td>
                       </tr>
                     )}
-                    {bill.deductionLines.map((d, i) => (
+                    {lines.map((line, i) => (
+                      <tr key={line.itemId || `l${i}`} className="bg-amber-50/50">
+                        <td className="border-b border-amber-100 px-3 py-2">{line.label}</td>
+                        <td className="border-b border-amber-100 px-3 py-2 text-center">
+                          {line.hasMeter ? thb.format(line.before ?? 0) : '—'}
+                        </td>
+                        <td className="border-b border-amber-100 px-3 py-2 text-center">
+                          {line.hasMeter ? thb.format(line.after ?? 0) : '—'}
+                        </td>
+                        <td className="border-b border-amber-100 px-3 py-2 text-center">{thb.format(line.qty)}</td>
+                        <td className="border-b border-amber-100 px-3 py-2 text-center">{thb.format(line.unitPrice)}</td>
+                        <td className="border-b border-amber-100 px-3 py-2 text-right font-semibold text-amber-700">
+                          −{thb.format(line.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                    {deductionLines.map((d, i) => (
                       <tr key={d.itemId || `d${i}`} className="bg-amber-50/50">
                         <td className="border-b border-amber-100 px-3 py-2">{d.label}</td>
+                        <td colSpan={4} className="border-b border-amber-100 px-3 py-2 text-center text-slate-300">—</td>
                         <td className="border-b border-amber-100 px-3 py-2 text-right font-semibold text-amber-700">
                           −{thb.format(d.amount)}
                         </td>
@@ -140,22 +167,22 @@ export function MoveOutBillPrintView({ bills, onBack }: Props) {
                     ))}
                   </tbody>
                   <tfoot>
-                    {bill.deductionTotal > 0 && (
+                    {totalCharges > 0 && (
                       <tr>
-                        <td className="px-3 py-1 text-right text-xs text-amber-700">รวมรายการหัก</td>
-                        <td className="px-3 py-1 text-right text-xs text-amber-700">−{thb.format(bill.deductionTotal)}</td>
+                        <td colSpan={5} className="px-3 py-1 text-right text-xs text-amber-700">รวมหักทั้งสิ้น</td>
+                        <td className="px-3 py-1 text-right text-xs text-amber-700">−{thb.format(totalCharges)}</td>
                       </tr>
                     )}
                     {bill.dueAmount > 0 ? (
                       <tr className="bg-red-50 font-bold">
-                        <td className="px-3 py-3 text-right text-red-700">เรียกเก็บเพิ่มจากผู้เช่า</td>
+                        <td colSpan={5} className="px-3 py-3 text-right text-red-700">เรียกเก็บเพิ่มจากผู้เช่า</td>
                         <td className="px-3 py-3 text-right text-base text-red-700 sm:text-lg">
                           {thb.format(bill.dueAmount)}
                         </td>
                       </tr>
                     ) : (
                       <tr className="bg-emerald-50 font-bold">
-                        <td className="px-3 py-3 text-right text-emerald-700">คืนเงินให้ผู้เช่า</td>
+                        <td colSpan={5} className="px-3 py-3 text-right text-emerald-700">คืนเงินให้ผู้เช่า</td>
                         <td className="px-3 py-3 text-right text-base text-emerald-700 sm:text-lg">
                           {thb.format(bill.refundAmount)}
                         </td>

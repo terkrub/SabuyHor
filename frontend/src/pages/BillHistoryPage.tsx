@@ -919,9 +919,15 @@ export function BillHistoryPage() {
                 <dd>{formatThaiDate(b.moveOutDate)}</dd>
                 <dt className="text-slate-500">เงินประกัน</dt>
                 <dd>{thb.format(b.deposit)} ฿</dd>
+                {(b.subtotal ?? 0) > 0 && (
+                  <>
+                    <dt className="text-slate-500">ค่าน้ำ-ไฟ</dt>
+                    <dd className="text-amber-700">−{thb.format(b.subtotal ?? 0)} ฿</dd>
+                  </>
+                )}
                 {b.deductionTotal > 0 && (
                   <>
-                    <dt className="text-slate-500">หัก</dt>
+                    <dt className="text-slate-500">หักอื่น ๆ</dt>
                     <dd className="text-amber-700">−{thb.format(b.deductionTotal)} ฿</dd>
                   </>
                 )}
@@ -1234,10 +1240,13 @@ export function BillHistoryPage() {
     },
     {
       title: 'หัก',
-      dataIndex: 'deductionTotal',
-      width: 100,
+      key: 'charges',
+      width: 110,
       align: 'right',
-      render: (v: number) => (v > 0 ? <Text className="text-amber-700">−{thb.format(v)}</Text> : '—'),
+      render: (_: unknown, r: MoveOutBill) => {
+        const total = (r.subtotal ?? 0) + r.deductionTotal
+        return total > 0 ? <Text className="text-amber-700">−{thb.format(total)}</Text> : '—'
+      },
     },
     {
       title: 'ยอดสุทธิ',

@@ -2,15 +2,19 @@ import {
   App as AntApp,
   Alert,
   Button,
+  Checkbox,
   DatePicker,
   Input,
   InputNumber,
   Modal,
+  Skeleton,
+  Tooltip,
   Typography,
 } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
+import { billTemplateApi, computeLineTotal } from '../lib/billTemplate'
 import { type DeductionLine } from '../lib/moveInTemplate'
 import { moveOutBillsApi, type MoveOutBill } from '../lib/moveOutBills'
 import { type Room } from '../lib/rooms'
@@ -29,12 +33,28 @@ const thb = new Intl.NumberFormat('th-TH', {
 const DEDUCTION_PRESETS = [
   'ค่าทำความสะอาด',
   'ค่าซ่อมแซมความเสียหาย',
-  'ค่าน้ำ-ค่าไฟค้างชำระ',
   'คีย์การ์ด/กุญแจหาย',
 ]
 
 function newDeductionId(): string {
   return 'ded_' + Math.random().toString(36).slice(2, 9)
+}
+
+// Final-period utility line: last recorded reading → reading at handover.
+// `after` stays null until the owner types the handover value — it is never
+// auto-filled, so a forgotten reading can't silently bill zero usage.
+type MeterLineDraft = {
+  itemId: string
+  label: string
+  before: number
+  after: number | null
+  unitPrice: number
+  minCharge?: number
+  include: boolean
+}
+
+function meterQty(ln: MeterLineDraft): number {
+  return ln.after == null ? 0 : Math.max(0, ln.after - ln.before)
 }
 
 type Props = {
@@ -47,10 +67,12 @@ type Props = {
 
 export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }: Props) {
   const { message } = AntApp.useApp()
+  const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   const [moveOutDate, setMoveOutDate] = useState<Dayjs>(dayjs())
   const [deposit, setDeposit] = useState(0)
+  const [meterLines, setMeterLines] = useState<MeterLineDraft[]>([])
   const [deductions, setDeductions] = useState<DeductionLine[]>([])
   const [note, setNote] = useState('')
   const [issued, setIssued] = useState<MoveOutBill | null>(null)
@@ -60,6 +82,7 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
     if (!open) {
       setMoveOutDate(dayjs())
       setDeposit(0)
+      setMeterLines([])
       setDeductions([])
       setNote('')
       setIssued(null)
@@ -71,6 +94,51 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
       setMoveOutDate(planned && planned.isValid() ? planned : dayjs())
     }
   }, [open, room])
+
+  // Load the monthly template's meter items (water/electric) and auto-fill
+  // the "before" with the NEWEST SAVED reading for this room (from any
+  // source: monthly bill, move-in bill, or a save-without-billing meter
+  // save) — served by the move-out prefill endpoint.
+  // The current-meter field is deliberately left EMPTY for the owner.
+  useEffect(() => {
+    if (!open || !apartmentId || !room) return
+    let alive = true
+    setLoading(true)
+    Promise.all([
+      billTemplateApi.fetch(apartmentId),
+      moveOutBillsApi.prefill(apartmentId, room.id).catch(() => []),
+    ])
+      .then(([tpl, prefill]) => {
+        if (!alive) return
+        const byItem = new Map(prefill.map((r) => [r.itemId, r.before]))
+        setMeterLines(
+          (tpl?.items ?? [])
+            .filter((it) => it.hasMeter)
+            .map((it) => ({
+              itemId: it.id,
+              label: it.label,
+              before: byItem.get(it.id) ?? 0,
+              after: null,
+              unitPrice: it.unitPrice,
+              minCharge: it.minCharge ?? undefined,
+              include: true,
+            })),
+        )
+      })
+      .catch(() => {
+        if (alive) void message.warning('โหลดค่ามิเตอร์ล่าสุดไม่สำเร็จ — สามารถทำรายการต่อได้โดยไม่มีค่าน้ำ/ค่าไฟ')
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, apartmentId, room, message])
+
+  function updateMeterLine(idx: number, patch: Partial<MeterLineDraft>) {
+    setMeterLines((prev) => prev.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)))
+  }
 
   function addDeduction(label = '') {
     setDeductions((prev) => [...prev, { itemId: newDeductionId(), label, amount: 0 }])
@@ -84,17 +152,45 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
     setDeductions((prev) => prev.filter((_, i) => i !== idx))
   }
 
+  const includedMeterLines = useMemo(
+    () => meterLines.filter((ln) => ln.include),
+    [meterLines],
+  )
+  const subtotal = useMemo(
+    () =>
+      includedMeterLines.reduce(
+        (s, ln) =>
+          ln.after == null
+            ? s
+            : s + computeLineTotal({ unitPrice: ln.unitPrice, minCharge: ln.minCharge }, meterQty(ln)),
+        0,
+      ),
+    [includedMeterLines],
+  )
   const deductionTotal = useMemo(
     () => deductions.reduce((s, d) => s + (d.amount > 0 ? d.amount : 0), 0),
     [deductions],
   )
-  const refund = Math.max(0, deposit - deductionTotal)
-  const due = Math.max(0, deductionTotal - deposit)
+  const totalCharges = subtotal + deductionTotal
+  const refund = Math.max(0, deposit - totalCharges)
+  const due = Math.max(0, totalCharges - deposit)
 
   async function handleSubmit() {
     if (!room || !apartmentId) return
     if (deductions.some((d) => d.amount > 0 && !d.label.trim())) {
       void message.error('กรุณากรอกชื่อรายการหักให้ครบ')
+      return
+    }
+    const missingMeter = includedMeterLines.find((ln) => ln.after == null)
+    if (missingMeter) {
+      void message.error(
+        `กรุณากรอกมิเตอร์ปัจจุบันของ "${missingMeter.label}" หรือเอาเครื่องหมายถูกออกเพื่อไม่คิดค่าใช้จ่าย`,
+      )
+      return
+    }
+    const badMeter = includedMeterLines.find((ln) => (ln.after ?? 0) < ln.before)
+    if (badMeter) {
+      void message.error(`มิเตอร์ปัจจุบันของ "${badMeter.label}" น้อยกว่าค่าก่อนหน้า`)
       return
     }
     setSubmitting(true)
@@ -103,6 +199,15 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
         roomId: room.id,
         moveOutDate: moveOutDate.format('YYYY-MM-DD'),
         deposit,
+        meterReadings: includedMeterLines.map((ln) => ({
+          itemId: ln.itemId,
+          before: ln.before,
+          after: ln.after ?? ln.before,
+        })),
+        itemOverrides: includedMeterLines.map((ln) => ({
+          itemId: ln.itemId,
+          unitPrice: ln.unitPrice,
+        })),
         deductions: deductions.filter((d) => d.label.trim() && d.amount > 0),
         note: note.trim() || undefined,
       })
@@ -144,146 +249,231 @@ export function MoveOutBillModal({ open, apartmentId, room, onClose, onIssued }:
         <Button key="cancel" onClick={onClose} disabled={submitting}>
           ยกเลิก
         </Button>,
-        <Button key="submit" type="primary" danger loading={submitting} onClick={handleSubmit}>
+        <Button key="submit" type="primary" danger loading={submitting} disabled={loading} onClick={handleSubmit}>
           ยืนยันย้ายออก · {due > 0 ? `เก็บเพิ่ม ${thb.format(due)}` : `คืน ${thb.format(refund)}`} ฿
         </Button>,
       ]}
       destroyOnClose
-      width={640}
+      width={720}
     >
-      <div className="space-y-4">
-        <div className="rounded-lg bg-slate-50 p-3 text-xs sm:text-sm">
-          <div>
-            ผู้เช่า: <strong>{room?.tenantName || '—'}</strong>
-            {room?.tenantPhone ? <span className="text-slate-500"> · {room.tenantPhone}</span> : null}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <Text type="secondary" className="text-xs">วันที่ย้ายออก</Text>
-            <DatePicker
-              value={moveOutDate}
-              onChange={(d) => d && setMoveOutDate(d)}
-              className="!w-full"
-              format={(v) => `${v.format('DD/MM')}/${v.year() + 543}`}
-            />
-          </div>
-          <div>
-            <Text type="secondary" className="text-xs">เงินประกันที่รับไว้ (บาท)</Text>
-            <InputNumber
-              min={0}
-              step={500}
-              value={deposit}
-              onChange={(v) => setDeposit(v ?? 0)}
-              className="!w-full"
-              addonAfter="฿"
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-sm">
-          <div className="mb-2 flex items-center justify-between">
-            <Text strong className="text-amber-700">รายการหักจากเงินประกัน</Text>
-            <Text strong className="text-amber-700">−{thb.format(deductionTotal)} ฿</Text>
+      {loading ? (
+        <Skeleton active paragraph={{ rows: 8 }} />
+      ) : (
+        <div className="space-y-4">
+          <div className="rounded-lg bg-slate-50 p-3 text-xs sm:text-sm">
+            <div>
+              ผู้เช่า: <strong>{room?.tenantName || '—'}</strong>
+              {room?.tenantPhone ? <span className="text-slate-500"> · {room.tenantPhone}</span> : null}
+            </div>
           </div>
 
-          <div className="space-y-2">
-            {deductions.map((d, idx) => (
-              <div key={d.itemId} className="flex items-center gap-2">
-                <Input
-                  placeholder="ชื่อรายการ เช่น ค่าทำความสะอาด"
-                  value={d.label}
-                  onChange={(e) => updateDeduction(idx, { label: e.target.value })}
-                  className="!flex-1"
-                  size="small"
-                />
-                <InputNumber
-                  min={0}
-                  step={100}
-                  value={d.amount}
-                  onChange={(v) => updateDeduction(idx, { amount: v ?? 0 })}
-                  size="small"
-                  className="!w-[130px]"
-                  addonAfter="฿"
-                />
-                <Button
-                  type="text"
-                  danger
-                  size="small"
-                  icon={<DeleteOutlined />}
-                  onClick={() => removeDeduction(idx)}
-                  aria-label="ลบรายการหัก"
-                />
-              </div>
-            ))}
-            {deductions.length === 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Text type="secondary" className="text-xs">วันที่ย้ายออก</Text>
+              <DatePicker
+                value={moveOutDate}
+                onChange={(d) => d && setMoveOutDate(d)}
+                className="!w-full"
+                format={(v) => `${v.format('DD/MM')}/${v.year() + 543}`}
+              />
+            </div>
+            <div>
+              <Text type="secondary" className="text-xs">เงินประกันที่รับไว้ (บาท)</Text>
+              <InputNumber
+                min={0}
+                step={500}
+                value={deposit}
+                onChange={(v) => setDeposit(v ?? 0)}
+                className="!w-full"
+                addonAfter="฿"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-sky-200 bg-sky-50/40 p-3 text-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <Text strong className="text-sky-800">ค่าน้ำ-ค่าไฟงวดสุดท้าย (จดมิเตอร์วันย้ายออก)</Text>
+              <Text strong className="text-sky-800">−{thb.format(subtotal)} ฿</Text>
+            </div>
+            {meterLines.length === 0 ? (
               <div className="text-xs italic text-slate-400">
-                ไม่มีรายการหัก — คืนเงินประกันเต็มจำนวน
+                ไม่พบรายการมิเตอร์ในรูปแบบบิล — ข้ามค่าน้ำ/ค่าไฟงวดสุดท้าย
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {meterLines.map((ln, idx) => {
+                  const qty = meterQty(ln)
+                  const amount =
+                    ln.after == null
+                      ? 0
+                      : computeLineTotal({ unitPrice: ln.unitPrice, minCharge: ln.minCharge }, qty)
+                  const floored =
+                    ln.after != null && ln.minCharge != null && ln.unitPrice * qty < ln.minCharge
+                  return (
+                    <div key={ln.itemId} className="rounded border border-sky-100 bg-white p-2">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <Checkbox
+                          checked={ln.include}
+                          onChange={(e) => updateMeterLine(idx, { include: e.target.checked })}
+                        >
+                          <span className="text-sm">{ln.label}</span>
+                        </Checkbox>
+                        <Text strong className={ln.include ? 'text-sky-800' : '!text-slate-300'}>
+                          {ln.include && ln.after == null ? '— รอจดมิเตอร์' : thb.format(ln.include ? amount : 0)}
+                          {ln.include && floored && (
+                            <span className="ml-1 text-[10px] font-normal text-amber-600">(ขั้นต่ำ)</span>
+                          )}
+                        </Text>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Tooltip title="มิเตอร์ครั้งก่อน (ดึงจากบิลล่าสุด)">
+                          <InputNumber
+                            min={0}
+                            value={ln.before}
+                            onChange={(v) => updateMeterLine(idx, { before: v ?? 0 })}
+                            size="small"
+                            className="!w-[110px]"
+                            addonBefore="ก่อน"
+                            disabled={!ln.include}
+                          />
+                        </Tooltip>
+                        <Tooltip title="มิเตอร์ปัจจุบัน — กรอกค่าที่จดวันย้ายออก">
+                          <InputNumber
+                            min={0}
+                            value={ln.after}
+                            onChange={(v) => updateMeterLine(idx, { after: v })}
+                            size="small"
+                            className="!w-[130px]"
+                            addonBefore="ปัจจุบัน"
+                            placeholder="จดวันนี้"
+                            disabled={!ln.include}
+                          />
+                        </Tooltip>
+                        <span className={ln.include ? 'text-slate-500' : 'text-slate-300'}>
+                          = {thb.format(qty)} หน่วย
+                        </span>
+                        <Tooltip title="ราคาต่อหน่วย">
+                          <InputNumber
+                            min={0}
+                            step={1}
+                            value={ln.unitPrice}
+                            onChange={(v) => updateMeterLine(idx, { unitPrice: v ?? 0 })}
+                            size="small"
+                            className="!w-[110px]"
+                            addonAfter="฿"
+                            disabled={!ln.include}
+                          />
+                        </Tooltip>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addDeduction()}>
-              เพิ่มรายการหัก
-            </Button>
-            {DEDUCTION_PRESETS.filter(
-              (p) => !deductions.some((d) => d.label === p),
-            ).map((p) => (
-              <Button key={p} size="small" type="dashed" className="!text-xs" onClick={() => addDeduction(p)}>
-                + {p}
+          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <Text strong className="text-amber-700">รายการหักอื่น ๆ</Text>
+              <Text strong className="text-amber-700">−{thb.format(deductionTotal)} ฿</Text>
+            </div>
+
+            <div className="space-y-2">
+              {deductions.map((d, idx) => (
+                <div key={d.itemId} className="flex items-center gap-2">
+                  <Input
+                    placeholder="ชื่อรายการ เช่น ค่าทำความสะอาด"
+                    value={d.label}
+                    onChange={(e) => updateDeduction(idx, { label: e.target.value })}
+                    className="!flex-1"
+                    size="small"
+                  />
+                  <InputNumber
+                    min={0}
+                    step={100}
+                    value={d.amount}
+                    onChange={(v) => updateDeduction(idx, { amount: v ?? 0 })}
+                    size="small"
+                    className="!w-[130px]"
+                    addonAfter="฿"
+                  />
+                  <Button
+                    type="text"
+                    danger
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    onClick={() => removeDeduction(idx)}
+                    aria-label="ลบรายการหัก"
+                  />
+                </div>
+              ))}
+              {deductions.length === 0 && (
+                <div className="text-xs italic text-slate-400">ไม่มีรายการหักเพิ่มเติม</div>
+              )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => addDeduction()}>
+                เพิ่มรายการหัก
               </Button>
-            ))}
+              {DEDUCTION_PRESETS.filter(
+                (p) => !deductions.some((d) => d.label === p),
+              ).map((p) => (
+                <Button key={p} size="small" type="dashed" className="!text-xs" onClick={() => addDeduction(p)}>
+                  + {p}
+                </Button>
+              ))}
+            </div>
           </div>
-        </div>
 
-        <div
-          className={`rounded-lg px-3 py-2 text-right ${
-            due > 0 ? 'bg-red-50' : 'bg-emerald-50'
-          }`}
-        >
-          <Text type="secondary" className="mr-3 text-xs">
-            เงินประกัน {thb.format(deposit)} − หัก {thb.format(deductionTotal)}
-          </Text>
-          {due > 0 ? (
-            <Text strong className="!text-base text-red-700">
-              เรียกเก็บเพิ่มจากผู้เช่า {thb.format(due)} ฿
+          <div
+            className={`rounded-lg px-3 py-2 text-right ${
+              due > 0 ? 'bg-red-50' : 'bg-emerald-50'
+            }`}
+          >
+            <Text type="secondary" className="mr-3 text-xs">
+              เงินประกัน {thb.format(deposit)} − ค่างวดสุดท้าย {thb.format(subtotal)} − หักอื่น ๆ {thb.format(deductionTotal)}
             </Text>
-          ) : (
-            <Text strong className="!text-base text-emerald-700">
-              คืนเงินให้ผู้เช่า {thb.format(refund)} ฿
-            </Text>
-          )}
-        </div>
+            {due > 0 ? (
+              <Text strong className="!text-base text-red-700">
+                เรียกเก็บเพิ่มจากผู้เช่า {thb.format(due)} ฿
+              </Text>
+            ) : (
+              <Text strong className="!text-base text-emerald-700">
+                คืนเงินให้ผู้เช่า {thb.format(refund)} ฿
+              </Text>
+            )}
+          </div>
 
-        <div>
-          <Text type="secondary" className="text-xs">หมายเหตุ (แสดงในบิล)</Text>
-          <Input.TextArea
-            rows={2}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="เช่น คืนกุญแจครบ สภาพห้องเรียบร้อย"
+          <div>
+            <Text type="secondary" className="text-xs">หมายเหตุ (แสดงในบิล)</Text>
+            <Input.TextArea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="เช่น คืนกุญแจครบ สภาพห้องเรียบร้อย"
+            />
+          </div>
+
+          <Alert
+            type="warning"
+            showIcon
+            message="การยืนยันจะดำเนินการทันที"
+            description={
+              <ul className="ml-4 list-disc text-xs">
+                <li>สร้างบิลย้ายออก / ใบคืนเงินประกัน (PDF)</li>
+                <li>บันทึกค่ามิเตอร์สุดท้าย (ต่อเนื่องให้ผู้เช่ารายถัดไป)</li>
+                <li>
+                  บันทึกรายการ{due > 0 ? ' "ค่าเสียหายย้ายออก" ในรายรับ' : ' "คืนเงินประกัน" ในรายจ่าย'}
+                  {' '}(สถานะ "ค้างชำระ")
+                </li>
+                <li>ล้างข้อมูลผู้เช่าออกจากห้อง (ชื่อ เบอร์ วันเข้า-ออก คีย์การ์ด เงินประกัน)</li>
+                <li>ยกเลิกการเชื่อมต่อ LINE ของผู้เช่าเดิม</li>
+              </ul>
+            }
           />
         </div>
-
-        <Alert
-          type="warning"
-          showIcon
-          message="การยืนยันจะดำเนินการทันที"
-          description={
-            <ul className="ml-4 list-disc text-xs">
-              <li>สร้างบิลย้ายออก / ใบคืนเงินประกัน (PDF)</li>
-              <li>
-                บันทึกรายการ{due > 0 ? ' "ค่าเสียหายย้ายออก" ในรายรับ' : ' "คืนเงินประกัน" ในรายจ่าย'}
-                {' '}(สถานะ "ค้างชำระ")
-              </li>
-              <li>ล้างข้อมูลผู้เช่าออกจากห้อง (ชื่อ เบอร์ วันเข้า-ออก คีย์การ์ด เงินประกัน)</li>
-              <li>ยกเลิกการเชื่อมต่อ LINE ของผู้เช่าเดิม</li>
-            </ul>
-          }
-        />
-      </div>
+      )}
     </Modal>
   )
 }

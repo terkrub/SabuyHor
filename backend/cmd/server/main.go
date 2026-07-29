@@ -354,6 +354,8 @@ func main() {
 	moveOutBillCtrl.MoveOutRequests = moveOutRequestRepo
 	moveOutBillCtrl.LineUsers = lineUserRepo
 	moveOutBillCtrl.LinkCodes = lineLinkCodeRepo
+	moveOutBillCtrl.BillTemplates = billTemplateRepo
+	moveOutBillCtrl.Meters = meterReadingRepo
 	lineSettingsCtrl := controllers.NewLineSettingsController(lineSettingsRepo, apartmentRepo, cfg.PublicBaseURL)
 	lineSettingsCtrl.Authz = apartmentAuthz
 	lineUserCtrl := controllers.NewLineUserController(lineSettingsRepo, lineUserRepo, lineLinkCodeRepo, billAttachmentRepo, apartmentRepo, roomRepo, billRepo, moveInBillRepo, cfg.JWTSecret, cfg.PublicBaseURL)
