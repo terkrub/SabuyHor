@@ -290,7 +290,16 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusInternalServerError, "โหลดข้อมูลหอพักไม่สำเร็จ", "apt_load_failed")
 		return
 	}
-	dueDate := helpers.ComputeDueDate(req.Year, req.Month, apt.DueDay)
+	// Due date = the NEXT time the apartment's dueDay comes around, counted
+	// from the bill date (owner's call: "จ่ายภายในวันที่ 5" means the coming
+	// 5th, not the 5th of the month after the period). Issued 1 Aug → due
+	// 5 Aug; issued 6 Aug → due 5 Sep. Never lands in the past, so a bill
+	// can't start life already accruing penalty.
+	dueAnchor := time.Now()
+	if bd, perr := time.Parse("2006-01-02", strings.TrimSpace(req.BillDate)); perr == nil {
+		dueAnchor = bd
+	}
+	dueDate := helpers.NextDueDate(dueAnchor, apt.DueDay)
 	penaltyPerDay := helpers.NormalizePenaltyPerDay(apt.PenaltyPerDay)
 	penaltyEnabled := apt.PenaltyEnabled
 	// Cross-apartment guard: ownerID is the apartment's PRINCIPAL user

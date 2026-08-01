@@ -147,6 +147,14 @@ func main() {
 	} else if n > 0 {
 		log.Printf("room-count repair: recomputed occupancy for %d apartment(s)", n)
 	}
+	// One-shot repair: bills used to fall due on dueDay of period+1 ("Aug bill
+	// due 5 Sep"); pending bills get their due MONTH pulled back to the period
+	// month (day preserved — admins/tenants may have negotiated it).
+	if n, err := repairBillDueMonths(ctx, mongo.Database, time.Now()); err != nil {
+		log.Printf("warning: due-date repair: %v", err)
+	} else if n > 0 {
+		log.Printf("due-date repair: pulled %d pending bill(s) back to the period month", n)
+	}
 	if err := reservationRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create reservation indexes: %v", err)
 	}

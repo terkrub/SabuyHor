@@ -38,11 +38,30 @@ func NormalizePenaltyPerDay(v float64) float64 {
 	return v
 }
 
+// NextDueDate returns the first occurrence of dueDay ON OR AFTER `from`
+// (Bangkok), as YYYY-MM-DD. This is how "จ่ายภายในวันที่ 5" works in
+// practice: a bill issued 1 Aug is due 5 Aug; issued 6 Aug → 5 Sep;
+// issued exactly on the 5th is due that same day (overdue starts the day
+// AFTER the due date, so same-day is still on time). Never in the past —
+// a late-created bill can never start life already accruing penalty.
+// Used for NEW bills; ComputeDueDate below remains the legacy period
+// convention for old bills that predate the due-date snapshot.
+func NextDueDate(from time.Time, dueDay int) string {
+	dueDay = NormalizeDueDay(dueDay)
+	f := from.In(bangkokLocation())
+	y, m := f.Year(), f.Month()
+	if f.Day() > dueDay {
+		m++ // time.Date normalizes December overflow into January
+	}
+	return time.Date(y, m, dueDay, 0, 0, 0, 0, bangkokLocation()).Format("2006-01-02")
+}
+
 // ComputeDueDate returns the due date string (YYYY-MM-DD) for a bill
-// covering (year, month). Convention used across SabuyHor: a bill for
-// period N falls due on the dueDay of month N+1 (so a January bill is
-// due February 5 by default). This matches typical Thai apartment
-// practice where tenants pay at the start of the following month.
+// covering (year, month). LEGACY convention: a bill for period N falls
+// due on the dueDay of month N+1 (so a January bill is due February 5 by
+// default). Kept ONLY for resolveBillPenaltyTerms' fallback on historical
+// bills that predate the due-date snapshot — their penalty terms must
+// stay what they were when issued. New bills use NextDueDate above.
 func ComputeDueDate(year, month, dueDay int) string {
 	dueDay = NormalizeDueDay(dueDay)
 	// Month+1 with December-roll. time.Date normalizes overflow but
