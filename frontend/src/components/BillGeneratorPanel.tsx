@@ -9,8 +9,10 @@
 
 import {
   CheckCircleOutlined,
+  DeleteOutlined,
   ExperimentOutlined,
   EyeOutlined,
+  PlusOutlined,
   PrinterOutlined,
   SaveOutlined,
   ThunderboltOutlined,
@@ -22,7 +24,9 @@ import {
   Card,
   Checkbox,
   Col,
+  Input,
   InputNumber,
+  Popover,
   Row,
   Select,
   Skeleton,
@@ -65,12 +69,20 @@ const thb = new Intl.NumberFormat('th-TH', {
 
 const DRAFT_PREFIX = 'sabaihor.billDraft.'
 
+type CustomFee = {
+  id: string
+  label: string
+  amount: number
+}
+
 type RoomMeterDraft = {
   waterBefore: number
   waterAfter: number
   electricBefore: number
   electricAfter: number
   roomPrice?: number
+  /** One-off custom lines for this room this period (negative = discount). */
+  customFees?: CustomFee[]
 }
 
 type DraftState = {
@@ -278,6 +290,49 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     [],
   )
 
+  // Per-room custom fee editors. Fees ride inside meterData so the existing
+  // localStorage draft persists them automatically.
+  const addFee = useCallback((roomId: string) => {
+    setMeterData((prev) => {
+      const room = prev[roomId] ?? { waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0 }
+      const fees = room.customFees ?? []
+      return {
+        ...prev,
+        [roomId]: {
+          ...room,
+          customFees: [...fees, { id: crypto.randomUUID(), label: '', amount: 0 }],
+        },
+      }
+    })
+  }, [])
+  const updateFee = useCallback((roomId: string, feeId: string, patch: Partial<CustomFee>) => {
+    setMeterData((prev) => {
+      const room = prev[roomId]
+      if (!room?.customFees) return prev
+      return {
+        ...prev,
+        [roomId]: {
+          ...room,
+          customFees: room.customFees.map((f) => (f.id === feeId ? { ...f, ...patch } : f)),
+        },
+      }
+    })
+  }, [])
+  const removeFee = useCallback((roomId: string, feeId: string) => {
+    setMeterData((prev) => {
+      const room = prev[roomId]
+      if (!room?.customFees) return prev
+      return {
+        ...prev,
+        [roomId]: { ...room, customFees: room.customFees.filter((f) => f.id !== feeId) },
+      }
+    })
+  }, [])
+
+  // Fees that actually count: named AND non-zero.
+  const effectiveFees = (m: RoomMeterDraft | undefined): CustomFee[] =>
+    (m?.customFees ?? []).filter((f) => f.label.trim() !== '' && f.amount !== 0)
+
   const toggleRoom = useCallback(
     (roomId: string, index: number, checked: boolean, shiftKey: boolean) => {
       setSelected((prev) => {
@@ -409,7 +464,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       }
 
       return sum + computeLineTotal({ ...item, unitPrice }, qty)
-    }, 0)
+    }, 0) + effectiveFees(m).reduce((sum, f) => sum + f.amount, 0)
   }
 
   function notifyOutOfCredits() {
@@ -490,6 +545,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         billDate: dayjs().format('YYYY-MM-DD'),
         meterReadings,
         itemOverrides,
+        extraItems: effectiveFees(m).map((f) => ({ label: f.label.trim(), amount: f.amount })),
       }
 
       const { bill, creditCharged } = await billsApi.create(apartmentId, req)
@@ -879,7 +935,59 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
               {/* Total + Generate */}
               <div className="mt-2 flex items-center justify-between sm:mt-0 sm:flex-col sm:items-end sm:justify-center sm:gap-1">
-                <Text strong className="text-sm text-[#1e5a8a]">{thb.format(total)}</Text>
+                <div className="flex flex-col items-start sm:items-end">
+                  <Text strong className="text-sm text-[#1e5a8a]">{thb.format(total)}</Text>
+                  <Popover
+                    trigger="click"
+                    placement="left"
+                    title={`ค่าใช้จ่ายเพิ่ม — ห้อง ${room.number}`}
+                    content={
+                      <div className="w-72 space-y-2">
+                        {(m.customFees ?? []).map((f) => (
+                          <div key={f.id} className="flex items-center gap-1">
+                            <Input
+                              size="small"
+                              placeholder="เช่น ค่าซ่อมประตู"
+                              value={f.label}
+                              onChange={(e) => updateFee(room.id, f.id, { label: e.target.value })}
+                            />
+                            <InputNumber
+                              size="small"
+                              placeholder="บาท"
+                              value={f.amount}
+                              onChange={(v) => updateFee(room.id, f.id, { amount: v ?? 0 })}
+                              className="!w-24"
+                            />
+                            <Button
+                              size="small"
+                              type="text"
+                              danger
+                              icon={<DeleteOutlined />}
+                              onClick={() => removeFee(room.id, f.id)}
+                            />
+                          </div>
+                        ))}
+                        <Button size="small" type="dashed" block icon={<PlusOutlined />} onClick={() => addFee(room.id)}>
+                          เพิ่มรายการ
+                        </Button>
+                        <div className="text-[11px] leading-snug text-slate-400">
+                          คิดเฉพาะรายการที่มีชื่อและจำนวนเงิน · ใส่จำนวนติดลบเพื่อเป็นส่วนลด
+                        </div>
+                      </div>
+                    }
+                  >
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<PlusOutlined />}
+                      className={`!h-auto !p-0 !text-[11px] ${effectiveFees(m).length > 0 ? '!text-amber-600' : '!text-slate-400'}`}
+                    >
+                      {effectiveFees(m).length > 0
+                        ? `ค่าอื่นๆ ${effectiveFees(m).length} รายการ`
+                        : 'ค่าอื่นๆ'}
+                    </Button>
+                  </Popover>
+                </div>
                 <div className="flex gap-2">
                   <Button
                     type="link"

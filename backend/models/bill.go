@@ -137,6 +137,17 @@ type CreateBillRequest struct {
 	BillDate      string         `json:"billDate"`
 	MeterReadings []MeterReading `json:"meterReadings"`
 	ItemOverrides []ItemOverride `json:"itemOverrides"`
+	// ExtraItems are one-off custom lines the owner adds to THIS room's bill
+	// for THIS period only (repair fee, fine; negative amount = discount).
+	// They are not part of the template — appended after the template lines.
+	ExtraItems []ExtraBillItem `json:"extraItems"`
+}
+
+// ExtraBillItem is a single custom fee line: a label and a flat amount
+// (qty is always 1).
+type ExtraBillItem struct {
+	Label  string  `json:"label"`
+	Amount float64 `json:"amount"`
 }
 
 // UpdateBillStatusRequest is the payload for PATCH /bills/{id}/status.

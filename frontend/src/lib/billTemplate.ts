@@ -532,6 +532,13 @@ export type CreateBillRequest = {
   billDate: string
   meterReadings: MeterReading[]
   itemOverrides: ItemOverride[]
+  /** One-off custom lines for THIS room+period (negative = discount). */
+  extraItems?: ExtraBillItem[]
+}
+
+export type ExtraBillItem = {
+  label: string
+  amount: number
 }
 
 export type MeterAutoFill = {

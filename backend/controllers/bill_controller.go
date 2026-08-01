@@ -254,6 +254,27 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteError(w, http.StatusBadRequest, "ปีไม่ถูกต้อง", "invalid_year")
 		return
 	}
+	if len(req.ExtraItems) > 20 {
+		helpers.WriteError(w, http.StatusBadRequest, "ค่าใช้จ่ายเพิ่มมากเกินไป", "too_many_extras")
+		return
+	}
+	for _, ex := range req.ExtraItems {
+		if strings.TrimSpace(ex.Label) == "" {
+			helpers.WriteError(w, http.StatusBadRequest,
+				"กรุณาระบุชื่อรายการค่าใช้จ่ายเพิ่ม", "extra_label_required")
+			return
+		}
+		if len(ex.Label) > 200 {
+			helpers.WriteError(w, http.StatusBadRequest,
+				"ชื่อรายการค่าใช้จ่ายเพิ่มยาวเกินไป", "extra_label_too_long")
+			return
+		}
+		if ex.Amount == 0 {
+			helpers.WriteError(w, http.StatusBadRequest,
+				"กรุณาระบุจำนวนเงินของค่าใช้จ่ายเพิ่ม", "extra_amount_required")
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -382,6 +403,27 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		grandTotal += amount
 
 		lines = append(lines, line)
+	}
+
+	// 4b. Custom one-off fees for THIS room+period (owner-typed): appended
+	// after the template lines. Negative amount = discount.
+	for i, ex := range req.ExtraItems {
+		amount := ex.Amount
+		lines = append(lines, models.GeneratedBillLine{
+			ItemID:    fmt.Sprintf("extra-%d", i+1),
+			Label:     strings.TrimSpace(ex.Label),
+			Qty:       1,
+			UnitPrice: amount,
+			Amount:    amount,
+		})
+		grandTotal += amount
+	}
+	// Discounts can't push the bill below zero — a negative invoice breaks
+	// payment matching (slip amounts) and the finance ledger.
+	if grandTotal < 0 {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"ยอดรวมบิลติดลบ — กรุณาตรวจสอบส่วนลด", "negative_total")
+		return
 	}
 
 	// 5. Build bill document.
