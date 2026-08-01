@@ -253,7 +253,7 @@ type BillFlexPayload struct {
 	BusinessName string  // apartment name
 	RoomNumber   string  // "M105"
 	TenantName   string  // current tenant
-	PeriodLabel  string  // "ประจำเดือน เมษายน 2569" / "วันที่ย้ายเข้า 26/04/2569"
+	PeriodLabel  string  // "เดือนเมษายน 2569" / "วันที่ย้ายเข้า 26/04/2569"
 	BillNumber   string
 	GrandTotal   float64
 	DueNotice    string // optional, displayed beneath totals

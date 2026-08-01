@@ -1524,7 +1524,11 @@ func buildMonthLabel(month, year int) string {
 	if month < 1 || month > 12 {
 		return ""
 	}
-	return fmt.Sprintf("ประจำเดือน %s %d", thaiMonths[month], year+543)
+	// NO "ประจำ" prefix here: the message templates already write "ประจำ{งวด}"
+	// (DefaultMonthlyBillMessage), so including it produced the doubled
+	// "ประจำประจำเดือน สิงหาคม …" tenants saw in LINE. "เดือนสิงหาคม 2569"
+	// composes correctly there AND reads fine standalone in the flex งวด row.
+	return fmt.Sprintf("เดือน%s %d", thaiMonths[month], year+543)
 }
 
 func formatThaiDateString(yyyymmdd string) string {
