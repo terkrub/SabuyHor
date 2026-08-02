@@ -36,7 +36,7 @@ import {
   Modal,
 } from 'antd'
 import dayjs from 'dayjs'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApartmentCtx } from '../lib/layoutCtx'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import {
@@ -154,6 +154,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const [month, setMonth] = useState<number>(dayjs().month() + 1)
   const [year, setYear] = useState<number>(dayjs().year())
   const [meterData, setMeterData] = useState<Record<string, RoomMeterDraft>>({})
+  // Rooms the owner has TOUCHED this session. The load-time autofill (which
+  // trickles in over the network) must never overwrite a row the owner is
+  // already typing into — that silent clobber was why bills didn't match the
+  // screen unless values were saved first.
+  const dirtyRooms = useRef<Set<string>>(new Set())
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null)
   const [generating, setGenerating] = useState<string | null>(null) // roomId being generated
@@ -195,14 +200,17 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         // Select ALL rooms by default
         setSelected(new Set(sorted.map((r) => r.id)))
 
-        // Auto-fill meter readings from previous month for all rooms
+        // Auto-fill meter readings from previous month for all rooms — in
+        // PARALLEL (the old sequential loop took seconds on a 50-room
+        // building, a window where typed values could be clobbered by
+        // late-arriving responses).
         const currentMonth = draft?.month ?? dayjs().month() + 1
         const currentYear = draft?.year ?? dayjs().year()
-        for (const room of sorted) {
-          if (!alive) break
+        await Promise.all(sorted.map(async (room) => {
+          if (!alive) return
           try {
             const readings = await billsApi.getMeterReadings(apartmentId, room.id, currentYear, currentMonth)
-            if (!alive) break
+            if (!alive) return
             if (readings.length > 0) {
               const patch: Partial<RoomMeterDraft> = {}
               for (const rd of readings) {
@@ -214,11 +222,10 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                   if (rd.after !== undefined) patch.electricAfter = rd.after
                 }
               }
-              // Only set if we don't already have draft data for this room.
-              // Priority for each field: backend patch > existing draft > 0.
-              // (The previous duplicate-key spread pattern expressed the
-              // same intent but tripped TS's no-overwrite check.)
-              if (!draft?.rooms?.[room.id]) {
+              // Only set if we don't already have draft data for this room
+              // AND the owner hasn't touched the row while this request was
+              // in flight — typed values always beat the autofill.
+              if (!draft?.rooms?.[room.id] && !dirtyRooms.current.has(room.id)) {
                 setMeterData((prev) => {
                   const prevRoom = prev[room.id]
                   return {
@@ -237,7 +244,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           } catch {
             // Silently skip — user can enter manually
           }
-        }
+        }))
       })
       .catch(() => {
         if (alive) void message.error('โหลดรายชื่อห้องไม่สำเร็จ')
@@ -274,6 +281,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
   const updateMeter = useCallback(
     (roomId: string, field: keyof RoomMeterDraft, value: number) => {
+      dirtyRooms.current.add(roomId)
       setMeterData((prev) => {
         const existing = prev[roomId] ?? {
           waterBefore: 0,
@@ -293,6 +301,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   // Per-room custom fee editors. Fees ride inside meterData so the existing
   // localStorage draft persists them automatically.
   const addFee = useCallback((roomId: string) => {
+    dirtyRooms.current.add(roomId)
     setMeterData((prev) => {
       const room = prev[roomId] ?? { waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0 }
       const fees = room.customFees ?? []
@@ -306,6 +315,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     })
   }, [])
   const updateFee = useCallback((roomId: string, feeId: string, patch: Partial<CustomFee>) => {
+    dirtyRooms.current.add(roomId)
     setMeterData((prev) => {
       const room = prev[roomId]
       if (!room?.customFees) return prev
@@ -319,6 +329,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     })
   }, [])
   const removeFee = useCallback((roomId: string, feeId: string) => {
+    dirtyRooms.current.add(roomId)
     setMeterData((prev) => {
       const room = prev[roomId]
       if (!room?.customFees) return prev
@@ -394,8 +405,10 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     setYear(newYear)
     if (!roomList) return
 
-    // Show loading or just fetch asynchronously and update. 
-    // We wipe current data because the billing period changed.
+    // The METER fields belong to a billing period, so they refresh from the
+    // server for the new period. But the rent override and custom fees are
+    // owner-typed, period-agnostic entries — wiping them here was why bills
+    // didn't match the screen after touching the month selector.
     const freshData: Record<string, RoomMeterDraft> = {}
 
     // Fetch all rooms in parallel for speed
@@ -433,7 +446,23 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       })
     )
 
-    setMeterData(freshData)
+    setMeterData((prev) => {
+      const merged: Record<string, RoomMeterDraft> = {}
+      for (const room of roomList) {
+        const fetched = freshData[room.id] ?? {
+          waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0,
+        }
+        merged[room.id] = {
+          ...fetched,
+          roomPrice: prev[room.id]?.roomPrice,
+          customFees: prev[room.id]?.customFees,
+        }
+      }
+      return merged
+    })
+    // New period, fresh slate for the meter fields — future autofill may fill
+    // untouched rows again.
+    dirtyRooms.current.clear()
   }
 
   const waterItem = useMemo(() => tpl?.items.find((i) => i.hasMeter && i.label.includes('น้ำ')), [tpl])
@@ -535,6 +564,17 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
         if (rentPrice !== rentItem.unitPrice) {
           itemOverrides.push({ itemId: rentItem.id, unitPrice: rentPrice })
         }
+      }
+
+      // Owner's safeguard: persist the typed meter values BEFORE creating,
+      // so the saved readings always match what was on screen — even if the
+      // create fails partway (credits, network) or the grid is refreshed
+      // afterwards. Best-effort: the create itself snapshots the same
+      // readings, so a failed pre-save must not block the bill.
+      if (meterReadings.length > 0) {
+        await billsApi
+          .saveMeterReadings(apartmentId, room.id, year, month, meterReadings)
+          .catch(() => { /* create still carries the readings */ })
       }
 
       // Use the new persisted bill API
