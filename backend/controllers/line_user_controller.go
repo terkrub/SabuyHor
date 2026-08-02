@@ -513,7 +513,7 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	settings, lineUser, errMsg, errCode := c.resolveLineRecipient(ctx, ownerID, bill.ApartmentID, bill.RoomID)
+	settings, lineUsers, errMsg, errCode := c.resolveLineRecipients(ctx, ownerID, bill.ApartmentID, bill.RoomID)
 	if errMsg != "" {
 		helpers.WriteError(w, http.StatusBadRequest, errMsg, errCode)
 		return
@@ -575,17 +575,18 @@ func (c *LineUserController) SendMonthlyBill(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := helpers.NewLineClient(settings.ChannelAccessToken).
-		Push(ctx, lineUser.LineUserID, messages); err != nil {
+	sentTo, perr := pushBillToAll(ctx, helpers.NewLineClient(settings.ChannelAccessToken), lineUsers, messages)
+	if perr != nil {
 		if charged {
 			c.unwindSendLineCharge(ctx, ownerID, billID, split)
 		}
-		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
+		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+perr.Error(), "line_send_failed")
 		return
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"sentTo":        lineUser.LineUserID,
+		"sentTo":        strings.Join(sentTo, ","),
+		"recipients":    len(sentTo),
 		"hasImage":      imageURL != "",
 		"hasPDF":        pdfURL != "",
 		"creditCharged": charged,
@@ -773,7 +774,7 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	settings, lineUser, errMsg, errCode := c.resolveLineRecipient(ctx, ownerID, bill.ApartmentID, bill.RoomID)
+	settings, lineUsers, errMsg, errCode := c.resolveLineRecipients(ctx, ownerID, bill.ApartmentID, bill.RoomID)
 	if errMsg != "" {
 		helpers.WriteError(w, http.StatusBadRequest, errMsg, errCode)
 		return
@@ -823,17 +824,18 @@ func (c *LineUserController) SendMoveInBill(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := helpers.NewLineClient(settings.ChannelAccessToken).
-		Push(ctx, lineUser.LineUserID, messages); err != nil {
+	sentTo, perr := pushBillToAll(ctx, helpers.NewLineClient(settings.ChannelAccessToken), lineUsers, messages)
+	if perr != nil {
 		if charged {
 			c.unwindSendLineCharge(ctx, ownerID, billID, split)
 		}
-		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+err.Error(), "line_send_failed")
+		helpers.WriteError(w, http.StatusBadGateway, "ส่ง LINE ไม่สำเร็จ: "+perr.Error(), "line_send_failed")
 		return
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"sentTo":        lineUser.LineUserID,
+		"sentTo":        strings.Join(sentTo, ","),
+		"recipients":    len(sentTo),
 		"hasImage":      imageURL != "",
 		"hasPDF":        pdfURL != "",
 		"creditCharged": charged,
@@ -1290,28 +1292,56 @@ func formatTHBString(v float64) string {
 	return fmt.Sprintf("%s.%02d", s, frac)
 }
 
-// resolveLineRecipient looks up settings + the LINE user linked to the
-// (apartmentId, roomId) pair. Returns clear errors when the room has no
-// active LINE link so the frontend can prompt the owner to issue a code.
+// resolveLineRecipients looks up settings + EVERY LINE account linked to the
+// (apartmentId, roomId) pair, newest binding first. Returns clear errors when
+// the room has no active LINE link so the frontend can prompt the owner to
+// issue a code.
 //
-// This is the privacy-critical step. Bills are only ever sent to the LINE
-// user whose `room_id` field matches the bill's `room_id`.
-func (c *LineUserController) resolveLineRecipient(
+// This is the privacy-critical step. Bills are only ever sent to LINE
+// users whose `room_id` field matches the bill's `room_id`.
+func (c *LineUserController) resolveLineRecipients(
 	ctx context.Context,
 	ownerID, apartmentID, roomID bson.ObjectID,
-) (*models.ApartmentLineSettings, *models.ApartmentLineUser, string, string) {
+) (*models.ApartmentLineSettings, []models.ApartmentLineUser, string, string) {
 	settings, err := c.Settings.GetByApartment(ctx, ownerID, apartmentID)
 	if err != nil || settings.ChannelAccessToken == "" {
 		return nil, nil, "ยังไม่ได้ตั้งค่า LINE ของหอพักนี้", "no_settings"
 	}
-	user, err := c.Users.GetActiveByRoom(ctx, ownerID, apartmentID, roomID)
+	users, err := c.Users.ListActiveByRoom(ctx, ownerID, apartmentID, roomID)
 	if err != nil {
 		return nil, nil, "โหลดผู้ใช้ LINE ของห้องไม่สำเร็จ", "lookup_failed"
 	}
-	if user == nil {
+	if len(users) == 0 {
 		return nil, nil, "ห้องนี้ยังไม่มีผู้เช่าที่เชื่อม LINE — กรุณาสร้างรหัสเชื่อมก่อน", "room_not_linked"
 	}
-	return settings, user, "", ""
+	return settings, users, "", ""
+}
+
+// pushBillToAll delivers the same messages to every LINE account linked to
+// the room (send-to-all, owner's call — a room may carry a couple's two
+// accounts, or a stale binding next to the tenant's current one). Success is
+// at least ONE delivery: per-recipient failures are logged and skipped, and
+// only when every push fails does the send count as failed (firstErr).
+func pushBillToAll(
+	ctx context.Context,
+	client *helpers.LineClient,
+	users []models.ApartmentLineUser,
+	messages []helpers.LineMessage,
+) (sentTo []string, firstErr error) {
+	for _, u := range users {
+		if err := client.Push(ctx, u.LineUserID, messages); err != nil {
+			log.Printf("bill send: push to %s failed: %v", u.LineUserID, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sentTo = append(sentTo, u.LineUserID)
+	}
+	if len(sentTo) > 0 {
+		return sentTo, nil
+	}
+	return nil, firstErr
 }
 
 func (c *LineUserController) billViewURL(billID, kind string) string {

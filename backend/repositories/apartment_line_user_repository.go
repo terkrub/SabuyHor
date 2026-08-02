@@ -307,8 +307,12 @@ func (r *ApartmentLineUserRepository) UnlinkAllByRoom(
 	return res.ModifiedCount, nil
 }
 
-// GetActiveByRoom returns the linked LINE user for a room, if any.
+// GetActiveByRoom returns ONE linked LINE user for a room — the most
+// recently updated binding, so a tenant who re-linked from a new account
+// resolves to the account they use now, deterministically (FindOne without
+// a sort returned an ARBITRARY row when a room carried several bindings).
 // "Active" = roomId set + not unfollowed. Returns (nil, nil) when no link.
+// Callers that deliver bills should use ListActiveByRoom (send-to-all).
 func (r *ApartmentLineUserRepository) GetActiveByRoom(
 	ctx context.Context,
 	ownerID, apartmentID, roomID bson.ObjectID,
@@ -319,7 +323,7 @@ func (r *ApartmentLineUserRepository) GetActiveByRoom(
 		"apartment_id": apartmentID,
 		"room_id":      roomID,
 		"unfollowed_at": bson.M{"$exists": false},
-	}).Decode(&u)
+	}, options.FindOne().SetSort(bson.D{{Key: "updated_at", Value: -1}})).Decode(&u)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil, nil
 	}
@@ -327,6 +331,33 @@ func (r *ApartmentLineUserRepository) GetActiveByRoom(
 		return nil, err
 	}
 	return &u, nil
+}
+
+// ListActiveByRoom returns EVERY LINE account currently linked to a room,
+// newest binding first. A room can legitimately carry several (a couple
+// sharing the room, or a tenant who re-linked from a new account while the
+// old row stayed) — bill sends and reminders go to ALL of them (owner's
+// call), so nobody misses a bill because an arbitrary FindOne picked a
+// stale account.
+func (r *ApartmentLineUserRepository) ListActiveByRoom(
+	ctx context.Context,
+	ownerID, apartmentID, roomID bson.ObjectID,
+) ([]models.ApartmentLineUser, error) {
+	cur, err := r.coll.Find(ctx, bson.M{
+		"owner_id":     ownerID,
+		"apartment_id": apartmentID,
+		"room_id":      roomID,
+		"unfollowed_at": bson.M{"$exists": false},
+	}, options.Find().SetSort(bson.D{{Key: "updated_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var users []models.ApartmentLineUser
+	if err := cur.All(ctx, &users); err != nil {
+		return nil, err
+	}
+	return users, nil
 }
 
 // ListByApartment returns every LINE user for an apartment, newest interactions first.

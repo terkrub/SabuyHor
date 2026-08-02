@@ -139,25 +139,33 @@ func (w *BillReminderWorker) sweepApartment(
 			continue
 		}
 
-		// Resolve recipient. No linked LINE user = nothing to push,
-		// not an error.
-		lineUser, err := w.LineUsers.GetActiveByRoom(ctx, apt.OwnerID, apt.ID, b.RoomID)
-		if err != nil || lineUser == nil {
+		// Resolve recipients — EVERY LINE account linked to the room
+		// (send-to-all, owner's call: a couple's two accounts, or a
+		// re-linked tenant next to a stale binding, all get the
+		// reminder). No linked LINE user = nothing to push, not an
+		// error.
+		lineUsers, err := w.LineUsers.ListActiveByRoom(ctx, apt.OwnerID, apt.ID, b.RoomID)
+		if err != nil || len(lineUsers) == 0 {
 			continue
 		}
 
 		msgs := w.buildReminderMessages(ctx, apt, b, days, penalty, perDay, dueDate)
 
-		// Best-effort: dedup row goes FIRST. If the insert succeeds
-		// we own the slot for today; if it duplicates, somebody
-		// else pushed and we should not push again.
+		// Best-effort: dedup row goes FIRST — still ONE row per bill per
+		// day (the guarantee is per-bill, not per-recipient). If the
+		// insert succeeds we own the slot for today; if it duplicates,
+		// somebody else pushed and we should not push again.
+		recipientIDs := make([]string, 0, len(lineUsers))
+		for _, u := range lineUsers {
+			recipientIDs = append(recipientIDs, u.LineUserID)
+		}
 		ok, err := w.Reminders.Record(ctx, &models.BillReminder{
 			OwnerID:     apt.OwnerID,
 			ApartmentID: apt.ID,
 			BillID:      b.ID,
 			SentOnDay:   today,
 			DaysOverdue: days,
-			LineUserID:  lineUser.LineUserID,
+			LineUserID:  strings.Join(recipientIDs, ","),
 		})
 		if err != nil {
 			log.Printf("reminder worker: record dedup row bill=%s: %v", b.ID.Hex(), err)
@@ -168,14 +176,19 @@ func (w *BillReminderWorker) sweepApartment(
 			continue
 		}
 
-		if err := lineClient.Push(ctx, lineUser.LineUserID, msgs); err != nil {
-			// Push failed AFTER we wrote the dedup row. That means
-			// we won't retry today — by design. Logged so the
-			// owner can manually re-send if they care. Retrying on
-			// transient errors is future work; for now, treat the
-			// reminder as "owner already knew this might happen".
-			log.Printf("reminder worker: push failed bill=%s line_user=%s: %v",
-				b.ID.Hex(), lineUser.LineUserID, err)
+		delivered := 0
+		for _, u := range lineUsers {
+			if err := lineClient.Push(ctx, u.LineUserID, msgs); err != nil {
+				// Push failed AFTER we wrote the dedup row — we won't
+				// retry this recipient today, by design. Logged so the
+				// owner can manually re-send if they care.
+				log.Printf("reminder worker: push failed bill=%s line_user=%s: %v",
+					b.ID.Hex(), u.LineUserID, err)
+				continue
+			}
+			delivered++
+		}
+		if delivered == 0 {
 			continue
 		}
 		sent++

@@ -42,6 +42,17 @@ func VerifyLineSignature(channelSecret string, body []byte, signature string) bo
 type LineClient struct {
 	AccessToken string
 	HTTP        *http.Client
+	// BaseURL overrides the LINE API origin — tests point it at a stub.
+	// Empty = the real https://api.line.me.
+	BaseURL string
+}
+
+// apiBase returns the effective API origin.
+func (c *LineClient) apiBase() string {
+	if c.BaseURL != "" {
+		return c.BaseURL
+	}
+	return lineAPIBase
 }
 
 func NewLineClient(accessToken string) *LineClient {
@@ -66,7 +77,7 @@ type LineProfile struct {
 // added the bot as a friend or sent it a message — otherwise LINE returns 404.
 func (c *LineClient) GetProfile(ctx context.Context, userID string) (*LineProfile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		lineAPIBase+"/v2/bot/profile/"+userID, nil)
+		c.apiBase()+"/v2/bot/profile/"+userID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +172,7 @@ func (c *LineClient) GetMessageContent(ctx context.Context, messageID string) ([
 // GetBotInfo hits /v2/bot/info as a lightweight credential check.
 func (c *LineClient) GetBotInfo(ctx context.Context) (*LineBotInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		lineAPIBase+"/v2/bot/info", nil)
+		c.apiBase()+"/v2/bot/info", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +199,7 @@ func (c *LineClient) post(ctx context.Context, path string, body any) error {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		lineAPIBase+path, bytes.NewReader(buf))
+		c.apiBase()+path, bytes.NewReader(buf))
 	if err != nil {
 		return err
 	}
