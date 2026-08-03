@@ -123,6 +123,24 @@ func (h *LineAIHandler) Handle(
 	//     conversational / compound / reasoning / write falls through.
 	if ans, ok := h.templatedLookup(ctx, ownerID, *user.RoomID, userMessage, room, apartment, billTemplate); ok {
 		log.Printf("ai: answered via template (no LLM) apartment=%s line=%s", apartmentID.Hex(), lineUserID)
+		// Owner's rule: a rent ask ("ค่าห้อง") with an UNPAID current bill also
+		// delivers the actual bill card + QR (same rich messages as
+		// send_my_bill) — the tenant asking about their room cost almost
+		// certainly wants what they owe right now. Best-effort: a push failure
+		// never blocks the text answer.
+		if rentAsked(userMessage) && h.Bills != nil && h.LineSettings != nil {
+			if bill := h.currentMonthBill(ctx, ownerID, *user.RoomID); bill != nil {
+				if settings, serr := h.LineSettings.GetByApartment(ctx, ownerID, apartmentID); serr == nil &&
+					settings != nil && settings.Enabled && settings.ChannelAccessToken != "" {
+					msgs := h.buildTenantBillMessages(ctx, ownerID, apartmentID, bill, apartment)
+					if perr := helpers.NewLineClient(settings.ChannelAccessToken).Push(ctx, lineUserID, msgs); perr != nil {
+						log.Printf("ai: rent-ask bill push failed apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, perr)
+					} else {
+						ans += " ส่งบิลเดือนนี้ที่ยังไม่ชำระมาให้ในแชทแล้วนะคะ"
+					}
+				}
+			}
+		}
 		if h.Memory != nil {
 			_ = h.Memory.Append(ctx, apartmentID, lineUserID, "user", userMessage)
 			_ = h.Memory.Append(ctx, apartmentID, lineUserID, "assistant", ans)

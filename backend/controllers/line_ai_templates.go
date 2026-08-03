@@ -120,6 +120,23 @@ func (h *LineAIHandler) templatedLookup(
 			rent = *room.RoomPrice
 		}
 		parts = append(parts, fmt.Sprintf("ค่าเช่าห้อง %s เดือนละ %s บาท", room.Number, commaInt(rent)))
+		// Owner's rule for "ค่าห้อง": when there is NO unpaid current bill,
+		// complete the answer with the utility rates (rent + what usage will
+		// cost). When an unpaid bill EXISTS, Handle pushes the actual bill
+		// card + QR alongside this text instead — the tenant asking about
+		// their room cost almost certainly wants what they owe right now.
+		if h.Bills == nil || h.currentMonthBill(ctx, ownerID, roomID) == nil {
+			if it := meterItem(billTemplate, "water", "ค่าน้ำ"); it != nil {
+				s := fmt.Sprintf("ค่าน้ำหน่วยละ %s บาท", bahtF(it.UnitPrice))
+				if it.MinCharge != nil && *it.MinCharge > 0 {
+					s += fmt.Sprintf(" (ขั้นต่ำ %s บาท)", bahtF(*it.MinCharge))
+				}
+				parts = append(parts, s)
+			}
+			if it := meterItem(billTemplate, "electric", "ค่าไฟ"); it != nil {
+				parts = append(parts, fmt.Sprintf("ค่าไฟหน่วยละ %s บาท", bahtF(it.UnitPrice)))
+			}
+		}
 	}
 	if tplDepositRe.MatchString(msg) {
 		parts = append(parts, fmt.Sprintf("มัดจำห้อง %s คือ %s บาท", room.Number, commaInt(room.Deposit)))
