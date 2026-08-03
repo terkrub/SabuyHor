@@ -262,13 +262,22 @@ func (h *LineAIHandler) Handle(
 		final = "ขออภัยค่ะ ระบบยังไม่ได้บันทึกจริง 🙏 รบกวนพิมพ์ 'ยืนยัน' อีกครั้งเพื่อบันทึกให้เรียบร้อยนะคะ"
 	}
 
+	// Action/flow messages (เลื่อน, แจ้งซ่อม, ย้ายออก, ยกเลิก, …) get FLOW
+	// replies where unrelated numbers are legitimate — dates, years, request
+	// ids. The lookup-correction guards below must NEVER rewrite those: a
+	// tenant asking "เลื่อนวันจ่ายค่าห้องเป็นวันที่ 11" contains "ค่าห้อง", the
+	// model's flow reply contains a year ≥ 500, and the rent guard would
+	// replace the whole flow with a rent quote (real production bug). Same
+	// defer list the templated-lookup layer uses.
+	actionMsg := tplDeferRe.MatchString(userMessage)
+
 	// Door-code correctness guard. The 30B model sometimes states a guessed
 	// code (commonly "1234") instead of the value get_my_room_info returned —
 	// and a wrong door code locks the tenant out. So when the tenant explicitly
 	// asked for the code AND the reply states a number that's neither the real
 	// code nor the room number, replace it deterministically. Narrow on
 	// purpose: it never fires unless a wrong numeric code was actually stated.
-	if room.BackupCode != "" && doorCodeAsked(userMessage) &&
+	if !actionMsg && room.BackupCode != "" && doorCodeAsked(userMessage) &&
 		!strings.Contains(final, room.BackupCode) &&
 		statesWrongDoorCode(final, room.Number, room.BackupCode) {
 		log.Printf("ai: corrected hallucinated door code apartment=%s line=%s", apartmentID.Hex(), lineUserID)
@@ -279,7 +288,7 @@ func (h *LineAIHandler) Handle(
 	// model sometimes repeats a cached value after the owner changed the rent.
 	// effectiveRent mirrors get_my_room_info (per-room price, else apartment
 	// default). Only fires on a direct rent ask that states a wrong number.
-	if rentAsked(userMessage) {
+	if !actionMsg && rentAsked(userMessage) {
 		effectiveRent := apartment.MonthlyRate
 		if room.RoomPrice != nil && *room.RoomPrice >= 0 {
 			effectiveRent = *room.RoomPrice
@@ -294,7 +303,7 @@ func (h *LineAIHandler) Handle(
 	// sometimes fabricates a move-in date (e.g. "1 เมษายน 2568") even though
 	// get_my_room_info returned the real one. If the tenant asked when they moved
 	// in and the reply doesn't carry the correct day + month, replace it.
-	if room.MoveInAt != nil && moveInAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) {
+	if !actionMsg && room.MoveInAt != nil && moveInAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) {
 		mi := *room.MoveInAt
 		day := strconv.Itoa(mi.Day())
 		fullMonth := thaiMonthName(int(mi.Month()))
@@ -307,7 +316,7 @@ func (h *LineAIHandler) Handle(
 	// Address guard. Same failure mode — the model invents a realistic Bangkok
 	// address instead of using the apartment's real one. If the tenant asked for
 	// the address and the reply doesn't contain it, replace with the real one.
-	if addressAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) &&
+	if !actionMsg && addressAsked(userMessage) && !mentionsOtherRoom(userMessage, room.Number) &&
 		strings.TrimSpace(apartment.Address) != "" && !strings.Contains(final, apartment.Address) {
 		log.Printf("ai: corrected hallucinated address apartment=%s line=%s", apartmentID.Hex(), lineUserID)
 		final = fmt.Sprintf("ที่อยู่%s คือ %s ค่ะ", apartment.Name, apartment.Address)

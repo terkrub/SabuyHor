@@ -357,3 +357,46 @@ func TestFalseSaveGuard(t *testing.T) {
 		t.Error("'not saved' wording should not be a save claim")
 	}
 }
+
+// The production bug of 2026-08-03: tenant texted "เลื่อนวันจ่ายค่าห้องเป็นวันที่11"
+// (postpone my payment date to the 11th) and got "ค่าเช่าห้อง 310 เดือนละ 3,000
+// บาทค่ะ". The message contains "ค่าห้อง" so rentAsked matched; the model's
+// due-date-change FLOW reply contained a year (≥ 500), which statesWrongRent
+// reads as a wrong rent; the guard then replaced the whole flow reply with a
+// rent quote. The fix gates every lookup-correction guard on the same
+// action-word defer list the templated-lookup layer uses.
+func TestActionMessagesBypassLookupGuards(t *testing.T) {
+	msg := "เลื่อนวันจ่ายค่าห้องเป็นวันที่11"
+	// Preconditions that MADE the bug: both must stay true, or this test
+	// stops guarding anything.
+	if !rentAsked(msg) {
+		t.Fatal("precondition lost: the message no longer reads as a rent ask — pick a new representative message")
+	}
+	flowReply := "รับเรื่องขอเลื่อนชำระบิลเดือนสิงหาคม 2569 เป็นวันที่ 11 ให้นะคะ รอเจ้าของหออนุมัติค่ะ"
+	if !statesWrongRent(flowReply, "310", 3000) {
+		t.Fatal("precondition lost: the flow reply's year no longer triggers statesWrongRent")
+	}
+	// THE FIX: the action message matches the defer list, so the guards skip.
+	if !tplDeferRe.MatchString(msg) {
+		t.Fatal("action message must match tplDeferRe so the lookup guards leave the flow reply alone")
+	}
+	// Other action phrasings that must also bypass the guards.
+	for _, m := range []string{
+		"แจ้งซ่อมประตูห้องน้ำ",
+		"ขอย้ายออกสิ้นเดือนนี้",
+		"ยกเลิกคำขอเลื่อนจ่าย",
+		"ขอเลื่อนจ่ายค่าเช่าได้ไหม",
+		"ขอเวลาจ่ายค่าห้องอีกหน่อย",
+	} {
+		if !tplDeferRe.MatchString(m) {
+			t.Errorf("%q is an action/flow message and must match the defer list", m)
+		}
+	}
+	// And plain lookups must NOT match the defer list — the guards still
+	// protect real rent/door-code questions.
+	for _, m := range []string{"ค่าห้องเดือนละเท่าไหร่", "ค่าเช่าเท่าไร", "รหัสประตูอะไร"} {
+		if tplDeferRe.MatchString(m) {
+			t.Errorf("%q is a plain lookup and must NOT match the defer list", m)
+		}
+	}
+}
