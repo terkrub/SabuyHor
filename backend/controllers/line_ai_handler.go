@@ -269,7 +269,7 @@ func (h *LineAIHandler) Handle(
 	// model's flow reply contains a year ≥ 500, and the rent guard would
 	// replace the whole flow with a rent quote (real production bug). Same
 	// defer list the templated-lookup layer uses.
-	actionMsg := tplDeferRe.MatchString(userMessage)
+	actionMsg := deferToModel(userMessage)
 
 	// Door-code correctness guard. The 30B model sometimes states a guessed
 	// code (commonly "1234") instead of the value get_my_room_info returned —
@@ -553,7 +553,14 @@ func confirmSuccessReply(tool string, res interface{}) string {
 	return "ดำเนินการให้เรียบร้อยแล้วค่ะ ✅"
 }
 
-func doorCodeAsked(msg string) bool { return doorCodeAskRe.MatchString(msg) }
+func doorCodeAsked(msg string) bool {
+	// "รหัสประตูรั้ว" asks for the FENCE-gate code — a building fact the room's
+	// backup code must never impersonate. Let the model handle it.
+	if strings.Contains(msg, "รั้ว") || strings.Contains(msg, "รัว") {
+		return false
+	}
+	return doorCodeAskRe.MatchString(msg)
+}
 func moveInAsked(msg string) bool   { return moveInAskRe.MatchString(msg) }
 func addressAsked(msg string) bool  { return addressAskRe.MatchString(msg) }
 

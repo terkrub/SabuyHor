@@ -34,12 +34,27 @@ var (
 	// Write/flow ACTION words → defer to the model (it owns the 2-step flows).
 	// Deliberately action-focused (not nouns like ประตู/แอร์/ครบกำหนด) so a
 	// "รหัสประตู" or "ครบกำหนดวันไหน" LOOKUP isn't mistaken for a flow.
-	tplDeferRe = regexp.MustCompile(
-		`ย้ายออก|ย้ายห้อง|คืนห้อง|เลิกเช่า|ไม่เช่าต่อ|ออกจากห้อง|` + // move-out
-			`เลื่อน|ขยายเวลา|ผ่อนผัน|ยืดเวลา|เลื่อนจ่าย|เลื่อนชำระ|ขอเวลา|จ่ายช้า|` + // due-date change
-			`แจ้งซ่อม|ซ่อม|เสีย|พัง|ชำรุด|รั่ว|ไม่ติด|ไม่เย็น|ไฟดับ|น้ำไม่ไหล|อุดตัน|เปิดไม่ได้|ปิดไม่ได้|ไม่ทำงาน|หลอดไฟ|` + // maintenance
-			`ยกเลิก|คำขอ|ประวัติ|อนุมัติ|ที่ส่งไป|เรื่องที่แจ้ง|ค้างอยู่|` + // requests/cancel/view
-			`คุยกับเจ้าของ|คุยกับคน|คนจริง|แอดมิน|มนุษย์|ผู้จัดการ|ไม่อยากคุยกับ|เปลี่ยนคน|ติดต่อเจ้าของ|ให้คนตอบ|พูดกับคน`) // handoff
+	tplDeferPattern = `ย้ายออก|ย้ายห้อง|คืนห้อง|เลิกเช่า|ไม่เช่าต่อ|ออกจากห้อง|` + // move-out
+		`เลื่อน|ขยายเวลา|ผ่อนผัน|ยืดเวลา|เลื่อนจ่าย|เลื่อนชำระ|ขอเวลา|จ่ายช้า|ขอจ่ายวันที่|` + // due-date change
+		`แจ้งซ่อม|ซ่อม|เสีย|พัง|ชำรุด|รั่ว|ไม่ติด|ไม่เย็น|ไฟดับ|น้ำไม่ไหล|อุดตัน|เปิดไม่ได้|ปิดไม่ได้|ไม่ทำงาน|หลอดไฟ|` + // maintenance
+		`ยกเลิก|คำขอ|ประวัติ|อนุมัติ|ที่ส่งไป|เรื่องที่แจ้ง|ค้างอยู่|` + // requests/cancel/view
+		`ต่อสัญญา|ตัน|` + // non-renewal ("ไม่ต่อสัญญา") + clogged ("ส้วมตัน") — over-defer is cheap
+		`คุยกับเจ้าของ|คุยกับคน|คนจริง|แอดมิน|มนุษย์|ผู้จัดการ|ผู้ดูแล|ไม่อยากคุยกับ|เปลี่ยนคน|ติดต่อเจ้าของ|ติดต่อผู้|ให้คนตอบ|พูดกับคน` // handoff
+	tplDeferRe = regexp.MustCompile(tplDeferPattern)
+	// Typo-tolerant companion: tenants type without tone marks (เลือน for
+	// เลื่อน, ยายออก for ย้ายออก), เเ for แ, and ํา for ำ. Both the pattern
+	// and the message are normalized the same way, so garbled action words
+	// still defer. Over-matching is cheap (the model is the default smart
+	// path); under-matching resurrects the guard-rewrite bug. `รั่ว` is
+	// EXCLUDED from the normalized form: stripped to `รัว` it hides inside
+	// everyday words like ครัว.
+	tplDeferNormRe = regexp.MustCompile(
+		strings.ReplaceAll(normalizeThaiTypos(tplDeferPattern), "|รัว", "") +
+			// Extra typo shapes tone-stripping alone can't derive: น้ำรั่ว fully
+			// stripped (the bare รัว is excluded — hides in ครัว — but the นำรัว
+			// compound is unambiguous), เลื่น (dropped อ), and แจ้งซ่ม-style
+			// vowel drops (แจงซ catches every ซ่อม mutation after stripping).
+			`|นำรัว|เลืน|แจงซ`)
 
 	tplDepositRe  = regexp.MustCompile(`มัดจำ|เงินประกัน|deposit`)
 	tplKeycardRe  = regexp.MustCompile(`คีย์การ์ด|คีการ์ด|key\s*card|กี่ใบ`)
@@ -57,6 +72,22 @@ var (
 // bahtF renders a (whole-baht) float with thousands separators.
 func bahtF(f float64) string { return commaInt(int64(f)) }
 
+// thaiTypoReplacer strips the characters Thai typists most often omit or
+// mis-key: tone marks (่ ้ ๊ ๋), the เเ-for-แ double vowel, and the
+// decomposed ํ+า for ำ. Applied to BOTH the defer pattern and the message —
+// never to value-lookup matchers (a template must not answer a garbled
+// question it might be misreading).
+var thaiTypoReplacer = strings.NewReplacer("่", "", "้", "", "๊", "", "๋", "", "เเ", "แ", "ํา", "ำ")
+
+func normalizeThaiTypos(s string) string { return thaiTypoReplacer.Replace(s) }
+
+// deferToModel reports whether the message is an action/flow message that
+// must bypass BOTH the templated lookups and the lookup-correction guards —
+// matching strictly first, then typo-normalized.
+func deferToModel(msg string) bool {
+	return tplDeferRe.MatchString(msg) || tplDeferNormRe.MatchString(normalizeThaiTypos(msg))
+}
+
 // templatedLookup returns a deterministic answer for a high-confidence lookup,
 // or ("", false) to defer to the LLM.
 func (h *LineAIHandler) templatedLookup(
@@ -65,7 +96,7 @@ func (h *LineAIHandler) templatedLookup(
 ) (string, bool) {
 	// Never hijack reasoning, follow-ups, writes, confirmations, or handoffs.
 	if tplReasoningRe.MatchString(msg) || tplFollowupRe.MatchString(strings.TrimSpace(msg)) ||
-		isConfirmWord(msg) || tplDeferRe.MatchString(msg) {
+		isConfirmWord(msg) || deferToModel(msg) {
 		return "", false
 	}
 	// Privacy: a question naming a DIFFERENT room number must go to the LLM so
