@@ -287,7 +287,7 @@ func (h *LineAIHandler) Handle(
 	// model's flow reply contains a year ≥ 500, and the rent guard would
 	// replace the whole flow with a rent quote (real production bug). Same
 	// defer list the templated-lookup layer uses.
-	actionMsg := deferToModel(userMessage)
+	actionMsg := lookupGuardsDisabled(userMessage)
 
 	// Door-code correctness guard. The 30B model sometimes states a guessed
 	// code (commonly "1234") instead of the value get_my_room_info returned —
@@ -398,7 +398,7 @@ var (
 	numericCodeRe = regexp.MustCompile(`\d{3,8}`)
 	rentAskRe     = regexp.MustCompile(`ค่าเช่า|ค่าห้อง|เช่าเดือนละ|เช่าเท่าไ`)
 	moveInAskRe   = regexp.MustCompile(`เข้าอยู่|เข้ามาอยู่|ย้ายเข้า|เข้าพัก|วันเข้า|เริ่มเช่า|เริ่มอยู่|moved?\s*in`)
-	addressAskRe  = regexp.MustCompile(`ที่อยู่|อยู่ที่ไหน|ตั้งอยู่|หออยู่|address|แผนที่`)
+	addressAskRe  = regexp.MustCompile(`ที่อยู่|อยู่ที่ไหน|ตั้งอยู่|หออยู่ที่ไหน|address|แผนที่`)
 	billWordRe    = regexp.MustCompile(`บิล|ใบแจ้งหนี้|ยอดรวม|รวมทั้ง`)
 	thbNumRe      = regexp.MustCompile(`[0-9][0-9,]{2,}`) // e.g. 101, 4000, 3,500
 	minChargeRe   = regexp.MustCompile(`ขั้นต่ำ\s*([0-9,]+)\s*บาท`)
@@ -579,8 +579,15 @@ func doorCodeAsked(msg string) bool {
 	}
 	return doorCodeAskRe.MatchString(msg)
 }
-func moveInAsked(msg string) bool   { return moveInAskRe.MatchString(msg) }
-func addressAsked(msg string) bool  { return addressAskRe.MatchString(msg) }
+func moveInAsked(msg string) bool { return moveInAskRe.MatchString(msg) }
+func addressAsked(msg string) bool {
+	// "ห้องที่อยู่ตอนนี้" = "the room I'm living in" — a rent phrasing, not an
+	// address ask; and "เจ้าของหออยู่ไหม" asks if the OWNER is around.
+	if strings.Contains(msg, "ห้องที่อยู่") || strings.Contains(msg, "อยู่ไหม") {
+		return false
+	}
+	return addressAskRe.MatchString(msg)
+}
 
 // mentionsOtherRoom reports whether the message names a room number other than
 // the tenant's own — used to stop the room-fact guards from injecting the bound
