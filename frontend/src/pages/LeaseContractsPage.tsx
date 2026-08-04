@@ -3,6 +3,7 @@ import {
   DownloadOutlined,
   EyeOutlined,
   PlusOutlined,
+  SearchOutlined,
   SendOutlined,
   StopOutlined,
 } from '@ant-design/icons'
@@ -33,6 +34,7 @@ import {
   type LeaseContract,
 } from '../lib/leaseContract'
 import { lineUsersApi, type LineUser } from '../lib/lineSettings'
+import { matchesRoomSearch } from '../lib/roomSearch'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { THAI_DATE_PICKER_FORMAT, thaiBuddhistPickerLocale } from '../lib/thaiDatePicker'
 
@@ -57,6 +59,7 @@ export function LeaseContractsPage() {
   const [lineUsers, setLineUsers] = useState<LineUser[]>([])
   const [loading, setLoading] = useState(true)
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [search, setSearch] = useState('')
 
   // Issue-modal state
   const [issueOpen, setIssueOpen] = useState(false)
@@ -122,10 +125,15 @@ export function LeaseContractsPage() {
     return m
   }, [roomList])
 
-  const filtered = useMemo(() => {
-    if (statusFilter === 'all') return contracts
-    return contracts.filter((c) => c.status === statusFilter)
-  }, [contracts, statusFilter])
+  const filtered = useMemo(
+    () =>
+      contracts.filter(
+        (c) =>
+          (statusFilter === 'all' || c.status === statusFilter) &&
+          matchesRoomSearch(search, c.roomNumber, c.tenantName, c.tenantPhone, c.contractNumber),
+      ),
+    [contracts, statusFilter, search],
+  )
 
   // Prefill the issue modal whenever a room is picked.
   function pickIssueRoom(roomId: string) {
@@ -412,7 +420,7 @@ export function LeaseContractsPage() {
         </Button>
       </div>
 
-      <div className="mb-3">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
         <Segmented
           value={statusFilter}
           onChange={(v) => setStatusFilter(String(v))}
@@ -423,6 +431,15 @@ export function LeaseContractsPage() {
             { label: 'เซ็นแล้ว', value: 'signed' },
             { label: 'ยกเลิก', value: 'cancelled' },
           ]}
+        />
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
         />
       </div>
 

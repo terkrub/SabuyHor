@@ -2,6 +2,7 @@ import {
   CheckOutlined,
   CloseOutlined,
   FileSearchOutlined,
+  SearchOutlined,
 } from '@ant-design/icons'
 import {
   App as AntApp,
@@ -19,6 +20,7 @@ import {
 } from 'antd'
 import { useEffect, useState } from 'react'
 import { useApartmentCtx } from '../lib/layoutCtx'
+import { matchesRoomSearch } from '../lib/roomSearch'
 import {
   slipReviewApi,
   type SlipReviewFilter,
@@ -116,6 +118,7 @@ export function SlipReviewPage() {
   const apartmentId = apartment?.id ?? ''
 
   const [filter, setFilter] = useState<SlipReviewFilter>('pending')
+  const [search, setSearch] = useState('')
   const [data, setData] = useState<{ key: string; items: SlipReviewItem[] } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
@@ -151,6 +154,15 @@ export function SlipReviewPage() {
   const loading = !data || data.key !== loadKey
   const items = loading ? null : data.items
   const pendingCount = filter === 'pending' ? items?.length ?? 0 : 0
+  const filteredItems =
+    items?.filter((slip) =>
+      matchesRoomSearch(
+        search,
+        slip.roomNumber,
+        slip.tenantName,
+        ...slip.pendingBills.map((b) => b.billNumber),
+      ),
+    ) ?? null
 
   function openApprove(slip: SlipReviewItem) {
     // Pre-select the bill whose expected total matches the slip amount.
@@ -208,34 +220,47 @@ export function SlipReviewPage() {
         </Paragraph>
       </div>
 
-      <Segmented<SlipReviewFilter>
-        value={filter}
-        onChange={(v) => setFilter(v)}
-        options={[
-          { label: `รอตรวจสอบ${pendingCount ? ` (${pendingCount})` : ''}`, value: 'pending' },
-          { label: 'ดำเนินการแล้ว', value: 'resolved' },
-          { label: 'ทั้งหมด', value: 'all' },
-        ]}
-      />
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <Segmented<SlipReviewFilter>
+          value={filter}
+          onChange={(v) => setFilter(v)}
+          options={[
+            { label: `รอตรวจสอบ${pendingCount ? ` (${pendingCount})` : ''}`, value: 'pending' },
+            { label: 'ดำเนินการแล้ว', value: 'resolved' },
+            { label: 'ทั้งหมด', value: 'all' },
+          ]}
+        />
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเลขที่บิล"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
+        />
+      </div>
 
-      {items === null ? (
+      {filteredItems === null ? (
         <Card className="border-slate-200">
           <Skeleton active avatar paragraph={{ rows: 3 }} />
         </Card>
-      ) : items.length === 0 ? (
+      ) : filteredItems.length === 0 ? (
         <Card className="border-slate-200">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
-              filter === 'pending'
-                ? 'ไม่มีสลิปที่รอตรวจสอบ — ระบบจัดการให้อัตโนมัติทั้งหมด 🎉'
-                : 'ไม่มีรายการ'
+              search.trim()
+                ? 'ไม่พบสลิปที่ค้นหา'
+                : filter === 'pending'
+                  ? 'ไม่มีสลิปที่รอตรวจสอบ — ระบบจัดการให้อัตโนมัติทั้งหมด 🎉'
+                  : 'ไม่มีรายการ'
             }
           />
         </Card>
       ) : (
         <div className="space-y-4">
-          {items.map((slip) => {
+          {filteredItems.map((slip) => {
             const meta = STATUS_META[slip.status]
             const isPending = PENDING_STATUSES.includes(slip.status)
             return (

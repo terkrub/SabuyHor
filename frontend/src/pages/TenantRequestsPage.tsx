@@ -5,6 +5,7 @@ import {
   InboxOutlined,
   LogoutOutlined,
   SafetyOutlined,
+  SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
 import {
@@ -30,6 +31,7 @@ import {
 } from '../lib/dueDateRequests'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
 import { maintenanceRequestsApi } from '../lib/maintenanceRequests'
+import { matchesRoomSearch } from '../lib/roomSearch'
 import { MoveOutRequestsPage } from './MoveOutRequestsPage'
 import { MaintenanceRequestsView } from './MaintenanceRequestsView'
 
@@ -59,6 +61,7 @@ function DueDateRequestsView() {
   const apartmentId = apartment?.id ?? ''
 
   const [filter, setFilter] = useState<DueDateStatusFilter>('pending')
+  const [search, setSearch] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [data, setData] = useState<{ key: string; items: DueDateChangeRequest[] } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -86,6 +89,10 @@ function DueDateRequestsView() {
   const loading = !data || data.key !== loadKey
   const items = loading ? null : data.items
   const pendingCount = filter === 'pending' ? items?.length ?? 0 : 0
+  const filtered =
+    items?.filter((req) =>
+      matchesRoomSearch(search, req.roomNumber, req.tenantName, req.tenantPhone),
+    ) ?? null
 
   function approve(req: DueDateChangeRequest) {
     Modal.confirm({
@@ -124,35 +131,48 @@ function DueDateRequestsView() {
 
   return (
     <div className="space-y-4">
-      <Segmented<DueDateStatusFilter>
-        value={filter}
-        onChange={(v) => setFilter(v)}
-        options={[
-          { label: `รออนุมัติ${pendingCount ? ` (${pendingCount})` : ''}`, value: 'pending' },
-          { label: 'อนุมัติแล้ว', value: 'approved' },
-          { label: 'ปฏิเสธ', value: 'rejected' },
-          { label: 'ทั้งหมด', value: 'all' },
-        ]}
-      />
+      <div className="flex flex-wrap items-center gap-3">
+        <Segmented<DueDateStatusFilter>
+          value={filter}
+          onChange={(v) => setFilter(v)}
+          options={[
+            { label: `รออนุมัติ${pendingCount ? ` (${pendingCount})` : ''}`, value: 'pending' },
+            { label: 'อนุมัติแล้ว', value: 'approved' },
+            { label: 'ปฏิเสธ', value: 'rejected' },
+            { label: 'ทั้งหมด', value: 'all' },
+          ]}
+        />
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
+        />
+      </div>
 
-      {items === null ? (
+      {filtered === null ? (
         <Card className="border-slate-200">
           <Skeleton active paragraph={{ rows: 3 }} />
         </Card>
-      ) : items.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <Card className="border-slate-200">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
-              filter === 'pending'
-                ? 'ไม่มีคำขอเลื่อนวันชำระที่รออนุมัติ'
-                : 'ไม่มีรายการ'
+              search.trim()
+                ? 'ไม่พบรายการที่ตรงกับคำค้นหา'
+                : filter === 'pending'
+                  ? 'ไม่มีคำขอเลื่อนวันชำระที่รออนุมัติ'
+                  : 'ไม่มีรายการ'
             }
           />
         </Card>
       ) : (
         <div className="space-y-4">
-          {items.map((req) => {
+          {filtered.map((req) => {
             const meta = DD_STATUS[req.status]
             return (
               <Card key={req.id} className="border-slate-200 shadow-sm" styles={{ body: { padding: 16 } }}>

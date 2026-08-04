@@ -4,6 +4,7 @@ import {
   HomeOutlined,
   PhoneOutlined,
   PictureOutlined,
+  SearchOutlined,
   ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons'
@@ -32,6 +33,7 @@ import {
   type MaintenanceStatus,
   type MaintenanceStatusFilter,
 } from '../lib/maintenanceRequests'
+import { matchesRoomSearch } from '../lib/roomSearch'
 
 const { Paragraph, Text } = Typography
 
@@ -114,6 +116,7 @@ export function MaintenanceRequestsView() {
   const isMobile = screens.md === false
 
   const [statusFilter, setStatusFilter] = useState<MaintenanceStatusFilter>('pending')
+  const [search, setSearch] = useState('')
   // Keyed-load pattern: the effect only setStates inside an async callback,
   // and refresh() just bumps a counter — keeps the set-state-in-effect rule
   // happy. `items` is null (loading) until the fetch for the current key lands.
@@ -157,6 +160,13 @@ export function MaintenanceRequestsView() {
     }
     return c
   }, [items])
+
+  const filtered = useMemo(
+    () =>
+      items?.filter((r) => matchesRoomSearch(search, r.roomNumber, r.tenantName, r.tenantPhone)) ??
+      null,
+    [items, search],
+  )
 
   async function changeStatus(
     req: MaintenanceRequest,
@@ -325,7 +335,7 @@ export function MaintenanceRequestsView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-end gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Segmented<MaintenanceStatusFilter>
           value={statusFilter}
           onChange={(v) => setStatusFilter(v)}
@@ -337,25 +347,36 @@ export function MaintenanceRequestsView() {
             { label: 'ทั้งหมด', value: 'all' },
           ]}
         />
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
+        />
       </div>
 
-      {items === null ? (
+      {filtered === null ? (
         <Card className="border-sky-900/10">
           <Skeleton active paragraph={{ rows: 5 }} />
         </Card>
-      ) : items.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <Card className="border-sky-900/10">
           <Empty
             description={
-              statusFilter === 'pending'
-                ? '🎉 ไม่มีรายการแจ้งซ่อมที่รอรับเรื่อง'
-                : 'ไม่มีรายการในสถานะนี้'
+              search.trim()
+                ? 'ไม่พบรายการที่ตรงกับคำค้นหา'
+                : statusFilter === 'pending'
+                  ? '🎉 ไม่มีรายการแจ้งซ่อมที่รอรับเรื่อง'
+                  : 'ไม่มีรายการในสถานะนี้'
             }
           />
         </Card>
       ) : isMobile ? (
         <div className="space-y-3">
-          {items.map((r) => {
+          {filtered.map((r) => {
             const cfg = STATUS_TAG[r.status]
             return (
               <Card key={r.id} size="small" className="border-sky-900/10" styles={{ body: { padding: 14 } }}>
@@ -408,7 +429,7 @@ export function MaintenanceRequestsView() {
       ) : (
         <Card className="border-sky-900/10">
           <Table<MaintenanceRequest>
-            dataSource={items}
+            dataSource={filtered}
             columns={columns}
             rowKey="id"
             size="middle"

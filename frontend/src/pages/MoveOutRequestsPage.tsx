@@ -4,6 +4,7 @@ import {
   HomeOutlined,
   LogoutOutlined,
   PhoneOutlined,
+  SearchOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import {
@@ -30,6 +31,7 @@ import {
   type MoveOutRequest,
   type MoveOutRequestStatus,
 } from '../lib/moveOutRequests'
+import { matchesRoomSearch } from '../lib/roomSearch'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -51,6 +53,7 @@ export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boole
 
   const [items, setItems] = useState<MoveOutRequest[] | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('pending')
+  const [search, setSearch] = useState('')
 
   const refresh = useCallback(async () => {
     if (!apartmentId) return
@@ -100,6 +103,13 @@ export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boole
     }
     return c
   }, [items])
+
+  const filtered = useMemo(
+    () =>
+      items?.filter((r) => matchesRoomSearch(search, r.roomNumber, r.tenantName, r.tenantPhone)) ??
+      null,
+    [items, search],
+  )
 
   async function handleDecision(req: MoveOutRequest, approve: boolean) {
     let note = ''
@@ -234,18 +244,18 @@ export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boole
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        {!hideHeader && (
-          <div>
-            <Title level={3} className="!mb-1">
-              <LogoutOutlined className="mr-2 text-rose-600" />
-              คำขอย้ายออก
-            </Title>
-            <Paragraph className="!mb-0 text-slate-600">
-              คำขอที่ผู้เช่าส่งผ่าน LINE — ตรวจสอบแล้วอนุมัติหรือปฏิเสธ การอนุมัติจะอัปเดตวันย้ายออกของห้องโดยอัตโนมัติ
-            </Paragraph>
-          </div>
-        )}
+      {!hideHeader && (
+        <div>
+          <Title level={3} className="!mb-1">
+            <LogoutOutlined className="mr-2 text-rose-600" />
+            คำขอย้ายออก
+          </Title>
+          <Paragraph className="!mb-0 text-slate-600">
+            คำขอที่ผู้เช่าส่งผ่าน LINE — ตรวจสอบแล้วอนุมัติหรือปฏิเสธ การอนุมัติจะอัปเดตวันย้ายออกของห้องโดยอัตโนมัติ
+          </Paragraph>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
         <Segmented<StatusFilter>
           value={statusFilter}
           onChange={(v) => setStatusFilter(v)}
@@ -257,25 +267,36 @@ export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boole
             { label: 'ทั้งหมด', value: 'all' },
           ]}
         />
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
+        />
       </div>
 
-      {items === null ? (
+      {filtered === null ? (
         <Card className="border-sky-900/10">
           <Skeleton active paragraph={{ rows: 5 }} />
         </Card>
-      ) : items.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <Card className="border-sky-900/10">
           <Empty
             description={
-              statusFilter === 'pending'
-                ? '🎉 ไม่มีคำขอย้ายออกที่รออนุมัติ'
-                : 'ไม่มีคำขอในสถานะนี้'
+              search.trim()
+                ? 'ไม่พบคำขอที่ตรงกับคำค้นหา'
+                : statusFilter === 'pending'
+                  ? '🎉 ไม่มีคำขอย้ายออกที่รออนุมัติ'
+                  : 'ไม่มีคำขอในสถานะนี้'
             }
           />
         </Card>
       ) : isMobile ? (
         <div className="space-y-3">
-          {items.map((r) => {
+          {filtered.map((r) => {
             const cfg = STATUS_TAG[r.status]
             return (
               <Card
@@ -353,7 +374,7 @@ export function MoveOutRequestsPage({ hideHeader = false }: { hideHeader?: boole
       ) : (
         <Card className="border-sky-900/10">
           <Table<MoveOutRequest>
-            dataSource={items}
+            dataSource={filtered}
             columns={columns}
             rowKey="id"
             size="middle"

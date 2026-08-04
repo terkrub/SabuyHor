@@ -12,6 +12,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
+  SearchOutlined,
   SendOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
@@ -24,6 +25,7 @@ import {
   Dropdown,
   Empty,
   Grid,
+  Input,
   Modal,
   Segmented,
   Select,
@@ -58,6 +60,7 @@ import {
   type Reservation,
   type ReservationStatus,
 } from '../lib/reservationTemplate'
+import { matchesRoomSearch } from '../lib/roomSearch'
 
 const { Title, Text } = Typography
 
@@ -176,6 +179,7 @@ export function BillHistoryPage() {
   const isMobile = screens.md === false
 
   const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn' | 'moveOut'>('monthly')
+  const [search, setSearch] = useState('')
   const [year, setYear] = useState(dayjs().year())
   // Default to the current calendar month so owners see the bills they
   // most likely care about. Clearing the filter (the X button on the Select)
@@ -293,6 +297,31 @@ export function BillHistoryPage() {
   const monthOptions = useMemo(
     () => THAI_MONTHS.slice(1).map((label, i) => ({ value: i + 1, label })),
     [],
+  )
+
+  // Room search applies to all four tabs. Tab-label counts stay on the
+  // unfiltered lists (same convention as the rooms page's stat cards).
+  const searchedBills = useMemo(
+    () => bills.filter((b) => matchesRoomSearch(search, b.roomNumber, b.tenantName)),
+    [bills, search],
+  )
+  const searchedReservations = useMemo(
+    () =>
+      reservations.filter((r) =>
+        matchesRoomSearch(search, r.roomNumber, r.prospectName, r.prospectPhone),
+      ),
+    [reservations, search],
+  )
+  const searchedMoveInBills = useMemo(
+    () => moveInBills.filter((b) => matchesRoomSearch(search, b.roomNumber, b.tenantName)),
+    [moveInBills, search],
+  )
+  const searchedMoveOutBills = useMemo(
+    () =>
+      moveOutBills.filter((b) =>
+        matchesRoomSearch(search, b.roomNumber, b.tenantName, b.tenantPhone),
+      ),
+    [moveOutBills, search],
   )
 
   function billToGeneratedBill(bill: Bill): GeneratedBill {
@@ -1357,6 +1386,15 @@ export function BillHistoryPage() {
         </div>
 
         <Card className="!rounded-xl !border-slate-200">
+          <Input
+            allowClear
+            prefix={<SearchOutlined className="text-slate-400" />}
+            placeholder="ค้นหาห้อง ชื่อผู้เช่า หรือเบอร์โทร"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="!mb-3 max-w-md"
+            aria-label="ค้นหาห้อง"
+          />
           <Tabs
             activeKey={tab}
             onChange={(k) => setTab(k as typeof tab)}
@@ -1366,14 +1404,14 @@ export function BillHistoryPage() {
                 label: <span><FormOutlined /> สัญญาจอง ({reservations.length})</span>,
                 children: reservationsLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
-                ) : reservations.length === 0 ? (
+                ) : searchedReservations.length === 0 ? (
                   // Same friendly empty state on both desktop and mobile.
-                  renderReservationCards(reservations)
+                  renderReservationCards(searchedReservations)
                 ) : isMobile ? (
-                  renderReservationCards(reservations)
+                  renderReservationCards(searchedReservations)
                 ) : (
                   <Table
-                    dataSource={reservations}
+                    dataSource={searchedReservations}
                     columns={reservationColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
@@ -1386,13 +1424,13 @@ export function BillHistoryPage() {
                 label: <span><LoginOutlined /> บิลแรกเข้า ({moveInBills.length})</span>,
                 children: moveInLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
-                ) : moveInBills.length === 0 ? (
-                  renderMoveInCards(moveInBills)
+                ) : searchedMoveInBills.length === 0 ? (
+                  renderMoveInCards(searchedMoveInBills)
                 ) : isMobile ? (
-                  renderMoveInCards(moveInBills)
+                  renderMoveInCards(searchedMoveInBills)
                 ) : (
                   <Table
-                    dataSource={moveInBills}
+                    dataSource={searchedMoveInBills}
                     columns={moveInColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
@@ -1406,13 +1444,13 @@ export function BillHistoryPage() {
                 label: <span><LogoutOutlined /> บิลย้ายออก ({moveOutBills.length})</span>,
                 children: moveOutLoading ? (
                   <div className="flex justify-center py-12"><Spin size="large" /></div>
-                ) : moveOutBills.length === 0 ? (
-                  renderMoveOutCards(moveOutBills)
+                ) : searchedMoveOutBills.length === 0 ? (
+                  renderMoveOutCards(searchedMoveOutBills)
                 ) : isMobile ? (
-                  renderMoveOutCards(moveOutBills)
+                  renderMoveOutCards(searchedMoveOutBills)
                 ) : (
                   <Table
-                    dataSource={moveOutBills}
+                    dataSource={searchedMoveOutBills}
                     columns={moveOutColumns}
                     rowKey="id"
                     pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} รายการ` }}
@@ -1434,8 +1472,8 @@ export function BillHistoryPage() {
                   const voidCount = bills.filter((b) => b.status === 'void').length
                   const filteredBills =
                     statusFilter === 'all'
-                      ? bills
-                      : bills.filter((b) => b.status === statusFilter)
+                      ? searchedBills
+                      : searchedBills.filter((b) => b.status === statusFilter)
                   return (
                     // Filters live INSIDE the monthly tab so it's obvious
                     // they only affect monthly bills (reservations + move-in

@@ -5,6 +5,7 @@ import {
   NotificationOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  SearchOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import {
@@ -32,6 +33,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { OwnerLineLinkCard } from '../components/OwnerLineLinkCard'
 import { apartments } from '../lib/apartments'
 import { lineSendApi, lineSettingsApi, lineUsersApi, type LineUser } from '../lib/lineSettings'
+import { matchesRoomSearch } from '../lib/roomSearch'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 
 const { Title, Text } = Typography
@@ -46,6 +48,7 @@ export function LineUsersPage() {
   const [users, setUsers] = useState<LineUser[]>([])
   const [roomsByID, setRoomsByID] = useState<Record<string, Room>>({})
   const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
 
   const [broadcastOpen, setBroadcastOpen] = useState(false)
   const [broadcastText, setBroadcastText] = useState('')
@@ -92,6 +95,15 @@ export function LineUsersPage() {
   }, [apartmentId, message, navigate])
 
   const linkedCount = useMemo(() => users.filter((u) => u.roomId).length, [users])
+
+  const filteredUsers = useMemo(
+    () =>
+      users.filter((u) => {
+        const room = u.roomId ? roomsByID[u.roomId] : null
+        return matchesRoomSearch(search, room?.number, u.displayName, room?.tenantName)
+      }),
+    [users, roomsByID, search],
+  )
 
   async function handleUnlink(u: LineUser) {
     const room = u.roomId ? roomsByID[u.roomId] : null
@@ -376,18 +388,30 @@ export function LineUsersPage() {
         />
       )}
 
+      {!loading && users.length > 0 && (
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="text-slate-400" />}
+          placeholder="ค้นหาห้อง ชื่อ LINE หรือชื่อผู้เช่า"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-md"
+          aria-label="ค้นหาห้อง"
+        />
+      )}
+
       {isMobile ? (
         loading ? (
           <Card className="border-sky-900/10">
             <div className="flex justify-center py-12"><Spin size="large" /></div>
           </Card>
-        ) : users.length === 0 ? (
+        ) : filteredUsers.length === 0 ? (
           <Card className="border-sky-900/10">
-            <Empty description="ยังไม่มีผู้ใช้ LINE" />
+            <Empty description={search.trim() ? 'ไม่พบผู้ใช้ที่ค้นหา' : 'ยังไม่มีผู้ใช้ LINE'} />
           </Card>
         ) : (
           <div className="space-y-3">
-            {users.map((u) => {
+            {filteredUsers.map((u) => {
               const room = u.roomId ? roomsByID[u.roomId] : null
               return (
                 <Card
@@ -520,7 +544,7 @@ export function LineUsersPage() {
             <div className="flex justify-center py-12"><Spin size="large" /></div>
           ) : (
             <Table
-              dataSource={users}
+              dataSource={filteredUsers}
               columns={columns}
               rowKey="id"
               pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `ทั้งหมด ${t} ผู้ใช้` }}
@@ -528,7 +552,7 @@ export function LineUsersPage() {
               // than the fixed columns alone, which crushed the room column and
               // broke Thai names one glyph per line.
               scroll={{ x: 1140 }}
-              locale={{ emptyText: 'ยังไม่มีผู้ใช้ LINE' }}
+              locale={{ emptyText: search.trim() ? 'ไม่พบผู้ใช้ที่ค้นหา' : 'ยังไม่มีผู้ใช้ LINE' }}
             />
           )}
         </Card>
