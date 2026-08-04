@@ -94,7 +94,7 @@ func (h *LineAIHandler) Handle(
 	user, err := h.Users.Get(ctx, apartmentID, lineUserID)
 	if err != nil || user == nil || user.RoomID == nil {
 		return "ดูเหมือนว่าคุณยังไม่ได้เชื่อม LINE กับห้องพักเลยค่ะ 🔗\n" +
-			"กรุณาขอรหัส 6 หลักจากเจ้าของหอ แล้วพิมพ์เข้ามาในแชทนี้เพื่อเชื่อมก่อนนะคะ", nil
+			"กรุณาดูรหัส 6 หลักจากSMSที่ได้รับ แล้วพิมพ์เข้ามาในแชทนี้เพื่อเชื่อมก่อนนะคะ", nil
 	}
 
 	room, err := h.Rooms.GetOwned(ctx, ownerID, *user.RoomID)
