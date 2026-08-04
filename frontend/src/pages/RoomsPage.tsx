@@ -346,8 +346,8 @@ export function RoomsPage() {
         const queued = reservationsByRoom[record.id]
         const queueOverdue = queued
           ? !!record.tenantName.trim() &&
-            !!queued.moveInTargetDate &&
-            dayjs(queued.moveInTargetDate).isBefore(dayjs(), 'day')
+          !!queued.moveInTargetDate &&
+          dayjs(queued.moveInTargetDate).isBefore(dayjs(), 'day')
           : false
         return (
           <div className="leading-tight">
@@ -468,7 +468,7 @@ export function RoomsPage() {
           items.push({
             key: 'move-in-now',
             icon: <LoginOutlined />,
-            label: 'ให้เช่าทันที (ไม่ออกบิล)',
+            label: 'ให้เช่าทันที (ออกบิลแรกเข้า)',
             onClick: () => setMovingInRoom(record),
           })
         }
@@ -533,34 +533,34 @@ export function RoomsPage() {
             <Paragraph className="!mb-0 text-slate-600">
               จัดการรายชื่อห้องและผู้เช่าภายในหอพักของคุณ
             </Paragraph>
-              {/* LINE bot health pill — click to navigate to settings.
+            {/* LINE bot health pill — click to navigate to settings.
                   Three states: green (live), amber (configured but
                   disabled), gray (not configured yet). Hidden until the
                   status fetch completes so the layout doesn't flicker. */}
-              {lineStatus && (
-                <Tag
-                  color={
-                    !lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
-                      ? 'default'
-                      : lineStatus.enabled
-                        ? 'green'
-                        : 'gold'
-                  }
-                  className="!cursor-pointer !m-0"
-                  onClick={() => navigate(`/apartments/${apartmentId}/line-settings`)}
-                  title="คลิกเพื่อไปตั้งค่า LINE"
-                >
-                  <span className="mr-1">●</span>
-                  LINE:{' '}
-                  {!lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
-                    ? 'ยังไม่ได้ตั้งค่า'
+            {lineStatus && (
+              <Tag
+                color={
+                  !lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
+                    ? 'default'
                     : lineStatus.enabled
-                      ? 'พร้อมใช้งาน'
-                      : 'ตั้งค่าแล้ว (ปิดอยู่)'}
-                </Tag>
-              )}
-            </div>
+                      ? 'green'
+                      : 'gold'
+                }
+                className="!cursor-pointer !m-0"
+                onClick={() => navigate(`/apartments/${apartmentId}/line-settings`)}
+                title="คลิกเพื่อไปตั้งค่า LINE"
+              >
+                <span className="mr-1">●</span>
+                LINE:{' '}
+                {!lineStatus.hasAccessToken || !lineStatus.hasChannelSecret
+                  ? 'ยังไม่ได้ตั้งค่า'
+                  : lineStatus.enabled
+                    ? 'พร้อมใช้งาน'
+                    : 'ตั้งค่าแล้ว (ปิดอยู่)'}
+              </Tag>
+            )}
           </div>
+        </div>
         <Space wrap>
           {/* Tenant requests inbox — prominent bell with red badge when
               there are items to review. Always visible, both desktop and
@@ -900,242 +900,241 @@ export function RoomsPage() {
           ) : isMobile ? (
             <div className="space-y-3">
               {filteredItems.map((record) => {
-            const s = statusOf(record)
-            const queued = reservationsByRoom[record.id]
-            const queueOverdue = !!(
-              queued &&
-              record.tenantName.trim() !== '' &&
-              queued.moveInTargetDate &&
-              dayjs(queued.moveInTargetDate).isBefore(dayjs(), 'day')
-            )
+                const s = statusOf(record)
+                const queued = reservationsByRoom[record.id]
+                const queueOverdue = !!(
+                  queued &&
+                  record.tenantName.trim() !== '' &&
+                  queued.moveInTargetDate &&
+                  dayjs(queued.moveInTargetDate).isBefore(dayjs(), 'day')
+                )
 
-            // Kebab menu items: state-dependent danger actions first, then
-            // always-present link/edit/delete.
-            const kebabItems: Array<
-              | { key: string; label: ReactNode; danger?: boolean; onClick: () => void }
-              | { type: 'divider' }
-            > = []
-            if (s === 'reserved' || s === 'occupiedQueued') {
-              kebabItems.push({
-                key: 'cancel-reservation',
-                label: 'ยกเลิกจอง',
-                danger: true,
-                onClick: () => handleCancelReservation(record),
-              })
-              kebabItems.push({ type: 'divider' })
-            }
-            if (s === 'occupied') {
-              kebabItems.push({
-                key: 'move-in-now',
-                label: 'ให้เช่าทันที (ไม่ออกบิล)',
-                onClick: () => setMovingInRoom(record),
-              })
-              kebabItems.push({ type: 'divider' })
-            }
-            if (s === 'occupied' || s === 'occupiedQueued') {
-              kebabItems.push({
-                key: 'move-out',
-                label: 'ย้ายออก / คืนเงินประกัน',
-                danger: true,
-                onClick: () => setMovingOutRoom(record),
-              })
-              kebabItems.push({ type: 'divider' })
-            }
-            kebabItems.push({
-              key: 'line-link',
-              label: <span><span className="mr-2 text-[#06c755]">●</span>เชื่อม LINE</span>,
-              onClick: () => setLineLinkRoom(record),
-            })
-            kebabItems.push({
-              key: 'edit',
-              label: 'แก้ไขข้อมูลห้อง',
-              onClick: () => setEditing(record),
-            })
-            kebabItems.push({
-              key: 'delete',
-              label: 'ลบห้อง',
-              danger: true,
-              onClick: () => confirmDelete(record),
-            })
+                // Kebab menu items: state-dependent danger actions first, then
+                // always-present link/edit/delete.
+                const kebabItems: Array<
+                  | { key: string; label: ReactNode; danger?: boolean; onClick: () => void }
+                  | { type: 'divider' }
+                > = []
+                if (s === 'reserved' || s === 'occupiedQueued') {
+                  kebabItems.push({
+                    key: 'cancel-reservation',
+                    label: 'ยกเลิกจอง',
+                    danger: true,
+                    onClick: () => handleCancelReservation(record),
+                  })
+                  kebabItems.push({ type: 'divider' })
+                }
+                if (s === 'occupied') {
+                  kebabItems.push({
+                    key: 'move-in-now',
+                    label: 'ให้เช่าทันที (ออกบิลแรกเข้า)',
+                    onClick: () => setMovingInRoom(record),
+                  })
+                  kebabItems.push({ type: 'divider' })
+                }
+                if (s === 'occupied' || s === 'occupiedQueued') {
+                  kebabItems.push({
+                    key: 'move-out',
+                    label: 'ย้ายออก / คืนเงินประกัน',
+                    danger: true,
+                    onClick: () => setMovingOutRoom(record),
+                  })
+                  kebabItems.push({ type: 'divider' })
+                }
+                kebabItems.push({
+                  key: 'line-link',
+                  label: <span><span className="mr-2 text-[#06c755]">●</span>เชื่อม LINE</span>,
+                  onClick: () => setLineLinkRoom(record),
+                })
+                kebabItems.push({
+                  key: 'edit',
+                  label: 'แก้ไขข้อมูลห้อง',
+                  onClick: () => setEditing(record),
+                })
+                kebabItems.push({
+                  key: 'delete',
+                  label: 'ลบห้อง',
+                  danger: true,
+                  onClick: () => confirmDelete(record),
+                })
 
-            return (
-              <Card
-                key={record.id}
-                size="small"
-                className="border-sky-900/10"
-                styles={{ body: { padding: 14 } }}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-lg font-bold text-slate-800">
-                        {record.number}
-                      </span>
-                      {s === 'occupied' && <Tag color="geekblue">มีผู้เช่า</Tag>}
-                      {s === 'occupiedQueued' && (
-                        <>
-                          <Tag color="geekblue">มีผู้เช่า</Tag>
-                          <Tag color="purple">📅 จองล่วงหน้า</Tag>
-                        </>
-                      )}
-                      {s === 'reserved' && <Tag color="orange">จองแล้ว</Tag>}
-                      {s === 'vacant' && <Tag color="default">ว่าง</Tag>}
+                return (
+                  <Card
+                    key={record.id}
+                    size="small"
+                    className="border-sky-900/10"
+                    styles={{ body: { padding: 14 } }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-lg font-bold text-slate-800">
+                            {record.number}
+                          </span>
+                          {s === 'occupied' && <Tag color="geekblue">มีผู้เช่า</Tag>}
+                          {s === 'occupiedQueued' && (
+                            <>
+                              <Tag color="geekblue">มีผู้เช่า</Tag>
+                              <Tag color="purple">📅 จองล่วงหน้า</Tag>
+                            </>
+                          )}
+                          {s === 'reserved' && <Tag color="orange">จองแล้ว</Tag>}
+                          {s === 'vacant' && <Tag color="default">ว่าง</Tag>}
+                        </div>
+                        {record.tenantName && (
+                          <div className="mt-1.5 truncate text-base text-slate-700">
+                            {record.tenantName}
+                          </div>
+                        )}
+                        {record.tenantPhone && (
+                          <a
+                            href={`tel:${record.tenantPhone}`}
+                            className="text-sm text-slate-500"
+                          >
+                            📞 {record.tenantPhone}
+                          </a>
+                        )}
+                      </div>
+                      <Dropdown
+                        menu={{ items: kebabItems }}
+                        trigger={['click']}
+                        placement="bottomRight"
+                      >
+                        <Button type="text" icon={<MoreOutlined />} />
+                      </Dropdown>
                     </div>
-                    {record.tenantName && (
-                      <div className="mt-1.5 truncate text-base text-slate-700">
-                        {record.tenantName}
+
+                    {queued && record.tenantName.trim() !== '' && (
+                      <div
+                        className={`mt-2 rounded px-2 py-1.5 text-xs ${queueOverdue
+                          ? 'bg-red-50 text-red-700'
+                          : 'bg-purple-50 text-purple-700'
+                          }`}
+                      >
+                        📅 คิวต่อไป: <strong>{queued.prospectName}</strong>
+                        {queued.moveInTargetDate && (
+                          <> · เข้า {formatDate(queued.moveInTargetDate)}</>
+                        )}
+                        {queueOverdue && (
+                          <span className="ml-1 font-semibold">(เลยกำหนด)</span>
+                        )}
                       </div>
                     )}
-                    {record.tenantPhone && (
-                      <a
-                        href={`tel:${record.tenantPhone}`}
-                        className="text-sm text-slate-500"
-                      >
-                        📞 {record.tenantPhone}
-                      </a>
-                    )}
-                  </div>
-                  <Dropdown
-                    menu={{ items: kebabItems }}
-                    trigger={['click']}
-                    placement="bottomRight"
-                  >
-                    <Button type="text" icon={<MoreOutlined />} />
-                  </Dropdown>
-                </div>
 
-                {queued && record.tenantName.trim() !== '' && (
-                  <div
-                    className={`mt-2 rounded px-2 py-1.5 text-xs ${
-                      queueOverdue
-                        ? 'bg-red-50 text-red-700'
-                        : 'bg-purple-50 text-purple-700'
-                    }`}
-                  >
-                    📅 คิวต่อไป: <strong>{queued.prospectName}</strong>
-                    {queued.moveInTargetDate && (
-                      <> · เข้า {formatDate(queued.moveInTargetDate)}</>
-                    )}
-                    {queueOverdue && (
-                      <span className="ml-1 font-semibold">(เลยกำหนด)</span>
-                    )}
-                  </div>
-                )}
+                    <Divider className="!my-3" />
 
-                <Divider className="!my-3" />
-
-                <dl className="grid grid-cols-[88px_1fr] gap-y-1.5 text-sm">
-                  <dt className="text-slate-500">เข้าพัก</dt>
-                  <dd>{formatDate(record.moveInAt)}</dd>
-                  <dt className="text-slate-500">ย้ายออก</dt>
-                  <dd>{formatDate(record.moveOutAt)}</dd>
-                  <dt className="text-slate-500">ค่าเช่า</dt>
-                  <dd>
-                    {record.roomPrice != null && record.roomPrice >= 0 ? (
-                      <span className="font-semibold text-sky-700">
-                        {thb.format(record.roomPrice)}
-                      </span>
-                    ) : (
-                      <span className="text-slate-400 italic">
-                        {apartment?.monthlyRate
-                          ? thb.format(apartment.monthlyRate)
-                          : '—'}
-                      </span>
-                    )}
-                  </dd>
-                  <dt className="text-slate-500">มัดจำ</dt>
-                  <dd>
-                    {record.deposit > 0 ? (
-                      thb.format(record.deposit)
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </dd>
-                  <dt className="text-slate-500">คีย์การ์ด</dt>
-                  <dd>{record.keyCards}</dd>
-                  {record.backupCode && (
-                    <>
-                      <dt className="text-slate-500">รหัสสำรอง</dt>
+                    <dl className="grid grid-cols-[88px_1fr] gap-y-1.5 text-sm">
+                      <dt className="text-slate-500">เข้าพัก</dt>
+                      <dd>{formatDate(record.moveInAt)}</dd>
+                      <dt className="text-slate-500">ย้ายออก</dt>
+                      <dd>{formatDate(record.moveOutAt)}</dd>
+                      <dt className="text-slate-500">ค่าเช่า</dt>
                       <dd>
-                        <code className="rounded bg-slate-100 px-2 py-0.5 text-xs">
-                          {record.backupCode}
-                        </code>
+                        {record.roomPrice != null && record.roomPrice >= 0 ? (
+                          <span className="font-semibold text-sky-700">
+                            {thb.format(record.roomPrice)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 italic">
+                            {apartment?.monthlyRate
+                              ? thb.format(apartment.monthlyRate)
+                              : '—'}
+                          </span>
+                        )}
                       </dd>
-                    </>
-                  )}
-                </dl>
+                      <dt className="text-slate-500">มัดจำ</dt>
+                      <dd>
+                        {record.deposit > 0 ? (
+                          thb.format(record.deposit)
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </dd>
+                      <dt className="text-slate-500">คีย์การ์ด</dt>
+                      <dd>{record.keyCards}</dd>
+                      {record.backupCode && (
+                        <>
+                          <dt className="text-slate-500">รหัสสำรอง</dt>
+                          <dd>
+                            <code className="rounded bg-slate-100 px-2 py-0.5 text-xs">
+                              {record.backupCode}
+                            </code>
+                          </dd>
+                        </>
+                      )}
+                    </dl>
 
-                <div className="mt-3 flex flex-col gap-2">
-                  {s === 'vacant' && (
-                    <>
-                      <Button
-                        block
-                        type="primary"
-                        icon={<FormOutlined />}
-                        onClick={() => setReservingRoom(record)}
-                      >
-                        จองห้อง
-                      </Button>
-                      <Button
-                        block
-                        icon={<LoginOutlined />}
-                        onClick={() => setMovingInRoom(record)}
-                      >
-                        ให้เช่าทันที
-                      </Button>
-                    </>
-                  )}
-                  {s === 'reserved' && (
-                    <Button
-                      block
-                      type="primary"
-                      icon={<LoginOutlined />}
-                      onClick={() => setMovingInRoom(record)}
-                    >
-                      ออกบิลแรกเข้า
-                    </Button>
-                  )}
-                  {s === 'occupied' && (
-                    <Button
-                      block
-                      icon={<FormOutlined />}
-                      onClick={() => setReservingRoom(record)}
-                    >
-                      จองล่วงหน้า
-                    </Button>
-                  )}
-                  {s === 'occupiedQueued' && (
-                    <Button
-                      block
-                      icon={<FormOutlined />}
-                      onClick={() => {
-                        const r = reservationsByRoom[record.id]
-                        if (r) setPreviewReservation(r)
-                      }}
-                    >
-                      ดูคิวจอง
-                    </Button>
-                  )}
-                </div>
-              </Card>
-            )
-          })}
-        </div>
-      ) : (
-        <Card className="border-sky-900/10">
-          <Table<Room>
-            dataSource={filteredItems}
-            columns={columns}
-            rowKey="id"
-            size="middle"
-            pagination={{
-              defaultPageSize: 20,
-              showSizeChanger: true,
-              pageSizeOptions: [10, 20, 50, 100],
-              showTotal: (total) => `ทั้งหมด ${total} ห้อง`,
-            }}
-            scroll={{ x: 1040 }}
-          />
+                    <div className="mt-3 flex flex-col gap-2">
+                      {s === 'vacant' && (
+                        <>
+                          <Button
+                            block
+                            type="primary"
+                            icon={<FormOutlined />}
+                            onClick={() => setReservingRoom(record)}
+                          >
+                            จองห้อง
+                          </Button>
+                          <Button
+                            block
+                            icon={<LoginOutlined />}
+                            onClick={() => setMovingInRoom(record)}
+                          >
+                            ให้เช่าทันที
+                          </Button>
+                        </>
+                      )}
+                      {s === 'reserved' && (
+                        <Button
+                          block
+                          type="primary"
+                          icon={<LoginOutlined />}
+                          onClick={() => setMovingInRoom(record)}
+                        >
+                          ออกบิลแรกเข้า
+                        </Button>
+                      )}
+                      {s === 'occupied' && (
+                        <Button
+                          block
+                          icon={<FormOutlined />}
+                          onClick={() => setReservingRoom(record)}
+                        >
+                          จองล่วงหน้า
+                        </Button>
+                      )}
+                      {s === 'occupiedQueued' && (
+                        <Button
+                          block
+                          icon={<FormOutlined />}
+                          onClick={() => {
+                            const r = reservationsByRoom[record.id]
+                            if (r) setPreviewReservation(r)
+                          }}
+                        >
+                          ดูคิวจอง
+                        </Button>
+                      )}
+                    </div>
+                  </Card>
+                )
+              })}
+            </div>
+          ) : (
+            <Card className="border-sky-900/10">
+              <Table<Room>
+                dataSource={filteredItems}
+                columns={columns}
+                rowKey="id"
+                size="middle"
+                pagination={{
+                  defaultPageSize: 20,
+                  showSizeChanger: true,
+                  pageSizeOptions: [10, 20, 50, 100],
+                  showTotal: (total) => `ทั้งหมด ${total} ห้อง`,
+                }}
+                scroll={{ x: 1040 }}
+              />
             </Card>
           )}
         </div>
