@@ -22,9 +22,11 @@ import {
   getPdfPageCount,
   renderPdfPage,
 } from '../lib/leasePdf'
+import { apiUpload } from '../lib/api'
 import { detectBlanks } from '../lib/pdfBlankDetect'
 
 type Props = {
+  apartmentId: string
   pdfDataUrl: string
   pdfFileName: string
   fields: LeaseSignatureField[]
@@ -67,9 +69,10 @@ const MIN_H = 0.025
  * on any page. Coordinates are stored NORMALISED (0..1, top-left origin) so
  * the tenant sign page and the pdf-lib stamp reproduce them exactly.
  */
-export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange }: Props) {
+export function LeasePdfFieldEditor({ apartmentId, pdfDataUrl, pdfFileName, fields, onChange }: Props) {
   const { message, modal } = AntApp.useApp()
   const [pageNum, setPageNum] = useState(1)
+  const [converting, setConverting] = useState(false)
   const [numPages, setNumPages] = useState(0)
   const [addType, setAddType] = useState<LeaseFieldType>('signature')
   const [addRole, setAddRole] = useState<LeaseSignRole>('tenant')
@@ -151,16 +154,49 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
   )
 
   async function handleUpload(file: File) {
-    if (file.type !== 'application/pdf') {
-      void message.error('กรุณาเลือกไฟล์ PDF')
+    const isWord = /\.docx?$/i.test(file.name)
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+    if (!isPdf && !isWord) {
+      void message.error('กรุณาเลือกไฟล์ PDF หรือ Word (.doc/.docx)')
       return
     }
-    if (file.size > MAX_PDF_BYTES) {
-      void message.error('ไฟล์ใหญ่เกินไป (สูงสุด ~4 MB)')
-      return
+
+    let dataUrl = ''
+    let uploadName = file.name
+    if (isWord) {
+      // Word files are converted to PDF on the server (LibreOffice) — the
+      // whole detect/place/sign pipeline is PDF-based.
+      if (file.size > 15 * 1024 * 1024) {
+        void message.error('ไฟล์ Word ใหญ่เกินไป (สูงสุด 15 MB)')
+        return
+      }
+      setConverting(true)
+      try {
+        const form = new FormData()
+        form.append('file', file)
+        const res = await apiUpload<{ pdfDataUrl: string; fileName: string }>(
+          `/apartments/${apartmentId}/convert-doc`, form)
+        dataUrl = res.pdfDataUrl
+        uploadName = res.fileName
+      } catch (err: any) {
+        void message.error(err?.message ?? 'แปลงไฟล์ Word ไม่สำเร็จ')
+        return
+      } finally {
+        setConverting(false)
+      }
+      if (dataUrl.length > MAX_PDF_BYTES * 1.37 + 64) {
+        void message.error('ไฟล์หลังแปลงเป็น PDF ใหญ่เกินไป (สูงสุด ~4 MB) — ลองลดรูปภาพในเอกสาร')
+        return
+      }
+    } else {
+      if (file.size > MAX_PDF_BYTES) {
+        void message.error('ไฟล์ใหญ่เกินไป (สูงสุด ~4 MB)')
+        return
+      }
     }
+
     try {
-      const dataUrl = await fileToDataUrl(file)
+      if (!dataUrl) dataUrl = await fileToDataUrl(file)
       const problem = await checkStampablePdf(dataUrl)
       if (problem) {
         void message.error(problem)
@@ -180,7 +216,7 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
       } finally {
         setDetecting(false)
       }
-      onChange({ pdfDataUrl: dataUrl, pdfFileName: file.name, signatureFields: detected })
+      onChange({ pdfDataUrl: dataUrl, pdfFileName: uploadName, signatureFields: detected })
       setPageNum(1)
       if (detected.length > 0) {
         void message.success(
@@ -426,11 +462,17 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
     return (
       <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center transition hover:border-emerald-400 hover:bg-emerald-50/40">
         <FilePdfOutlined className="text-3xl text-slate-400" />
-        <div className="text-sm font-medium text-slate-700">อัปโหลดไฟล์ PDF สัญญาของคุณ</div>
-        <div className="text-xs text-slate-500">รองรับไฟล์ PDF สูงสุด ~4 MB — แล้วลากวางช่องลายเซ็นบนเอกสาร</div>
+        <div className="text-sm font-medium text-slate-700">
+          {converting ? 'กำลังแปลงไฟล์ Word เป็น PDF…' : 'อัปโหลดไฟล์สัญญาของคุณ (PDF หรือ Word)'}
+        </div>
+        <div className="text-xs text-slate-500">
+          {converting
+            ? 'สักครู่นะคะ ระบบกำลังแปลงเอกสารบนเซิร์ฟเวอร์'
+            : 'รองรับ PDF (สูงสุด ~4 MB) และ Word .doc/.docx (แปลงเป็น PDF ให้อัตโนมัติ) — แล้วลากวางช่องลายเซ็นบนเอกสาร'}
+        </div>
         <input
           type="file"
-          accept="application/pdf"
+          accept="application/pdf,.pdf,.doc,.docx"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0]
@@ -443,7 +485,7 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
   }
 
   return (
-    <div ref={wrapRef} className="space-y-3">
+    <div ref={wrapRef} className="min-w-0 max-w-full space-y-3">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Space size={4} wrap>
@@ -451,10 +493,10 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
             {pdfFileName || 'สัญญา.pdf'}
           </Tag>
           <label className="cursor-pointer text-xs text-emerald-700 hover:underline">
-            <UploadOutlined /> เปลี่ยนไฟล์
+            <UploadOutlined /> {converting ? 'กำลังแปลง Word → PDF…' : 'เปลี่ยนไฟล์ (PDF/Word)'}
             <input
               type="file"
-              accept="application/pdf"
+              accept="application/pdf,.pdf,.doc,.docx"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -497,7 +539,7 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
               { label: '⌨︎ ผู้เช่ากรอก', value: 'input' },
             ]}
           />
-          <span className="ml-auto text-xs text-slate-500">
+          <span className="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto">
             ลายเซ็นผู้เช่า {tenantCount} · ผู้ให้เช่า {ownerCount} · ข้อความ {textCount}
           </span>
         </div>
@@ -518,7 +560,8 @@ export function LeasePdfFieldEditor({ pdfDataUrl, pdfFileName, fields, onChange 
               size="small"
               value={addVariable}
               onChange={setAddVariable}
-              style={{ minWidth: 200 }}
+              className="w-full sm:w-auto"
+              style={{ minWidth: 160 }}
               options={LEASE_AUTOFILL_VARS.map((v) => ({ label: v, value: v }))}
             />
           )}

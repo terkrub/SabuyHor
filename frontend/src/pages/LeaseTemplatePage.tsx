@@ -256,30 +256,36 @@ export function LeaseTemplatePage() {
 
       {/* Contract source: built-in editable clauses, or the owner's own PDF. */}
       <Card size="small" className="mb-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
           <Text strong className="text-sm">รูปแบบสัญญา</Text>
+          {/* Short labels: the long parenthetical labels overflowed a 375px
+              viewport (the helper text below carries the explanation). */}
           <Segmented
+            className="max-w-full overflow-x-auto"
             value={tpl.mode}
             onChange={(v) => update({ mode: v as LeaseTemplate['mode'] })}
             options={[
-              { label: 'แม่แบบสำเร็จรูป (แก้ไขข้อสัญญาได้)', value: 'clauses' },
-              { label: 'อัปโหลด PDF ของฉันเอง', value: 'pdf' },
+              { label: 'แม่แบบสำเร็จรูป', value: 'clauses' },
+              { label: 'อัปโหลด PDF/Word', value: 'pdf' },
             ]}
           />
           <Text type="secondary" className="text-xs">
             {tpl.mode === 'pdf'
-              ? 'อัปโหลดไฟล์สัญญาของคุณ แล้วลากวางช่องลายเซ็นบนเอกสาร'
+              ? 'อัปโหลดไฟล์สัญญาของคุณ (PDF หรือ Word) แล้วลากวางช่องลายเซ็นบนเอกสาร'
               : 'ใช้ข้อสัญญามาตรฐานที่แก้ไขได้ พร้อมลายเซ็นอิเล็กทรอนิกส์'}
           </Text>
         </div>
       </Card>
 
       <div className={`grid gap-6 ${tpl.mode === 'pdf' ? '' : 'lg:grid-cols-2'}`}>
-        {/* ── Editor column ── */}
-        <div className="space-y-4">
+        {/* ── Editor column ── min-w-0 lets the grid item shrink below its
+            content's intrinsic width; without it the PDF canvas inflates the
+            column past the viewport on phones. */}
+        <div className="min-w-0 space-y-4">
           {tpl.mode === 'pdf' && (
             <Card size="small" title="📄 ไฟล์สัญญา + ช่องลายเซ็น">
               <LeasePdfFieldEditor
+                apartmentId={apartmentId}
                 pdfDataUrl={tpl.pdfDataUrl ?? ''}
                 pdfFileName={tpl.pdfFileName ?? ''}
                 fields={tpl.signatureFields ?? []}

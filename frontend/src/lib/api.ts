@@ -50,6 +50,25 @@ export async function api<T>(
 
 /** Fetch a binary endpoint (e.g. a stored slip image) with the bearer token
  *  and return it as a Blob. Use URL.createObjectURL on the result for <img>. */
+/** Multipart upload — the browser sets the boundary Content-Type itself,
+ *  so unlike api() this must NOT force application/json. */
+export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  const headers = new Headers()
+  const token = authStorage.getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body: form, headers })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    const err: ApiError = {
+      status: res.status,
+      code: data?.code,
+      message: data?.error ?? data?.message ?? `HTTP ${res.status}`,
+    }
+    throw err
+  }
+  return data as T
+}
+
 export async function apiBlob(path: string): Promise<Blob> {
   const headers = new Headers()
   const token = authStorage.getToken()

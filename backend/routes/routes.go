@@ -37,6 +37,7 @@ type Dependencies struct {
 	Admin           *controllers.AdminController
 	Lease           *controllers.LeaseContractController
 	PublicLease     *controllers.PublicLeaseController
+	DocConvert      *controllers.DocConvertController
 	JWTSecret       string
 	AdminPhones     string
 }
@@ -110,6 +111,8 @@ func Register(deps Dependencies) http.Handler {
 	// Bills — persisted invoices with meter reading history.
 	protected("GET /api/apartments/{apartmentId}/meter-readings", deps.Bill.GetMeterReadings)
 	protected("PUT /api/apartments/{apartmentId}/meter-readings", deps.Bill.SaveMeterReadings)
+	// Word → PDF conversion for the lease-agreement upload.
+	protected("POST /api/apartments/{apartmentId}/convert-doc", deps.DocConvert.Convert)
 	protected("POST /api/apartments/{apartmentId}/bills", deps.Bill.Create)
 	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
 	protected("GET /api/bills/{id}", deps.Bill.Get)

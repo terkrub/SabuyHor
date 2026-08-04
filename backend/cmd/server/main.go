@@ -532,6 +532,7 @@ func main() {
 		Admin:              adminCtrl,
 		Lease:              leaseCtrl,
 		PublicLease:        publicLeaseCtrl,
+		DocConvert:         &controllers.DocConvertController{Authz: apartmentAuthz},
 		JWTSecret:          cfg.JWTSecret,
 		AdminPhones:        cfg.AdminPhones,
 	})
