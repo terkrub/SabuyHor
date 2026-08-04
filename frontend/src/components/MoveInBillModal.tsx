@@ -171,10 +171,12 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
         qty: ln.qty,
         unitPrice: ln.unitPrice,
       }))
-      // The backend re-folds the linked reservation total automatically when
-      // reservationId is set, so don't double-count by including it as an
-      // extra deduction here.
-      const extraDeductions = deductions.filter((d) => d.amount > 0)
+      // Send EVERY row — including ones the owner set to 0. The backend
+      // treats rows keyed to a template item as overrides (0 = removed), so
+      // filtering zeros out here would resurrect the template default.
+      // The linked reservation total is still folded in server-side when
+      // reservationId is set — never include it as an extra deduction.
+      const extraDeductions = deductions
 
       const bill = await moveInBillsApi.create(apartmentId, {
         roomId: room.id,

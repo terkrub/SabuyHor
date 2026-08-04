@@ -324,45 +324,9 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 		lines = append(lines, line)
 	}
 
-	// 5. Build deduction lines: template defaults + reservation total + extras.
-	deductionLines := make([]models.DeductionLine, 0)
-	for _, item := range tpl.DeductionItems {
-		amount := item.UnitPrice * item.DefaultQty
-		if item.MinCharge != nil && amount < *item.MinCharge {
-			amount = *item.MinCharge
-		}
-		// Skip zero-amount template defaults — they're placeholders.
-		if amount == 0 {
-			continue
-		}
-		deductionLines = append(deductionLines, models.DeductionLine{
-			ItemID: item.ID,
-			Label:  item.Label,
-			Amount: amount,
-		})
-	}
-	if reservation != nil && reservation.Total > 0 {
-		deductionLines = append(deductionLines, models.DeductionLine{
-			ItemID: "reservation_" + reservation.ID.Hex(),
-			Label:  "ค่าจองห้อง (ใบจอง " + reservation.ReservationNumber + ")",
-			Amount: reservation.Total,
-		})
-	}
-	for _, d := range req.ExtraDeductions {
-		label := strings.TrimSpace(d.Label)
-		if label == "" || d.Amount <= 0 {
-			continue
-		}
-		id := strings.TrimSpace(d.ItemID)
-		if id == "" {
-			id = "extra_" + bson.NewObjectID().Hex()[:8]
-		}
-		deductionLines = append(deductionLines, models.DeductionLine{
-			ItemID: id,
-			Label:  label,
-			Amount: d.Amount,
-		})
-	}
+	// 5. Build deduction lines: template defaults, overridden by the request's
+	// rows, plus the reservation credit and true custom rows.
+	deductionLines := buildMoveInDeductionLines(tpl.DeductionItems, reservation, req.ExtraDeductions)
 	var deductionTotal float64
 	for _, d := range deductionLines {
 		deductionTotal += d.Amount
@@ -630,6 +594,82 @@ func (c *MoveInBillController) UpdateStatus(w http.ResponseWriter, r *http.Reque
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
+}
+
+// buildMoveInDeductionLines merges the หัก section of a move-in bill.
+//
+// The REQUEST is authoritative for template rows: the modal seeds its
+// deduction rows from the template and sends them back (edited or not) with
+// the template item's id, so a request row with a matching id REPLACES the
+// template default — amount 0 means the owner removed the line. Template
+// items the request doesn't mention keep their defaults (older callers).
+//
+// Historical bug this replaces: template defaults were always added AND the
+// request rows appended on top — so zeroing a 1000฿ default resurrected it,
+// and leaving it untouched double-charged it (1000 + 1000).
+func buildMoveInDeductionLines(
+	tplItems []models.BillItem,
+	reservation *models.Reservation,
+	extras []models.DeductionLine,
+) []models.DeductionLine {
+	byID := make(map[string]models.DeductionLine, len(extras))
+	for _, d := range extras {
+		if id := strings.TrimSpace(d.ItemID); id != "" {
+			byID[id] = d
+		}
+	}
+
+	out := make([]models.DeductionLine, 0)
+	tplIDs := make(map[string]bool, len(tplItems))
+	for _, item := range tplItems {
+		tplIDs[item.ID] = true
+		if r, ok := byID[item.ID]; ok {
+			// Request override — including "set to 0" (line removed).
+			if r.Amount <= 0 {
+				continue
+			}
+			label := strings.TrimSpace(r.Label)
+			if label == "" {
+				label = item.Label
+			}
+			out = append(out, models.DeductionLine{ItemID: item.ID, Label: label, Amount: r.Amount})
+			continue
+		}
+		amount := item.UnitPrice * item.DefaultQty
+		if item.MinCharge != nil && amount < *item.MinCharge {
+			amount = *item.MinCharge
+		}
+		// Skip zero-amount template defaults — they're placeholders.
+		if amount == 0 {
+			continue
+		}
+		out = append(out, models.DeductionLine{ItemID: item.ID, Label: item.Label, Amount: amount})
+	}
+
+	if reservation != nil && reservation.Total > 0 {
+		out = append(out, models.DeductionLine{
+			ItemID: "reservation_" + reservation.ID.Hex(),
+			Label:  "ค่าจองห้อง (ใบจอง " + reservation.ReservationNumber + ")",
+			Amount: reservation.Total,
+		})
+	}
+
+	// True custom rows — anything not keyed to a template item.
+	for _, d := range extras {
+		id := strings.TrimSpace(d.ItemID)
+		if id != "" && tplIDs[id] {
+			continue // already folded in as an override above
+		}
+		label := strings.TrimSpace(d.Label)
+		if label == "" || d.Amount <= 0 {
+			continue
+		}
+		if id == "" {
+			id = "extra_" + bson.NewObjectID().Hex()[:8]
+		}
+		out = append(out, models.DeductionLine{ItemID: id, Label: label, Amount: d.Amount})
+	}
+	return out
 }
 
 // isDepositBillLine identifies the room-deposit line of a move-in bill: the
