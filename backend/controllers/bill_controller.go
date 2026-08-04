@@ -46,6 +46,11 @@ type BillController struct {
 	// once, referenced by hash). Wired from main.go; nil keeps logos inline
 	// (legacy/test behaviour).
 	BillAssets *repositories.BillAssetRepository
+	// LineSettings + LineUsers power the tenant LINE notification when the
+	// owner manually changes a bill's due date — same courtesy push the
+	// due-date-request approval flow sends. Both optional; nil = no notify.
+	LineSettings *repositories.ApartmentLineSettingsRepository
+	LineUsers    *repositories.ApartmentLineUserRepository
 }
 
 func NewBillController(
@@ -882,6 +887,7 @@ func (c *BillController) UpdateDueDate(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	oldDueDate := bill.DueDate
 	updated, err := c.Bills.UpdateDueDate(ctx, ownerID, id, req.DueDate)
 	if errors.Is(err, repositories.ErrNotFound) {
 		helpers.WriteError(w, http.StatusNotFound, "ไม่พบบิล หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
@@ -892,7 +898,54 @@ func (c *BillController) UpdateDueDate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	annotateBillPenalty(updated)
+	// Tell the tenant their due date moved (async, best-effort) — a silent
+	// change would surprise whoever budgeted around the old date.
+	if oldDueDate != updated.DueDate {
+		go c.notifyTenantDueDateChanged(updated, oldDueDate)
+	}
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"bill": updated})
+}
+
+// notifyTenantDueDateChanged pushes a LINE message to the room's linked
+// tenant after the owner manually edits a bill's due date — mirroring the
+// courtesy notification of the due-date-request approval flow. Best-effort:
+// no LINE settings, no linked tenant, or a failed push are all silent.
+func (c *BillController) notifyTenantDueDateChanged(bill *models.Bill, oldDueDate string) {
+	if c.LineSettings == nil || c.LineUsers == nil || bill == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	settings, err := c.LineSettings.GetByApartment(ctx, bill.OwnerID, bill.ApartmentID)
+	if err != nil || settings == nil || strings.TrimSpace(settings.ChannelAccessToken) == "" {
+		return
+	}
+	lineUser, err := c.LineUsers.GetActiveByRoom(ctx, bill.OwnerID, bill.ApartmentID, bill.RoomID)
+	if err != nil || lineUser == nil || lineUser.LineUserID == "" {
+		return
+	}
+
+	newText := bill.DueDate
+	if t, perr := time.Parse("2006-01-02", bill.DueDate); perr == nil {
+		newText = formatThaiDateMoveOut(t)
+	}
+	text := "📅 แจ้งเปลี่ยนวันครบกำหนดชำระค่ะ\n\n- ห้อง " + bill.RoomNumber +
+		"\n- บิล " + bill.BillNumber
+	if label := buildMonthLabel(bill.Month, bill.Year); label != "" {
+		text += "\n- " + label
+	}
+	if t, perr := time.Parse("2006-01-02", oldDueDate); perr == nil {
+		text += "\n- เดิม: " + formatThaiDateMoveOut(t)
+	}
+	text += "\n- วันครบกำหนดใหม่: " + newText +
+		"\n\nหากมีข้อสงสัย ติดต่อเจ้าของหอได้เลยนะคะ 🙏"
+
+	client := helpers.NewLineClient(settings.ChannelAccessToken)
+	if err := client.Push(ctx, lineUser.LineUserID, []helpers.LineMessage{helpers.LineTextMessage(text)}); err != nil {
+		log.Printf("due-date change notify failed bill=%s room=%s err=%v",
+			bill.ID.Hex(), bill.RoomID.Hex(), err)
+	}
 }
 
 // ─── PATCH /bills/{id}/waive-penalty ────────────────────────────────────────

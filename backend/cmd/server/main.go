@@ -339,6 +339,9 @@ func main() {
 	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
 	billCtrl.Authz = apartmentAuthz
 	billCtrl.Profiles = apartmentProfileRepo
+	// Manual due-date edits push a courtesy LINE message to the tenant.
+	billCtrl.LineSettings = lineSettingsRepo
+	billCtrl.LineUsers = lineUserRepo
 	// Credit charge on fresh bill creation (owner's pool; rate from service config).
 	billCtrl.Users = userRepo
 	billCtrl.CreditsTx = creditsTxRepo
