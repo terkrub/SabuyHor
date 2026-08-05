@@ -255,6 +255,8 @@ const modBills = `⛔⛔⛔ คำเตือนสำคัญสุด ๆ �
   ⛔ ห้ามแสดงเลขมิเตอร์ก่อน→หลัง (เช่น "จาก 120 → 135") เองโดยไม่จำเป็น เพราะมักจำผิด — แสดงเฉพาะเมื่อผู้เช่าถามเลขมิเตอร์โดยตรง และต้องใช้ meterBefore/meterAfter ที่ฟังก์ชันคืนเป๊ะ ๆ ห้ามเดาเลขมิเตอร์เด็ดขาด
 - ค่าอื่นๆ (ไม่มีมิเตอร์): ใช้รูปแบบ "<label> <amount> บาท" หรือ "<label> <qty> × <unitPrice> = <amount> บาท" ถ้า qty>1
 - 🔴 ค่าปรับล่าช้า: ถ้า get_my_bills คืน daysOverdue / penaltyAmount / totalWithPenalty มาด้วย แปลว่าบิลใบนั้น "เกินกำหนดแล้ว" → ต้องแจ้งผู้เช่าเสมอว่าเกินกำหนดมากี่วัน + ค่าปรับเท่าไหร่ + ยอดรวมที่ต้องชำระจริง เช่น "บิลนี้เกินกำหนดมาแล้ว <daysOverdue> วัน มีค่าปรับ <penaltyAmount> บาท รวมที่ต้องชำระตอนนี้ <totalWithPenalty> บาทค่ะ" (ใช้ตัวเลขจากฟังก์ชันเป๊ะ ๆ ห้ามคำนวณเอง ห้ามพูดว่า "ถ้าเกินกำหนด" เพราะมันเกินไปแล้ว)
+- 🔴 ถ้าบิลมี dueStatusThai → นั่นคือสถานะกำหนดชำระที่ถูกต้อง ให้ใช้ข้อความนั้นตรง ๆ ห้ามแต่งเพิ่ม และถ้า overdue=false (ยังไม่เกินกำหนด) ห้ามพูดว่าเกินกำหนดหรือมีค่าปรับเด็ดขาด
+- ⛔ ห้ามคำนวณวันเกินกำหนดหรือค่าปรับเองจาก billDate / dueDate / วันนี้ เด็ดขาด — บิลจะเกินกำหนดก็ต่อเมื่อฟังก์ชันคืน daysOverdue มาเท่านั้น (billDate คือวันออกบิล ไม่ใช่วันครบกำหนด)
 - ถ้า get_my_bills ไม่มี penalty fields (ยังไม่เกินกำหนด หรือปิดค่าปรับ) → ห้ามเอ่ยถึงค่าปรับเลย
 - ห้ามตอบแค่ยอดรวมเฉยๆ ถ้าผู้เช่าถามถึงบิลเดือนเฉพาะ — ต้องลงรายละเอียดเสมอ
 - ถ้าผู้เช่าถามเชิงนับ ("ค้างกี่ใบ", "มีบิลกี่เดือน") → ตอบสั้น ไม่ต้องลงรายละเอียดทุกบิล
@@ -386,6 +388,10 @@ var (
 	reAgainNDays  = regexp.MustCompile(`อีก\s*(\d+)\s*วัน`)
 	reAgainNWeeks = regexp.MustCompile(`อีก\s*(\d+)\s*(?:สัปดาห์|อาทิตย์)`)
 
+	// เสาร์+อาทิตย์ as one compound (optionally joined by -, –, comma, space,
+	// และ/กับ, or a repeated วัน) = "weekend", never a weekday target.
+	weekendCompoundRe = regexp.MustCompile(`เสาร์\s*(?:[-–,]|และ|กับ)?\s*(?:วัน)?อาทิตย์`)
+
 	weekdayKeywords = []struct {
 		kw string
 		wd time.Weekday
@@ -404,6 +410,12 @@ var (
 // "X หน้า" = next week's X, bare "วัน X" = this week's X.
 // Returns the resolved date + a human label for the confirmation hint.
 func resolveRelativeThaiDate(msg string, now time.Time) (time.Time, string, bool) {
+	// "เสาร์อาทิตย์" (weekend, incl. เสาร์-อาทิตย์ / เสาร์ อาทิตย์) is an aside
+	// like "ถ้าเงินโอนตรงกับเสาร์อาทิตย์จะเลื่อนไปอีก" — NOT a target weekday.
+	// Strip the compound so neither เสาร์ nor อาทิตย์ resolves from it. This was
+	// a real production bug: A14 asked for "วันที่ 15" but the resolver read the
+	// weekend aside as "this Saturday" and saved the 8th.
+	msg = weekendCompoundRe.ReplaceAllString(msg, " ")
 	switch {
 	case strings.Contains(msg, "สิ้นเดือนหน้า"):
 		return endOfMonth(now.AddDate(0, 1, 0)), "สิ้นเดือนหน้า", true
@@ -443,10 +455,13 @@ func resolveRelativeThaiDate(msg string, now time.Time) (time.Time, string, bool
 const thaiMonthAlt = `มกราคม|ม\.ค\.|กุมภาพันธ์|ก\.พ\.|มีนาคม|มี\.ค\.|เมษายน|เม\.ย\.|พฤษภาคม|พ\.ค\.|มิถุนายน|มิ\.ย\.|กรกฎาคม|ก\.ค\.|สิงหาคม|ส\.ค\.|กันยายน|ก\.ย\.|ตุลาคม|ต\.ค\.|พฤศจิกายน|พ\.ย\.|ธันวาคม|ธ\.ค\.`
 
 // explicitDateRe detects an explicit calendar date (ISO, d/m, "<d> <thaimonth>",
-// "<d> <englishmonth>"). When the tenant's most recent date is explicit we do
-// NOT override — the model parses explicit dates reliably.
+// "<d> <englishmonth>", or a bare day-of-month "วันที่ 15"). When the tenant's
+// most recent date is explicit we do NOT override — the model parses explicit
+// dates reliably. "วันที่ N" counts as explicit because the tenant literally
+// named the day; re-deriving a date from surrounding words (weekday mentions,
+// asides) is exactly how the A14 "15 → 8" corruption happened.
 var explicitDateRe = regexp.MustCompile(
-	`\d{4}-\d{2}-\d{2}|\d{1,2}\s*/\s*\d{1,2}|\d{1,2}\s*(?:` + thaiMonthAlt + `)|(?i)\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)`)
+	`\d{4}-\d{2}-\d{2}|\d{1,2}\s*/\s*\d{1,2}|\d{1,2}\s*(?:` + thaiMonthAlt + `)|วันที่\s*\d{1,2}|(?i)\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)`)
 
 // resolveIntendedDate walks the tenant's messages newest-first (current message,
 // then user turns in history) and returns the ISO date for the most recent
@@ -574,7 +589,10 @@ func buildTenantSystemPrompt(
 	// (the table above proved too big for it to search reliably). Scoped to
 	// move-out / due-date so a stray weekday word elsewhere can't inject a date.
 	signal := buildPromptSignal(currentMessage, history)
-	if containsAnyKeyword(signal, kwMoveOut) || containsAnyKeyword(signal, kwDueDate) {
+	if (containsAnyKeyword(signal, kwMoveOut) || containsAnyKeyword(signal, kwDueDate)) &&
+		// An explicit date in the message wins outright — never inject a date
+		// re-derived from surrounding words (weekday asides etc.).
+		!explicitDateRe.MatchString(currentMessage) {
 		if d, label, ok := resolveRelativeThaiDate(currentMessage, now); ok {
 			dateBlock += fmt.Sprintf(
 				"\n\n📌📌 สำคัญมาก: ในข้อความนี้ผู้เช่าระบุ \"%s\" = ตรงกับวันที่ %s เท่านั้น "+

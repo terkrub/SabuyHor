@@ -351,6 +351,21 @@ func (h *LineAIHandler) Handle(
 		}
 	}
 
+	// Overdue-truth guard. Runs on EVERY reply (action flows included — the
+	// A14 incident WAS a postpone flow): verifies claimed overdue days /
+	// penalty amounts against ComputePenalty over the room's pending bills
+	// and removes only the offending lines, appending one canonical truth
+	// line. Line-scoped so flow content (confirmations, request status)
+	// survives — this is what keeps it safe where the lookup guards aren't.
+	if h.Bills != nil && overdueMentionRe.MatchString(final) {
+		truths := h.pendingDueTruths(ctx, ownerID, *user.RoomID, apartment)
+		if fixed, changedOD := sanitizeOverdueClaims(final, truths); changedOD {
+			log.Printf("ai: corrected false overdue/penalty claim apartment=%s line=%s reply=%q",
+				apartmentID.Hex(), lineUserID, final)
+			final = fixed
+		}
+	}
+
 	// Door-code leak guard. The code is the tenant's own, but the prompt only
 	// reveals it on a DIRECT ask (so it isn't left sitting in chat history). If
 	// the tenant didn't ask for it yet the reply volunteers it, drop the line
@@ -862,14 +877,30 @@ func (h *LineAIHandler) tenantTools(
 					"dueNotice":  b.TemplateSnapshot.DueNotice,
 					"lines":      lines,
 				}
-				if b.Status == models.BillStatusPending && b.DueDate != "" {
-					daysOverdue, penalty := helpers.ComputePenalty(
-						b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, time.Now(),
-					)
+				if b.Status == models.BillStatusPending {
+					// Apartment fallback so legacy bills (created before the
+					// due-date snapshot existed) still get real terms instead
+					// of "no due date" — same resolution the owner UI uses.
+					dueDate, perDay, penEnabled := resolveBillPenaltyTerms(&b, apartment)
+					row["dueDate"] = dueDate
+					daysOverdue, penalty := helpers.ComputePenalty(dueDate, perDay, penEnabled, time.Now())
 					if daysOverdue > 0 {
 						row["daysOverdue"] = daysOverdue
 						row["penaltyAmount"] = penalty
 						row["totalWithPenalty"] = b.GrandTotal + penalty
+					} else if calDays := calendarOverdueDays(dueDate, time.Now()); calDays > 0 {
+						// Past due but no penalty accrues (penalties off).
+						row["dueStatusThai"] = fmt.Sprintf(
+							"เกินกำหนดมาแล้ว %d วัน แต่หอไม่คิดค่าปรับ ครบกำหนดชำระวันที่ %s",
+							calDays, thaiDateISO(dueDate))
+					} else {
+						// Explicit beats implicit for the 30B: without this it
+						// sometimes "computes" overdue days from billDate and
+						// invents a penalty (real production bug — A14 was told
+						// "เกินกำหนด 4 วัน ค่าปรับ 100 บาท" ON its due date).
+						row["overdue"] = false
+						row["dueStatusThai"] = "ยังไม่เกินกำหนด ไม่มีค่าปรับ ครบกำหนดชำระวันที่ " +
+							thaiDateISO(dueDate) + dueTodaySuffix(dueDate)
 					}
 				}
 				rows = append(rows, row)

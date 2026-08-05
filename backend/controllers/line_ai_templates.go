@@ -63,10 +63,26 @@ var (
 	tplWaterRate  = regexp.MustCompile(`ค่าน้ำ`)
 	tplElecRate   = regexp.MustCompile(`ค่าไฟ`)
 	tplRateQual   = regexp.MustCompile(`หน่วยละ|ต่อหน่วย|ขั้นต่ำ`)
-	tplBillTotal  = regexp.MustCompile(`บิล.*(เท่าไหร่|เท่าไร|กี่บาท|รวม|ยอด|ต้องจ่าย)|(ยอด|รวม).*บิล`)
-	tplBillNumber = regexp.MustCompile(`(เลขที่|หมายเลข|เลขบิล|เลข).*บิล|บิล.*(เลขที่|หมายเลข|เลขบิล|เลข)`)
-	tplDueDate    = regexp.MustCompile(`ครบกำหนด|กำหนดชำระ|กำหนดจ่าย|จ่ายภายในวันไหน|จ่ายวันไหน|เดดไลน์|deadline`)
-	tplOverdue    = regexp.MustCompile(`เกินกำหนด|กี่วันแล้ว|ค่าปรับ|โดนปรับ|ค้างมา`)
+	// Bill-scoped lookup patterns. Kept as strings so typo-NORMALIZED twins
+	// can be derived below: unlike the sensitive value lookups (door code,
+	// rent, …) a garbled bill-status question is safe to answer from the
+	// template — the worst case is the tenant's own bill status, and the live
+	// Q→A sweep showed the model greets instead of answering when tone-less
+	// Thai ("มีคาปรับไหม") reaches it.
+	tplBillTotalPat  = `บิล.*(เท่าไหร่|เท่าไร|กี่บาท|รวม|ยอด|ต้องจ่าย)|(ยอด|รวม).*บิล|ต้องจ่ายทั้งหมด|ต้องชำระทั้งหมด`
+	tplBillNumberPat = `(เลขที่|หมายเลข|เลขบิล|เลข).*บิล|บิล.*(เลขที่|หมายเลข|เลขบิล|เลข)`
+	tplDueDatePat    = `ครบกำหนด|กำหนดชำระ|กำหนดจ่าย|จ่ายภายในวันไหน|จ่ายวันไหน|เดดไลน์|deadline`
+	tplOverduePat    = `เกินกำหนด|กี่วันแล้ว|ค่าปรับ|โดนปรับ|ค้างมา`
+
+	tplBillTotal  = regexp.MustCompile(tplBillTotalPat)
+	tplBillNumber = regexp.MustCompile(tplBillNumberPat)
+	tplDueDate    = regexp.MustCompile(tplDueDatePat)
+	tplOverdue    = regexp.MustCompile(tplOverduePat)
+
+	tplBillTotalNorm  = regexp.MustCompile(normalizeThaiTypos(tplBillTotalPat))
+	tplBillNumberNorm = regexp.MustCompile(normalizeThaiTypos(tplBillNumberPat))
+	tplDueDateNorm    = regexp.MustCompile(normalizeThaiTypos(tplDueDatePat))
+	tplOverdueNorm    = regexp.MustCompile(normalizeThaiTypos(tplOverduePat))
 	// A reference to a specific room by number (privacy boundary check).
 	tplRoomRefRe = regexp.MustCompile(`ห้อง\s*(\d{1,4})`)
 )
@@ -76,9 +92,11 @@ func bahtF(f float64) string { return commaInt(int64(f)) }
 
 // thaiTypoReplacer strips the characters Thai typists most often omit or
 // mis-key: tone marks (่ ้ ๊ ๋), the เเ-for-แ double vowel, and the
-// decomposed ํ+า for ำ. Applied to BOTH the defer pattern and the message —
-// never to value-lookup matchers (a template must not answer a garbled
-// question it might be misreading).
+// decomposed ํ+า for ำ. Applied to the defer pattern and to the BILL-scoped
+// lookup patterns (a garbled bill-status question is safe to answer — it's
+// the tenant's own bill). Never applied to the sensitive value lookups
+// (door code, rent, deposit, address, move-in): those templates must not
+// answer a question they might be misreading.
 var thaiTypoReplacer = strings.NewReplacer("่", "", "้", "", "๊", "", "๋", "", "เเ", "แ", "ํา", "ำ")
 
 func normalizeThaiTypos(s string) string { return thaiTypoReplacer.Replace(s) }
@@ -95,7 +113,8 @@ func deferToModel(msg string) bool {
 // penalty/overdue talk get flow- or number-rich replies whose unrelated
 // figures must never be "corrected" into a lookup answer.
 func lookupGuardsDisabled(msg string) bool {
-	return deferToModel(msg) || tplOverdue.MatchString(msg)
+	return deferToModel(msg) || tplOverdue.MatchString(msg) ||
+		tplOverdueNorm.MatchString(normalizeThaiTypos(msg))
 }
 
 // templatedLookup returns a deterministic answer for a high-confidence lookup,
@@ -120,7 +139,7 @@ func (h *LineAIHandler) templatedLookup(
 	// the message HAS bill intent but no current bill exists to answer from,
 	// STOP here and defer — falling through to room facts turned "เดดไลน์
 	// จ่ายค่าห้องเดือนนี้วันไหน" into a rent-price quote.
-	if ans, billIntent := h.templatedBill(ctx, ownerID, roomID, msg, billTemplate); ans != "" {
+	if ans, billIntent := h.templatedBill(ctx, ownerID, roomID, msg, apartment, billTemplate); ans != "" {
 		return ans, true
 	} else if billIntent {
 		return "", false
@@ -197,12 +216,14 @@ func (h *LineAIHandler) templatedLookup(
 // total+breakdown). Second return = bill INTENT was detected (even if no
 // answer could be built) so the caller never falls through to room facts.
 func (h *LineAIHandler) templatedBill(
-	ctx context.Context, ownerID, roomID bson.ObjectID, msg string, billTemplate *models.BillTemplate,
+	ctx context.Context, ownerID, roomID bson.ObjectID, msg string,
+	apartment *models.Apartment, billTemplate *models.BillTemplate,
 ) (string, bool) {
-	wantsNumber := tplBillNumber.MatchString(msg)
-	wantsTotal := tplBillTotal.MatchString(msg)
-	wantsDue := tplDueDate.MatchString(msg)
-	wantsOverdue := tplOverdue.MatchString(msg)
+	norm := normalizeThaiTypos(msg)
+	wantsNumber := tplBillNumber.MatchString(msg) || tplBillNumberNorm.MatchString(norm)
+	wantsTotal := tplBillTotal.MatchString(msg) || tplBillTotalNorm.MatchString(norm)
+	wantsDue := tplDueDate.MatchString(msg) || tplDueDateNorm.MatchString(norm)
+	wantsOverdue := tplOverdue.MatchString(msg) || tplOverdueNorm.MatchString(norm)
 	// Specific line item inside the bill ("ค่าเช่าในบิล", "ค่าน้ำในบิล").
 	lineItem := ""
 	if billWordRe.MatchString(msg) {
@@ -228,7 +249,13 @@ func (h *LineAIHandler) templatedBill(
 	}
 	yearBE := bill.Year + 543
 	monthTh := thaiMonthName(bill.Month)
-	days, pen := helpers.ComputePenalty(bill.DueDate, bill.PenaltyPerDay, bill.PenaltyEnabled, time.Now())
+	// resolveBillPenaltyTerms so legacy bills (no due-date snapshot) inherit
+	// the apartment's terms instead of silently reporting "no due date".
+	dueDate, perDay, penEnabled := resolveBillPenaltyTerms(bill, apartment)
+	_, pen := helpers.ComputePenalty(dueDate, perDay, penEnabled, time.Now())
+	// Calendar days past due — nonzero even when penalties are disabled, so
+	// a penalty-free hostel's tenant still gets a truthful "overdue" answer.
+	days := calendarOverdueDays(dueDate, time.Now())
 
 	if lineItem != "" && !wantsTotal {
 		for _, ln := range bill.Lines {
@@ -245,19 +272,23 @@ func (h *LineAIHandler) templatedBill(
 		return fmt.Sprintf("บิลเดือน%s %d เลขที่ %s ค่ะ", monthTh, yearBE, bill.BillNumber), true
 	}
 	if wantsDue && !wantsTotal && !wantsOverdue {
-		s := fmt.Sprintf("บิลเดือน%s %d ครบกำหนดชำระวันที่ %s ค่ะ", monthTh, yearBE, thaiDateISO(bill.DueDate))
+		s := fmt.Sprintf("บิลเดือน%s %d ครบกำหนดชำระวันที่ %s%s ค่ะ", monthTh, yearBE, thaiDateISO(dueDate), dueTodaySuffix(dueDate))
 		if days > 0 {
 			s += fmt.Sprintf(" (ตอนนี้เกินกำหนดมาแล้ว %d วันค่ะ)", days)
 		}
 		return s, true
 	}
 	if wantsOverdue && !wantsTotal {
-		if days > 0 {
+		if days > 0 && pen > 0 {
 			return fmt.Sprintf("บิลเดือน%s %d เกินกำหนดมาแล้ว %d วัน มีค่าปรับ %s บาท รวมที่ต้องชำระตอนนี้ %s บาทค่ะ",
 				monthTh, yearBE, days, bahtF(pen), bahtF(bill.GrandTotal+pen)), true
 		}
-		return fmt.Sprintf("บิลเดือน%s %d ยังไม่เกินกำหนดค่ะ ครบกำหนดวันที่ %s ยอดที่ต้องชำระ %s บาทค่ะ",
-			monthTh, yearBE, thaiDateISO(bill.DueDate), bahtF(bill.GrandTotal)), true
+		if days > 0 {
+			return fmt.Sprintf("บิลเดือน%s %d เกินกำหนดมาแล้ว %d วันค่ะ (หอไม่คิดค่าปรับ) ยอดที่ต้องชำระ %s บาทค่ะ",
+				monthTh, yearBE, days, bahtF(bill.GrandTotal)), true
+		}
+		return fmt.Sprintf("บิลเดือน%s %d ยังไม่เกินกำหนดค่ะ ครบกำหนดวันที่ %s%s ยอดที่ต้องชำระ %s บาทค่ะ",
+			monthTh, yearBE, thaiDateISO(dueDate), dueTodaySuffix(dueDate), bahtF(bill.GrandTotal)), true
 	}
 	if wantsTotal {
 		return renderBillFull(bill, monthTh, yearBE, days, pen), true
@@ -287,9 +318,11 @@ func renderBillFull(bill *models.Bill, monthTh string, yearBE, days int, pen flo
 			fmt.Fprintf(&sb, "\n- %s %s บาท", ln.Label, bahtF(ln.Amount))
 		}
 	}
-	if days > 0 {
+	if days > 0 && pen > 0 {
 		fmt.Fprintf(&sb, "\nบิลนี้เกินกำหนดมาแล้ว %d วัน มีค่าปรับ %s บาท รวมที่ต้องชำระตอนนี้ %s บาทค่ะ",
 			days, bahtF(pen), bahtF(bill.GrandTotal+pen))
+	} else if days > 0 {
+		fmt.Fprintf(&sb, "\nบิลนี้เกินกำหนดมาแล้ว %d วันค่ะ (หอไม่คิดค่าปรับ)", days)
 	} else if dn := strings.TrimSpace(bill.TemplateSnapshot.DueNotice); dn != "" {
 		fmt.Fprintf(&sb, "\n%s", dn)
 	}
