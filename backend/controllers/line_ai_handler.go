@@ -195,6 +195,24 @@ func (h *LineAIHandler) Handle(
 		}
 	}
 
+	// Date-only disambiguation (the M107 bug). A message that is essentially
+	// just a deadline ("ไม่เกินวันที่10นะครับ") gives the model nothing to
+	// route on and it guessed a MOVE-OUT. When the room has an unpaid current
+	// bill, a bare deadline is payment timing — tell the model so, and route
+	// the confirm into request_due_date_change. Without a bill, it must ASK,
+	// never assume.
+	if dateOnlyMessage(userMessage) {
+		if h.Bills != nil && h.currentMonthBill(ctx, ownerID, *user.RoomID) != nil {
+			sysPrompt += "\n\n📌 [ระบบ] ข้อความนี้ระบุแค่วันที่/กำหนดเวลา ไม่มีบริบทเรื่องอื่น และห้องนี้มีบิลค้างชำระอยู่ → " +
+				"ให้ตีความว่าเป็นเรื่อง 'จะชำระบิลภายในวันดังกล่าว' เท่านั้น ห้ามเดาว่าเป็นการย้ายออกเด็ดขาด " +
+				"→ ถามยืนยันว่า ต้องการส่งคำขอเลื่อนวันครบกำหนดบิลไปเป็นวันนั้นให้เจ้าของหอพิจารณาใช่ไหม " +
+				"และเมื่อยืนยันให้เรียก request_due_date_change"
+		} else {
+			sysPrompt += "\n\n📌 [ระบบ] ข้อความนี้ระบุแค่วันที่ ไม่มีบริบท → ห้ามเดาว่าเป็นเรื่องย้ายออก " +
+				"ให้ถามก่อนว่าหมายถึงเรื่องอะไร (ชำระบิล / ย้ายออก / อื่น ๆ)"
+		}
+	}
+
 	// Cancel-flow desync fix. When the tenant is asking about / cancelling a
 	// request, the 30B often narrates "(เรียก get_my_requests…)" instead of
 	// calling it on turn 1, which desyncs the whole 2-step flow. Pre-fetch the
@@ -278,6 +296,19 @@ func (h *LineAIHandler) Handle(
 		log.Printf("ai: blocked false save-confirmation (no write tool fired) apartment=%s line=%s reply=%q",
 			apartmentID.Hex(), lineUserID, final)
 		final = "ขออภัยค่ะ ระบบยังไม่ได้บันทึกจริง 🙏 รบกวนพิมพ์ 'ยืนยัน' อีกครั้งเพื่อบันทึกให้เรียบร้อยนะคะ"
+	}
+
+	// Deny-loop breaker (the M107 bug, part 2). The tenant said "ไม่ใช่ครับ"
+	// to a wrong confirmation and the model re-asked the SAME thing — twice.
+	// When a bare denial (no substitute info) is answered with another
+	// confirm-ask on the same topic, replace the repeat with an open question.
+	if isDenyMessage(userMessage) && awaitingConfirmation(history) {
+		if t := confirmTopic(lastAssistantContent(history)); t != "" &&
+			t == confirmTopic(final) && isConfirmAsk(final) {
+			log.Printf("ai: broke deny-loop (repeated %s confirm after denial) apartment=%s line=%s", t, apartmentID.Hex(), lineUserID)
+			final = "ขอโทษค่ะที่เข้าใจผิด 🙏 รบกวนบอกอีกครั้งได้ไหมคะว่าต้องการติดต่อเรื่องอะไร " +
+				"เช่น สอบถามบิล/ค่าห้อง เลื่อนวันจ่าย แจ้งซ่อม หรือย้ายออกค่ะ"
+		}
 	}
 
 	// Action/flow messages (เลื่อน, แจ้งซ่อม, ย้ายออก, ยกเลิก, …) get FLOW
@@ -502,6 +533,44 @@ func (h *LineAIHandler) pendingCancellableNote(ctx context.Context, apartmentID 
 // confirm a pending action (and is NOT a success message).
 func isConfirmAsk(content string) bool {
 	return awaitConfirmRe.MatchString(content) && !claimsSave(content)
+}
+
+// denyStartRe matches a message that OPENS with a denial ("ไม่ใช่ครับ",
+// "ผิดครับ", … incl. the ไม่ใช้ typo).
+var denyStartRe = regexp.MustCompile(`^(ไม่ใช่|ไม่ถูก|ไม่ครับ|ไม่ค่ะ|ไม่คะ|ไม่ๆ|ไม่ใช้|ผิด|เปล่า)`)
+
+// isDenyMessage reports a BARE denial: starts with a deny word, is short,
+// and carries no substitute date. ("ไม่ใช่ครับ วันที่ 12" is a correction —
+// the model should pivot with the new date, not get an open re-ask.)
+func isDenyMessage(msg string) bool {
+	m := strings.TrimSpace(msg)
+	return denyStartRe.MatchString(m) && !dateTokenRe.MatchString(m) && len([]rune(m)) <= 14
+}
+
+// confirmTopic classifies which flow a confirm-ask is about, so a repeated
+// same-topic confirm after a denial can be detected.
+func confirmTopic(s string) string {
+	switch {
+	case strings.Contains(s, "ย้ายออก"):
+		return "moveout"
+	case strings.Contains(s, "เลื่อน") || strings.Contains(s, "ครบกำหนด"):
+		return "duedate"
+	case strings.Contains(s, "ซ่อม"):
+		return "maintenance"
+	case strings.Contains(s, "ยกเลิก"):
+		return "cancel"
+	}
+	return ""
+}
+
+// lastAssistantContent returns the most recent assistant turn, or "".
+func lastAssistantContent(history []helpers.LLMHistoryMessage) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "assistant" {
+			return history[i].Content
+		}
+	}
+	return ""
 }
 
 // awaitingConfirmation reports whether the most recent assistant turn asked the

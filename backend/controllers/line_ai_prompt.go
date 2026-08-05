@@ -463,6 +463,42 @@ const thaiMonthAlt = `มกราคม|ม\.ค\.|กุมภาพันธ�
 var explicitDateRe = regexp.MustCompile(
 	`\d{4}-\d{2}-\d{2}|\d{1,2}\s*/\s*\d{1,2}|\d{1,2}\s*(?:` + thaiMonthAlt + `)|วันที่\s*\d{1,2}|(?i)\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)`)
 
+// dateTokenRe matches any date-ish token — explicit or relative — used to
+// detect "date-only" messages (below) and bare denials that carry no
+// substitute date.
+var dateTokenRe = regexp.MustCompile(
+	`วันที่\s*\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}\s*/\s*\d{1,2}|\d{1,2}\s*(?:` + thaiMonthAlt + `)|สิ้นเดือน|พรุ่งนี้|มะรืน|สัปดาห์หน้า|เดือนหน้า`)
+
+// dateOnlyFillers are the connectors/particles around a bare deadline
+// ("ไม่เกินวันที่ 10 นะครับ") — once the date token and these are stripped,
+// a date-only message has almost nothing left.
+var dateOnlyFillers = []string{
+	"ไม่เกิน", "ภายใน", "ก่อน", "ขอเป็น", "ขอ", "เอา", "เป็น", "วันนี้", "วัน",
+	"นะ", "น้า", "ครับ", "คับ", "ค้าบ", "ค่ะ", "คะ", "จ้า", "จ๊ะ", "ครัช",
+	"ผม", "หนู", "เลย", "แน่นอน", "นี้", "ๆ", " ", "\t", ".", "!",
+}
+
+// dateOnlyMessage reports whether the message is essentially JUST a
+// date/deadline — no action or topic words at all. Real production bug
+// (M107, 2026-08-05): a tenant whose bill was due that day opened the chat
+// with "ไม่เกินวันที่10นะครับ" (= "I'll pay by the 10th") and the 30B guessed
+// a MOVE-OUT request, then repeated the guess after being told ไม่ใช่.
+func dateOnlyMessage(msg string) bool {
+	if !dateTokenRe.MatchString(msg) {
+		return false
+	}
+	for _, kws := range [][]string{kwMoveOut, kwMaintenance, kwRequests, kwHandoff, kwBills, kwDueDate} {
+		if containsAnyKeyword(msg, kws) {
+			return false // has topic context — normal routing handles it
+		}
+	}
+	s := dateTokenRe.ReplaceAllString(msg, "")
+	for _, w := range dateOnlyFillers {
+		s = strings.ReplaceAll(s, w, "")
+	}
+	return len([]rune(s)) <= 4
+}
+
 // resolveIntendedDate walks the tenant's messages newest-first (current message,
 // then user turns in history) and returns the ISO date for the most recent
 // RELATIVE phrase — UNLESS a more recent message carries an explicit date, in

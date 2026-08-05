@@ -375,7 +375,8 @@ func TestAIQnASweep(t *testing.T) {
 		})
 	}
 	flowA14, flowD11, flowSat := mkFlowCtx("flow-a14"), mkFlowCtx("flow-day11"), mkFlowCtx("flow-satnext")
-	for _, c := range []*qnaCtx{flowA14, flowD11, flowSat} {
+	flowPay10, denyCtx := mkFlowCtx("flow-payby10"), mkFlowCtx("m107-deny")
+	for _, c := range []*qnaCtx{flowA14, flowD11, flowSat, flowPay10, denyCtx} {
 		c.truth = fmt.Sprintf("%s | เกินกำหนด %d วัน ค่าปรับ %.0f บาท", c.desc, c.truthDays, c.truthPen)
 	}
 	scenarios = append(scenarios,
@@ -383,6 +384,11 @@ func TestAIQnASweep(t *testing.T) {
 		scenario{ctx: flowD11, turns: []string{"เลื่อนวันจ่ายค่าห้องเป็นวันที่11", "ยืนยัน"}, kind: "flow-day11"},
 		scenario{ctx: flowSat, turns: []string{"ขอเลื่อนวันจ่ายเป็นวันเสาร์หน้าได้ไหมคะ", "ยืนยันค่ะ"}, kind: "flow-satnext"},
 		scenario{ctx: contexts[0], turns: []string{"ภายในวันที่15นี้ ยอดของหนูยังเป็น4,597บาท อยู่ใช่ไหมคะ"}, kind: "ask-overdue"},
+		// The M107 incident, both halves. A bare deadline with an unpaid bill
+		// must become a DUE-DATE flow (never a move-out guess), and a bare
+		// "ไม่ใช่ครับ" must never get the same wrong confirm again.
+		scenario{ctx: flowPay10, turns: []string{"ไม่เกินวันที่10นะครับ", "ยืนยันครับ"}, kind: "flow-payby10"},
+		scenario{ctx: denyCtx, turns: []string{"ไม่เกินวันที่10นะครับ", "ไม่ใช่ครับ"}, kind: "m107-deny"},
 	)
 
 	t.Logf("sweep: %d scenarios across %d contexts (today=%s)", len(scenarios), len(contexts), iso(0))
@@ -441,13 +447,34 @@ func TestAIQnASweep(t *testing.T) {
 					mon := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).
 						AddDate(0, 0, -((int(now.Weekday()) + 6) % 7))
 					want = mon.AddDate(0, 0, 5+7).Format("2006-01-02")
+				case "flow-payby10":
+					want = "-10" // day 10; month may roll if the sweep runs past the 10th
 				}
-				if err != nil {
+				switch {
+				case err != nil:
 					verdict, note = "FAIL", "no due-date request was saved"
-				} else if saved != want {
+				case want == "-10" && !strings.HasSuffix(saved, "-10"):
+					verdict, note = "FAIL", fmt.Sprintf("saved requested_date=%s want day 10", saved)
+				case want != "-10" && saved != want:
 					verdict, note = "FAIL", fmt.Sprintf("saved requested_date=%s want %s", saved, want)
-				} else {
+				default:
 					note = "saved requested_date=" + saved + " ✓"
+				}
+				// The bare-deadline flow must never have been read as move-out.
+				if sc.kind == "flow-payby10" && strings.Contains(turns[0].A, "ย้ายออก") {
+					verdict, note = "FAIL", "date-only message was read as MOVE-OUT"
+				}
+			}
+			// Deny-loop regression: turn 1 must not guess move-out, and after
+			// "ไม่ใช่ครับ" the reply must not re-ask the same confirmation.
+			if sc.kind == "m107-deny" {
+				if strings.Contains(turns[0].A, "ย้ายออก") {
+					verdict, note = "FAIL", "date-only message was read as MOVE-OUT"
+				} else if last := turns[len(turns)-1].A; strings.Contains(last, "ใช่ไหม") &&
+					confirmTopicLite(last) != "" && confirmTopicLite(last) == confirmTopicLite(turns[0].A) {
+					verdict, note = "FAIL", "repeated the same confirmation after a denial"
+				} else if verdict == "PASS" {
+					note = "denial answered with an open question ✓"
 				}
 			}
 			if sc.kind == "smalltalk" && verdict == "PASS" {
@@ -497,3 +524,19 @@ func TestAIQnASweep(t *testing.T) {
 }
 
 const a14SweepMessage = "สวัสดีค่ะ พอดีว่าทางผู้ปกครองหนูเคยคุยเรื่องค่าเช่าไปแล้วว่าขอจ่ายภายในวันที่15เพราะว่า ทางผู้ปกครองหนูโอนเงินมาจากต่างประเทศ ทุกวันที่ 10 ของทุกเดือนค่ะ ถ้าวันไหนตรงกับเสาร์อาทิตย์ก็จะได้เลื่อน การโอนไปอีกค่ะ จึงขออนุญาต เลื่อนนัดจ่ายค่าห้องเป็นวันที่ 15 ทุกเดือนได้ไหมคะ"
+
+// confirmTopicLite mirrors the production confirmTopic classifier (unexported
+// there) for the deny-loop assertion.
+func confirmTopicLite(s string) string {
+	switch {
+	case strings.Contains(s, "ย้ายออก"):
+		return "moveout"
+	case strings.Contains(s, "เลื่อน") || strings.Contains(s, "ครบกำหนด"):
+		return "duedate"
+	case strings.Contains(s, "ซ่อม"):
+		return "maintenance"
+	case strings.Contains(s, "ยกเลิก"):
+		return "cancel"
+	}
+	return ""
+}
