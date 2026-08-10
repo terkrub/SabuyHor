@@ -466,6 +466,16 @@ func (c *ApartmentController) Update(w http.ResponseWriter, r *http.Request) {
 	if req.DueDay != nil {
 		set["due_day"] = helpers.NormalizeDueDay(*req.DueDay)
 	}
+	if req.DueDateChangeLimit != nil {
+		v := *req.DueDateChangeLimit
+		if v < 0 {
+			v = 0
+		}
+		if v > 31 {
+			v = 31
+		}
+		set["due_date_change_limit"] = v
+	}
 	if req.PenaltyPerDay != nil {
 		set["penalty_per_day"] = helpers.NormalizePenaltyPerDay(*req.PenaltyPerDay)
 	}

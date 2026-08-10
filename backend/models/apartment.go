@@ -43,6 +43,13 @@ type Apartment struct {
 	// Defaults to true on new apartments via the create controller.
 	AutoReminderEnabled bool `bson:"auto_reminder_enabled" json:"autoReminderEnabled"`
 
+	// DueDateChangeLimit caps how many APPROVED due-date changes a tenant
+	// can get per bill month. Rejections do NOT consume the quota — the
+	// tenant may ask again; once the owner has approved this many for the
+	// month's bill, further requests are refused (with a penalty reminder).
+	// nil/unset = default 1. 0 = due-date requests disabled entirely.
+	DueDateChangeLimit *int `bson:"due_date_change_limit,omitempty" json:"dueDateChangeLimit,omitempty"`
+
 	CreatedAt time.Time `bson:"created_at" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updatedAt"`
 
@@ -96,4 +103,17 @@ type UpdateApartmentRequest struct {
 	PenaltyPerDay       *float64 `json:"penaltyPerDay"`
 	PenaltyEnabled      *bool    `json:"penaltyEnabled"`
 	AutoReminderEnabled *bool    `json:"autoReminderEnabled"`
+	DueDateChangeLimit  *int     `json:"dueDateChangeLimit"`
+}
+
+// EffectiveDueDateChangeLimit resolves the approved-changes-per-month cap:
+// unset means the historical default of 1; negative values clamp to 0.
+func (a *Apartment) EffectiveDueDateChangeLimit() int {
+	if a == nil || a.DueDateChangeLimit == nil {
+		return 1
+	}
+	if *a.DueDateChangeLimit < 0 {
+		return 0
+	}
+	return *a.DueDateChangeLimit
 }

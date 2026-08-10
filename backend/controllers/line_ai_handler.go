@@ -1622,6 +1622,50 @@ func (h *LineAIHandler) tenantTools(
 				}, nil
 			}
 
+			// Per-apartment quota: only APPROVED changes consume it, so a
+			// rejected tenant may ask again — but once the owner has granted
+			// the month's limit, refuse with a penalty-aware explanation.
+			limit := 1
+			var aptPenaltyPerDay float64
+			aptPenaltyEnabled := true
+			if h.Apartments != nil {
+				if apt, aerr := h.Apartments.GetOwned(ctx, ownerID, apartmentID); aerr == nil && apt != nil {
+					limit = apt.EffectiveDueDateChangeLimit()
+					aptPenaltyPerDay = apt.PenaltyPerDay
+					aptPenaltyEnabled = apt.PenaltyEnabled
+				}
+			}
+			penaltyPerDay := bill.PenaltyPerDay
+			penaltyOn := bill.PenaltyEnabled
+			if penaltyPerDay == 0 {
+				penaltyPerDay = aptPenaltyPerDay
+				penaltyOn = aptPenaltyEnabled
+			}
+			penaltyNote := ""
+			if penaltyOn && penaltyPerDay > 0 {
+				penaltyNote = fmt.Sprintf(" และหากชำระหลังวันครบกำหนด (%s) จะมีค่าปรับวันละ %.0f บาท",
+					formatThaiDateString(bill.DueDate), penaltyPerDay)
+			}
+			if limit == 0 {
+				return map[string]interface{}{
+					"error": "due_date_change_disabled",
+					"hint": "หอพักนี้ปิดรับคำขอเลื่อนวันชำระ — แจ้งผู้เช่าอย่างสุภาพว่าไม่สามารถขอเลื่อนได้" +
+						penaltyNote + " หากเดือดร้อนจริงให้ติดต่อเจ้าของหอโดยตรง",
+				}, nil
+			}
+			if approved, cerr := h.DueDateRequests.CountApprovedForPeriod(
+				ctx, ownerID, roomID, bill.Year, bill.Month); cerr == nil && approved >= int64(limit) {
+				return map[string]interface{}{
+					"error":         "limit_reached",
+					"approvedUsed":  approved,
+					"monthlyLimit":  limit,
+					"currentDue":    bill.DueDate,
+					"penaltyPerDay": penaltyPerDay,
+					"hint": fmt.Sprintf("เดือนนี้ได้รับอนุมัติเลื่อนวันชำระครบ %d ครั้งแล้ว ไม่สามารถขอเพิ่มได้", limit) +
+						" — แจ้งผู้เช่าอย่างสุภาพ" + penaltyNote,
+				}, nil
+			}
+
 			if existing, _ := h.DueDateRequests.GetPendingByRoom(ctx, roomID); existing != nil {
 				return map[string]interface{}{
 					"status":       "already_pending",

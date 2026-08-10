@@ -153,6 +153,12 @@ func (c *DueDateChangeRequestController) notifyTenantOfDecision(req *models.DueD
 		if note := strings.TrimSpace(req.OwnerNote); note != "" {
 			text += "\n\nหมายเหตุจากเจ้าของหอ:\n" + note
 		}
+		// Quota + penalty appendix (best-effort): once the month's approved
+		// quota is used up, say so now — and spell out the late fee — so the
+		// tenant isn't surprised when the AI refuses a second request.
+		if quotaNote := c.buildQuotaAppendix(ctx, req, dateText); quotaNote != "" {
+			text += quotaNote
+		}
 	case models.DueDateChangeRejected:
 		text = "❌ คำขอเลื่อนวันชำระไม่ได้รับการอนุมัติค่ะ\n\n- ห้อง " + req.RoomNumber +
 			"\n- วันครบกำหนดเดิม: " + req.CurrentDueDate
@@ -169,6 +175,51 @@ func (c *DueDateChangeRequestController) notifyTenantOfDecision(req *models.DueD
 		fmt.Printf("due-date notify failed apartment=%s line=%s status=%s err=%v\n",
 			req.ApartmentID.Hex(), req.LineUserID, req.Status, err)
 	}
+}
+
+// buildQuotaAppendix returns the "quota used up + late fee" postscript for an
+// approval notification, or "" when the tenant still has quota left (or the
+// lookups fail — this is a courtesy line, never a blocker). Runs after the
+// approval is persisted, so the count includes the request just granted.
+func (c *DueDateChangeRequestController) buildQuotaAppendix(
+	ctx context.Context, req *models.DueDateChangeRequest, newDueText string,
+) string {
+	if c.Apartments == nil || c.Requests == nil {
+		return ""
+	}
+	apt, err := c.Apartments.GetOwned(ctx, req.OwnerID, req.ApartmentID)
+	if err != nil || apt == nil {
+		return ""
+	}
+	limit := apt.EffectiveDueDateChangeLimit()
+	if limit <= 0 {
+		return ""
+	}
+	approved, err := c.Requests.CountApprovedForPeriod(
+		ctx, req.OwnerID, req.RoomID, req.BillYear, req.BillMonth)
+	if err != nil || approved < int64(limit) {
+		return ""
+	}
+
+	out := fmt.Sprintf("\n\n⚠️ สิทธิ์ขอเลื่อนวันชำระของเดือนนี้ใช้ครบแล้ว (%d/%d ครั้ง) จะไม่สามารถขอเลื่อนได้อีกในเดือนนี้",
+		approved, limit)
+
+	// Late-fee reminder: prefer the bill's penalty snapshot, fall back to
+	// the apartment's live setting for legacy bills without one.
+	penaltyPerDay := 0.0
+	penaltyOn := false
+	if c.Bills != nil {
+		if bill, berr := c.Bills.GetByID(ctx, req.OwnerID, req.BillID); berr == nil && bill != nil {
+			penaltyPerDay, penaltyOn = bill.PenaltyPerDay, bill.PenaltyEnabled
+		}
+	}
+	if penaltyPerDay == 0 {
+		penaltyPerDay, penaltyOn = apt.PenaltyPerDay, apt.PenaltyEnabled
+	}
+	if penaltyOn && penaltyPerDay > 0 {
+		out += fmt.Sprintf(" หากชำระหลังวันที่ %s จะมีค่าปรับวันละ %.0f บาทนะคะ", newDueText, penaltyPerDay)
+	}
+	return out
 }
 
 // resolveApartment gates an /apartments/{apartmentId}/... route through the

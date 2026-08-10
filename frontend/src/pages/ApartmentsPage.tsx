@@ -52,6 +52,7 @@ type FormValues = {
   penaltyPerDay?: number;
   penaltyEnabled?: boolean;
   autoReminderEnabled?: boolean;
+  dueDateChangeLimit?: number;
 };
 
 // totalRooms / availableRooms are NOT here — they're derived server-side
@@ -161,6 +162,7 @@ export function ApartmentsPage() {
       penaltyPerDay: a.penaltyPerDay ?? 100,
       penaltyEnabled: a.penaltyEnabled ?? true,
       autoReminderEnabled: a.autoReminderEnabled ?? true,
+      dueDateChangeLimit: a.dueDateChangeLimit ?? 1,
     });
     setOpen(true);
   }
@@ -184,6 +186,7 @@ export function ApartmentsPage() {
         penaltyPerDay: values.penaltyPerDay ?? 100,
         penaltyEnabled: values.penaltyEnabled ?? true,
         autoReminderEnabled: values.autoReminderEnabled ?? true,
+        dueDateChangeLimit: values.dueDateChangeLimit ?? 1,
       };
       if (editing) {
         const updated = await apartments.update(editing.id, payload);
@@ -500,6 +503,7 @@ export function ApartmentsPage() {
             penaltyPerDay: 100,
             penaltyEnabled: true,
             autoReminderEnabled: true,
+            dueDateChangeLimit: 1,
           }}
           preserve={false}
         >
@@ -629,6 +633,21 @@ export function ApartmentsPage() {
               </Form.Item>
             </Col>
           </Row>
+          <Form.Item
+            name="dueDateChangeLimit"
+            label="สิทธิ์ขอเลื่อนวันชำระ (อนุมัติได้ต่อเดือน)"
+            tooltip="นับเฉพาะคำขอที่อนุมัติ — ถ้าปฏิเสธ ผู้เช่ายังขอใหม่ได้ เมื่ออนุมัติครบตามจำนวนนี้ ระบบ AI จะไม่รับคำขอเพิ่มในเดือนนั้นและแจ้งเรื่องค่าปรับให้ผู้เช่าทราบ"
+            extra="0 = ปิดรับคำขอเลื่อนวันชำระ"
+          >
+            <InputNumber
+              min={0}
+              max={31}
+              step={1}
+              className="!w-full sm:!w-56"
+              addonAfter="ครั้ง/เดือน"
+              placeholder="1"
+            />
+          </Form.Item>
           <Form.Item
             name="autoReminderEnabled"
             label="แจ้งเตือนอัตโนมัติทาง LINE (ทุกวันที่ค้างชำระ)"

@@ -26,6 +26,9 @@ export type Apartment = {
   /** Auto-reminder worker toggle. When true (default), tenants get
    *  a LINE message every 5 overdue days while a bill is pending. */
   autoReminderEnabled?: boolean
+  /** How many APPROVED due-date changes a tenant can get per bill month.
+   *  Rejections don't count. Missing = default 1; 0 = requests disabled. */
+  dueDateChangeLimit?: number
   createdAt: string
   updatedAt: string
   /** Server-stamped role of the requesting user for this apartment.
@@ -81,6 +84,7 @@ export type CreateApartmentInput = {
   penaltyPerDay?: number
   penaltyEnabled?: boolean
   autoReminderEnabled?: boolean
+  dueDateChangeLimit?: number
 }
 
 export type UpdateApartmentInput = Partial<CreateApartmentInput>

@@ -156,6 +156,24 @@ func (r *DueDateChangeRequestRepository) CancelByTenant(
 // CountPendingByApartment counts requests still awaiting an owner decision.
 // Feeds the sidebar's "needs attention" badge — a plain CountDocuments so the
 // badge costs nothing next to loading the full list.
+// CountApprovedForPeriod counts APPROVED requests for a room's bill month —
+// the number that consumed the apartment's per-month change quota. Pending
+// and rejected requests deliberately don't count: the tenant may ask again
+// until the owner has actually granted the limit.
+func (r *DueDateChangeRequestRepository) CountApprovedForPeriod(
+	ctx context.Context,
+	ownerID, roomID bson.ObjectID,
+	billYear, billMonth int,
+) (int64, error) {
+	return r.coll.CountDocuments(ctx, bson.M{
+		"owner_id":   ownerID,
+		"room_id":    roomID,
+		"bill_year":  billYear,
+		"bill_month": billMonth,
+		"status":     models.DueDateChangeApproved,
+	})
+}
+
 func (r *DueDateChangeRequestRepository) CountPendingByApartment(
 	ctx context.Context,
 	ownerID, apartmentID bson.ObjectID,
