@@ -81,6 +81,11 @@ type SlipVerification struct {
 	// paid for several months at once (split-pay reverse).
 	PaidBillIDs []bson.ObjectID `bson:"paid_bill_ids,omitempty" json:"paidBillIds,omitempty"`
 
+	// OverpaidAmount is the surplus when the slip exceeded everything the
+	// room owed: the bills are settled and this much is refundable to the
+	// tenant. Shown in the review history so the owner remembers to return it.
+	OverpaidAmount float64 `bson:"overpaid_amount,omitempty" json:"overpaidAmount,omitempty"`
+
 	// SlipImageData holds the raw slip image bytes so the owner can see the
 	// slip during review and in the resolved history. Captured at intake and
 	// retained for every state (auto-paid included) until the row's 90-day

@@ -301,6 +301,11 @@ export function SlipReviewPage() {
                           ผู้รับ <span className="text-slate-800">{slip.receiverName}</span>
                         </span>
                       )}
+                      {(slip.overpaidAmount ?? 0) > 0 && (
+                        <span className="font-medium text-emerald-700">
+                          💰 โอนเกิน {thb.format(slip.overpaidAmount ?? 0)} — คืนผู้เช่า
+                        </span>
+                      )}
                     </div>
 
                     {slip.pendingBills.length > 0 ? (
@@ -386,6 +391,24 @@ export function SlipReviewPage() {
             </Checkbox>
           ))}
         </Checkbox.Group>
+        {approving?.amount != null && approving.amount > 0 && (() => {
+          const selectedTotal = (approving.pendingBills ?? [])
+            .filter((b) => selectedBills.includes(b.id))
+            .reduce((s, b) => s + billExpected(b), 0)
+          const diff = approving.amount - selectedTotal
+          return (
+            <div className="mt-3 rounded bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              ยอดสลิป <strong>{thb.format(approving.amount)}</strong>
+              {' · '}บิลที่เลือก <strong>{thb.format(selectedTotal)}</strong>
+              {selectedTotal > 0 && diff > 0.01 && (
+                <span className="text-emerald-700"> — โอนเกิน {thb.format(diff)} (ควรคืนผู้เช่า)</span>
+              )}
+              {selectedTotal > 0 && diff < -0.01 && (
+                <span className="text-amber-700"> — ขาดอีก {thb.format(-diff)}</span>
+              )}
+            </div>
+          )
+        })()}
       </Modal>
 
       {/* Reject — optional note to the tenant */}

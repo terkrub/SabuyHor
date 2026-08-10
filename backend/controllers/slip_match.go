@@ -116,6 +116,26 @@ func cumulativeWindow(
 	return 0, 0, false
 }
 
+// totalPendingResidual sums what the room still owes across ALL its pending
+// bills (penalties included, partial payments subtracted). When a slip
+// EXCEEDS this, the tenant overpaid: there is no ambiguity about which bills
+// the money covers — it covers all of them — so the overpay strategy may
+// close everything and record the surplus. Any amount at or below the total
+// stays with the exact/cumulative/partial strategies.
+func totalPendingResidual(
+	oldest []models.Bill,
+	penaltyByID map[bson.ObjectID]float64,
+) float64 {
+	sum := 0.0
+	for i := range oldest {
+		r := effectiveResidual(&oldest[i], penaltyByID[oldest[i].ID])
+		if r > 0 {
+			sum += r
+		}
+	}
+	return sum
+}
+
 // decideSlipMatch is the pure decision: given a slip amount, a bill,
 // and the bill's current penalty, what should we do? No side effects.
 // Caller is responsible for any persistence.

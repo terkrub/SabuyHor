@@ -118,7 +118,8 @@ type SlipDryRunResult struct {
 // the owner can sanity-check the logic.
 type SlipDryRunBillMatch struct {
 	RoomChecked     bool                    `json:"roomChecked"`
-	Strategy        string                  `json:"strategy"` // "single" | "cumulative" | "partial" | "none"
+	Strategy        string                  `json:"strategy"` // "single" | "cumulative" | "overpay" | "partial" | "none"
+	OverpaidAmount  float64                 `json:"overpaidAmount,omitempty"`
 	MatchedBills    []SlipDryRunMatchedBill `json:"matchedBills"`
 	PartialCredit   float64                 `json:"partialCredit,omitempty"`
 	ResidualAfter   float64                 `json:"residualAfter,omitempty"`
@@ -268,6 +269,20 @@ func (s *SlipVerifier) DryRun(
 		matched := make([]SlipDryRunMatchedBill, 0, end-start+1)
 		for j := start; j <= end; j++ {
 			matched = append(matched, toMatched(oldest[j], penaltyByID[oldest[j].ID]))
+		}
+		out.BillMatch.MatchedBills = matched
+		return out, nil
+	}
+
+	// Strategy 3.5 — overpayment: slip exceeds the room's ENTIRE debt, so
+	// every pending bill closes and the surplus is refundable. Mirrors the
+	// live matcher exactly.
+	if totalOwed := totalPendingResidual(oldest, penaltyByID); totalOwed > 0 && out.Amount > totalOwed+0.01 {
+		out.BillMatch.Strategy = "overpay"
+		out.BillMatch.OverpaidAmount = out.Amount - totalOwed
+		matched := make([]SlipDryRunMatchedBill, 0, len(oldest))
+		for i := range oldest {
+			matched = append(matched, toMatched(oldest[i], penaltyByID[oldest[i].ID]))
 		}
 		out.BillMatch.MatchedBills = matched
 		return out, nil
@@ -562,6 +577,17 @@ func (s *SlipVerifier) tryVerify(
 	if result != nil && len(result.PaidBillIDs) > 0 {
 		row.Status = models.SlipVerifiedPaid
 		row.PaidBillIDs = result.PaidBillIDs
+		if result.OverpaidAmount > 0 {
+			// Overpay: bills are settled AND the tenant is owed change. Both
+			// sides hear the number — the row for the owner's history, the
+			// ack for the tenant.
+			row.OverpaidAmount = result.OverpaidAmount
+			row.VerifyReason = fmt.Sprintf("matched_%d_bills_overpaid", len(result.PaidBillIDs))
+			s.persistFinal(ctx, row)
+			s.pushAck(ctx, accessToken, row.LineUserID,
+				s.buildOverpaidMessage(row.Amount, result.OverpaidAmount, len(result.PaidBillIDs)))
+			return
+		}
 		row.VerifyReason = fmt.Sprintf("matched_%d_bills", len(result.PaidBillIDs))
 		s.persistFinal(ctx, row)
 		s.pushAck(ctx, accessToken, row.LineUserID,
@@ -734,6 +760,9 @@ type slipMatchResult struct {
 	PartialBillID  *bson.ObjectID
 	CreditedAmount float64
 	ResidualAfter  float64
+	// OverpaidAmount is the surplus when the slip exceeded EVERYTHING the
+	// room owed: all pending bills were closed and this much is refundable.
+	OverpaidAmount float64
 }
 
 // syncFinancePaid mirrors a bill's payment state into its FinanceEntry, so an
@@ -873,6 +902,45 @@ func (s *SlipVerifier) matchAndApply(
 		return &slipMatchResult{PaidBillIDs: paidIDs}, nil
 	}
 
+	// Strategy 3.5 — overpayment. The slip is bigger than EVERYTHING the
+	// room owes, so there is no ambiguity about which bills it covers:
+	// close them all and record the surplus. The surplus is credited onto
+	// the LAST (newest) bill's paid_amount so the books show the money
+	// actually received; the slip row carries OverpaidAmount so the owner
+	// knows how much to hand back. Amounts between one bill's residual and
+	// the total (with no exact cumulative fit) stay ambiguous and still go
+	// to manual review.
+	if totalOwed := totalPendingResidual(oldest, penaltyByID); totalOwed > 0 && amount > totalOwed+0.01 {
+		surplus := amount - totalOwed
+		paidIDs := make([]bson.ObjectID, 0, len(oldest))
+		for j := range oldest {
+			bb := oldest[j]
+			expected := effectiveExpectedTotal(&bb, penaltyByID[bb.ID])
+			credit := expected - bb.PaidAmount
+			if credit < 0 {
+				credit = 0
+			}
+			if j == len(oldest)-1 {
+				credit += surplus
+			}
+			updated, err := s.Bills.ApplyPayment(ctx, ownerID, bb.ID,
+				repositories.BillPayment{
+					AmountToCredit:    credit,
+					LockExpectedTotal: expected,
+					MarkPaid:          true,
+				})
+			if err != nil {
+				// Same recovery contract as the cumulative path: surface the
+				// bills already closed so the duplicate guard sees this slip.
+				return &slipMatchResult{PaidBillIDs: paidIDs, OverpaidAmount: surplus},
+					fmt.Errorf("apply payment (overpay) bill=%s: %w", bb.ID.Hex(), err)
+			}
+			s.syncFinancePaid(ctx, ownerID, updated)
+			paidIDs = append(paidIDs, updated.ID)
+		}
+		return &slipMatchResult{PaidBillIDs: paidIDs, OverpaidAmount: surplus}, nil
+	}
+
 	// Strategy 4 (fallback) — apply slip as a partial credit if we
 	// found one earlier. This is intentionally LAST: we'd rather
 	// close a bill outright than start a partial-pay state when an
@@ -921,6 +989,22 @@ func (s *SlipVerifier) buildPaidMessage(amount float64, billCount int) string {
 	return fmt.Sprintf(
 		"ยืนยันยอด %s บาทสำเร็จ ✅\nระบบอัปเดต %d บิลเป็นชำระแล้วเรียบร้อยค่ะ ขอบคุณมากนะคะ 🙏",
 		formatBaht(amount), billCount)
+}
+
+// buildOverpaidMessage confirms payment AND tells the tenant exactly how
+// much extra they sent — the bill is settled, the change is theirs to
+// collect from the owner.
+func (s *SlipVerifier) buildOverpaidMessage(amount, overpaid float64, billCount int) string {
+	billWord := "บิลเป็นชำระแล้ว"
+	if billCount > 1 {
+		billWord = fmt.Sprintf("%d บิลเป็นชำระแล้ว", billCount)
+	}
+	return fmt.Sprintf(
+		"ยืนยันยอด %s บาทสำเร็จ ✅\n"+
+			"ระบบอัปเดต%sเรียบร้อยค่ะ\n"+
+			"💰 ยอดที่โอนเกินมา: %s บาท\n"+
+			"กรุณาติดต่อเจ้าของหอเพื่อรับเงินส่วนเกินคืนนะคะ 🙏",
+		formatBaht(amount), billWord, formatBaht(overpaid))
 }
 
 // buildPartialMessage acknowledges a slip that didn't fully cover a

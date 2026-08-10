@@ -35,6 +35,8 @@ export type SlipReviewItem = {
   transRef?: string
   receiverName?: string
   verifyReason?: string
+  /** Surplus refundable to the tenant when the slip exceeded everything owed. */
+  overpaidAmount?: number
   lastError?: string
   paidBillIds?: string[]
   decidedAt?: string
