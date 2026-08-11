@@ -458,6 +458,7 @@ func main() {
 			Settings:      lineSettingsRepo,
 			Profiles:      apartmentProfileRepo,
 			Finance:       financeRepo,
+			Apartments:    apartmentRepo,
 		}
 		log.Printf("slip verifier enabled (base=%s)", cfg.EasySlipBaseURL)
 	}

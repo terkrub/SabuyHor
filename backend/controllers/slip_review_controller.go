@@ -119,6 +119,12 @@ func (c *SlipReviewController) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
+	// Apartment penalty fallback for legacy bills — the picker must price
+	// bills the way the tenant was billed (same rule as the live matcher).
+	var apt *models.Apartment
+	if c.Apartments != nil {
+		apt, _ = c.Apartments.GetOwned(ctx, ownerID, apartmentID)
+	}
 	items := make([]slipReviewResponse, 0, len(rows))
 	for i := range rows {
 		row := rows[i]
@@ -131,8 +137,7 @@ func (c *SlipReviewController) List(w http.ResponseWriter, r *http.Request) {
 		// The room's still-pending bills become the approve picker options.
 		if pending, err := c.Bills.ListByRoom(ctx, ownerID, row.RoomID, "pending", 24); err == nil {
 			for _, b := range pending {
-				_, penalty := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
-				item.PendingBills = append(item.PendingBills, toMatched(b, penalty))
+				item.PendingBills = append(item.PendingBills, toMatched(b, billPenaltyNow(&b, apt, now)))
 			}
 		}
 		items = append(items, item)

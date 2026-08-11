@@ -50,6 +50,13 @@ type SlipVerifier struct {
 	// path left the entry stuck at "pending" — the bill read as paid in bill
 	// history while the money never showed up as income on the finance page.
 	Finance *repositories.FinanceRepository
+	// Apartments supplies the penalty-terms fallback for bills without their
+	// own due/penalty snapshot (resolveBillPenaltyTerms). Without it the
+	// matcher computed penalty 0 for such bills while every tenant-facing
+	// surface showed the apartment-fallback fee — a tenant paying exactly
+	// base+penalty was then told they OVERPAID by the penalty. nil degrades
+	// to raw snapshot fields (legacy behavior).
+	Apartments *repositories.ApartmentRepository
 }
 
 // SlipIntake is the input to NewSlipReceived — all the context we
@@ -231,12 +238,16 @@ func (s *SlipVerifier) DryRun(
 
 	// Mirror the live decision tree from matchAndApply. Penalty is
 	// snapshot at dry-run time so the result reflects "what would
-	// happen RIGHT NOW if this slip arrived".
+	// happen RIGHT NOW if this slip arrived" — including the apartment
+	// penalty fallback for legacy bills, exactly like the live matcher.
 	now := time.Now()
+	var apt *models.Apartment
+	if s.Apartments != nil {
+		apt, _ = s.Apartments.GetOwned(ctx, ownerID, apartmentID)
+	}
 	penaltyByID := make(map[bson.ObjectID]float64, len(oldest))
 	for _, b := range oldest {
-		_, p := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
-		penaltyByID[b.ID] = p
+		penaltyByID[b.ID] = billPenaltyNow(&b, apt, now)
 	}
 
 	// Strategies 1+2 — single-bill complete / forgiving. Walk oldest
@@ -549,7 +560,7 @@ func (s *SlipVerifier) tryVerify(
 	}
 
 	// Multi-strategy bill matching (full / forgiving / partial / multi).
-	result, err := s.matchAndApply(ctx, row.OwnerID, row.RoomID, row.Amount, time.Now())
+	result, err := s.matchAndApply(ctx, row.OwnerID, row.ApartmentID, row.RoomID, row.Amount, time.Now())
 	if err != nil {
 		log.Printf("slip match-pay error apartment=%s slip=%s: %v",
 			row.ApartmentID.Hex(), row.ID.Hex(), err)
@@ -804,7 +815,7 @@ func (s *SlipVerifier) syncFinancePaid(
 // means "no match" (caller writes unmatched status + sad ack).
 func (s *SlipVerifier) matchAndApply(
 	ctx context.Context,
-	ownerID, roomID bson.ObjectID,
+	ownerID, apartmentID, roomID bson.ObjectID,
 	amount float64,
 	now time.Time,
 ) (*slipMatchResult, error) {
@@ -824,12 +835,19 @@ func (s *SlipVerifier) matchAndApply(
 		oldest[len(pending)-1-i] = b
 	}
 
+	// Penalty terms fallback: legacy bills (no due/penalty snapshot) must be
+	// priced the way the tenant was billed — via the apartment settings.
+	// Best-effort: a failed load degrades to raw snapshot fields.
+	var apt *models.Apartment
+	if s.Apartments != nil {
+		apt, _ = s.Apartments.GetOwned(ctx, ownerID, apartmentID)
+	}
+
 	// Pre-compute current penalty per bill so we don't recompute
 	// inside the decision loop. Captures a single "now" snapshot.
 	penaltyByID := make(map[bson.ObjectID]float64, len(oldest))
 	for _, b := range oldest {
-		_, p := helpers.ComputePenalty(b.DueDate, b.PenaltyPerDay, b.PenaltyEnabled, now)
-		penaltyByID[b.ID] = p
+		penaltyByID[b.ID] = billPenaltyNow(&b, apt, now)
 	}
 
 	// Single-bill matches share decideSlipMatch — walk the bills

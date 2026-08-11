@@ -131,7 +131,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 		room := bson.NewObjectID()
 		bill, entryID := makeBill(t, room, 1, 3500)
 
-		res, err := verifier.matchAndApply(ctx, owner, room, 3500, time.Now())
+		res, err := verifier.matchAndApply(ctx, owner, apt, room, 3500, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}
@@ -150,7 +150,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 		b1, e1 := makeBill(t, room, 2, 1200)
 		b2, e2 := makeBill(t, room, 3, 800)
 
-		res, err := verifier.matchAndApply(ctx, owner, room, 2000, time.Now())
+		res, err := verifier.matchAndApply(ctx, owner, apt, room, 2000, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}
@@ -170,7 +170,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 		room := bson.NewObjectID()
 		bill, entryID := makeBill(t, room, 4, 3000)
 
-		res, err := verifier.matchAndApply(ctx, owner, room, 1000, time.Now())
+		res, err := verifier.matchAndApply(ctx, owner, apt, room, 1000, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}
@@ -239,7 +239,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 		}
 		owed := bill.GrandTotal + penalty // 800
 
-		res, err := verifier.matchAndApply(ctx, owner, room, owed, time.Now())
+		res, err := verifier.matchAndApply(ctx, owner, apt, room, owed, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}
@@ -278,7 +278,7 @@ func TestSlipAutoVerifySyncsFinanceEntry(t *testing.T) {
 			t.Fatalf("seed partial payment: %v", err)
 		}
 
-		res, err := verifier.matchAndApply(ctx, owner, room, 2000, time.Now())
+		res, err := verifier.matchAndApply(ctx, owner, apt, room, 2000, time.Now())
 		if err != nil {
 			t.Fatalf("matchAndApply: %v", err)
 		}

@@ -2,9 +2,11 @@ package controllers
 
 import (
 	"math"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"sabuyhor/backend/helpers"
 	"sabuyhor/backend/models"
 	"sabuyhor/backend/repositories"
 )
@@ -114,6 +116,18 @@ func cumulativeWindow(
 		}
 	}
 	return 0, 0, false
+}
+
+// billPenaltyNow computes a bill's CURRENT late fee through the same
+// fallback chain every tenant-facing surface uses (resolveBillPenaltyTerms:
+// bill snapshot first, apartment settings for legacy/empty snapshots).
+// The slip pipeline must price the debt exactly like the bill card and the
+// AI do — computing from raw snapshot fields made a base+penalty payment on
+// a legacy bill read as an OVERPAY of exactly the penalty.
+func billPenaltyNow(b *models.Bill, apt *models.Apartment, now time.Time) float64 {
+	due, perDay, enabled := resolveBillPenaltyTerms(b, apt)
+	_, p := helpers.ComputePenalty(due, perDay, enabled, now)
+	return p
 }
 
 // totalPendingResidual sums what the room still owes across ALL its pending
