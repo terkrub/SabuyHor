@@ -397,6 +397,44 @@ func (h *LineAIHandler) Handle(
 		}
 	}
 
+	// Partial-payment policy guard: a split/installment/item-only ask must
+	// always be refused. The prompt teaches it, but the model drifts into
+	// greetings or handoffs (especially on tone-stripped typing) — when the
+	// reply doesn't refuse, replace it with the canonical refusal + live
+	// total owed. See line_ai_partialpay_guard.go.
+	if h.Bills != nil && partialPayAsked(userMessage) {
+		// Replace when the reply fails to refuse — or refuses but volunteers
+		// a banned alternative (postpone / contact-owner). The tenant raising
+		// postponement THEMSELVES exempts the reply: that's the normal flow.
+		userRaisedPostpone := strings.Contains(normalizeThaiTypos(userMessage), "เลือน")
+		if !refusesPartialPay(final) ||
+			(!userRaisedPostpone && volunteersForbiddenAlternative(final)) {
+			log.Printf("ai: enforced full-payment policy apartment=%s line=%s reply=%q",
+				apartmentID.Hex(), lineUserID, final)
+			final = h.buildPartialPayRefusal(ctx, ownerID, *user.RoomID, apartment)
+		}
+	}
+
+	// Greeting-fallback guard: a due/penalty/total-owed question answered
+	// with the greeting boilerplate means the model whiffed (no tool call).
+	// Replace it with the canonical computed due-line. The no-digit check
+	// keeps this away from real answers that merely end with a courtesy
+	// "มีอะไรให้ช่วยเพิ่มเติมไหมคะ" — a real bill answer always has numbers.
+	if h.Bills != nil && strings.Contains(final, "มีอะไรให้ช่วย") &&
+		!strings.ContainsAny(final, "0123456789") {
+		normMsg := normalizeThaiTypos(userMessage)
+		if tplOverdue.MatchString(userMessage) || tplOverdueNorm.MatchString(normMsg) ||
+			strings.Contains(normMsg, "ทังหมดเทาไหร") || strings.Contains(normMsg, "เทาไหรตอนนี") {
+			if truths := h.pendingDueTruths(ctx, ownerID, *user.RoomID, apartment); len(truths) > 0 {
+				if line := canonicalDueLine(truths); line != "" {
+					log.Printf("ai: replaced greeting fallback on due/penalty ask apartment=%s line=%s",
+						apartmentID.Hex(), lineUserID)
+					final = line
+				}
+			}
+		}
+	}
+
 	// Door-code leak guard. The code is the tenant's own, but the prompt only
 	// reveals it on a DIRECT ask (so it isn't left sitting in chat history). If
 	// the tenant didn't ask for it yet the reply volunteers it, drop the line

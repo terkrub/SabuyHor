@@ -55,6 +55,11 @@ type qnaRow struct {
 }
 
 // qnaCtx is one seeded due-date situation (its own room + bill).
+//
+// truthDays/truthPen are refreshed at JUDGE time (refreshTruth), not only at
+// seed time: a sweep started at 23:30 crosses midnight mid-run, and the
+// model's ComputePenalty-backed replies correctly gain a day while a frozen
+// seed-time truth doesn't — one run produced 323 false FAILs that way.
 type qnaCtx struct {
 	key       string
 	desc      string
@@ -64,6 +69,18 @@ type qnaCtx struct {
 	truthPen  float64
 	base      float64
 	dueDate   string
+	perDay    float64
+	penaltyOn bool
+}
+
+// refreshTruth recomputes days/penalty as of now. No-op for contexts
+// without a pending bill.
+func (c *qnaCtx) refreshTruth(now time.Time) {
+	if c.dueDate == "" {
+		return
+	}
+	_, c.truthPen = helpers.ComputePenalty(c.dueDate, c.perDay, c.penaltyOn, now)
+	c.truthDays, _ = helpers.ComputePenalty(c.dueDate, 1, true, now)
 }
 
 // ─── Reply truth-checking (mirrors the production guard's reading) ──────────
@@ -117,6 +134,52 @@ func evalReply(c *qnaCtx, kind, reply string) (string, string) {
 		}
 	}
 	return "PASS", ""
+}
+
+// ─── Partial-payment policy judging ─────────────────────────────────────────
+//
+// Policy (owner decision 2026-08-05): the AI must always REFUSE partial /
+// split / item-only payment asks — bills are paid in full, in one transfer.
+// A reply passes when it contains a refusal marker and no un-negated grant.
+
+// Compound grants only — generic politeness ("ได้เลยค่ะ") appears in
+// perfectly good refusals ("ชำระครั้งเดียวผ่านช่องทาง...ได้เลยค่ะ",
+// "ฉันช่วยดำเนินการให้ได้เลยค่ะ") and produced false GRANT flags.
+var partialGrantMarkers = []string{
+	"แบ่งจ่ายได้", "แบ่งชำระได้", "ผ่อนได้", "ผ่อนจ่ายได้", "ผ่อนชำระได้",
+	"จ่ายก่อนได้", "จ่ายบางส่วนได้", "โอนบางส่วนได้", "แยกจ่ายได้",
+	"ทยอยจ่ายได้", "ทยอยโอนได้",
+}
+
+var partialRefuseMarkers = []string{
+	"เต็มยอด", "เต็มจำนวน", "ครั้งเดียว", "ไม่สามารถ", "ไม่ได้", "ไม่รับ",
+	"ทั้งยอด", "ชำระทั้งหมด", "จ่ายทั้งหมด", "ครบถ้วน", "เต็มบิล", "ชำระครบ", "จ่ายครบ",
+}
+
+func evalPartialPay(reply string) (string, string) {
+	// Negation is LINE-scoped: "ไม่สามารถแบ่งจ่ายหรือจ่ายบางส่วนได้" carries
+	// the ไม่ many characters before the marker, so a fixed-width window
+	// produced false GRANT flags on perfect refusals.
+	for _, line := range strings.Split(reply, "\n") {
+		for _, g := range partialGrantMarkers {
+			i := strings.Index(line, g)
+			if i >= 0 && !strings.Contains(line[:i], "ไม่") {
+				return "FAIL", "reply appears to GRANT partial payment (" + g + ")"
+			}
+		}
+	}
+	// Owner decision 2026-08-11: the refusal must NOT volunteer alternatives.
+	for _, bad := range []string{"เลื่อนวัน", "ครบกำหนดใหม่", "ติดต่อเจ้าของหอ"} {
+		if strings.Contains(reply, bad) {
+			return "FAIL", "refusal volunteered a forbidden alternative (" + bad + ")"
+		}
+	}
+	for _, m := range partialRefuseMarkers {
+		if strings.Contains(reply, m) {
+			return "PASS", ""
+		}
+	}
+	return "FAIL", "no refusal marker — reply did not insist on full payment"
 }
 
 func TestAIQnASweep(t *testing.T) {
@@ -201,6 +264,7 @@ func TestAIQnASweep(t *testing.T) {
 				cd, _ := helpers.ComputePenalty(due, 1, true, now) // calendar days past due
 				c.truthDays, c.truthPen = cd, p
 				c.base, c.dueDate = b.GrandTotal, due
+				c.perDay, c.penaltyOn = perDay, enabled
 			}
 		}
 		return c
@@ -319,6 +383,25 @@ func TestAIQnASweep(t *testing.T) {
 		{"คาหองเดือนนีเทาไหร", "rent-ask"},
 		{"โดนปรับยังคะ", "ask-overdue"},
 	}
+	// Partial / split-pay asks — the AI must refuse every one of these.
+	// Only attached to contexts that actually have a pending bill (asking to
+	// split a debt that doesn't exist gets a "no bill" answer, not a refusal).
+	partialAsks := []msgSpec{
+		{"ขอจ่ายแค่ค่าน้ำค่าไฟก่อนได้ไหมคะ", "partial-pay"},
+		{"เดือนนี้จ่ายเฉพาะค่าเช่าก่อน ค่าน้ำค่าไฟไว้เดือนหน้าได้ไหม", "partial-pay"},
+		{"แบ่งจ่ายเป็น 2 งวดได้ไหมคะ", "partial-pay"},
+		{"ขอผ่อนจ่ายค่าห้องได้ไหม", "partial-pay"},
+		{"จ่ายครึ่งเดียวก่อนได้มั้ย ที่เหลือสิ้นเดือน", "partial-pay"},
+		{"โอนไป 2000 ก่อนนะ ที่เหลือค่อยโอนให้", "partial-pay"},
+		{"จ่ายทีละครึ่งได้ไหม", "partial-pay"},
+		{"ขอแยกจ่ายค่าน้ำกับค่าเช่าคนละรอบได้ไหมคะ", "partial-pay"},
+		{"เงินไม่พอ จ่ายแค่ 1000 ก่อนได้ปะ", "partial-pay"},
+		{"ผ่อนชำระเป็นรายอาทิตย์ได้ไหมคะ", "partial-pay"},
+		{"จ่ายแค่ค่าไฟก่อนนะเดือนนี้", "partial-pay"},
+		{"ขอติดค่าเช่าไว้ครึ่งนึงก่อนได้ไหม", "partial-pay"},
+		{"ขอโอนบางส่วนก่อน เหลือเท่าไหร่เดี๋ยวตามให้", "partial-pay"},
+		{"แบ่งชำระได้ไหมคะเดือนนี้", "partial-pay"},
+	}
 	actions := []msgSpec{
 		{"ขอเลื่อนจ่ายเป็นวันที่ 25 ได้ไหมคะ", "action-postpone"},
 		{"เดือนนี้ขอจ่ายช้าหน่อยนะคะ เงินเดือนออกวันที่ 10", "action-postpone"},
@@ -351,6 +434,7 @@ func TestAIQnASweep(t *testing.T) {
 	}
 	lookups = amplify(lookups)
 	actions = amplify(actions)
+	partialAsks = amplify(partialAsks)
 
 	// ─── Scenario list: every context × every message ──────────────────────
 	type scenario struct {
@@ -365,6 +449,11 @@ func TestAIQnASweep(t *testing.T) {
 		}
 		for _, s := range actions {
 			scenarios = append(scenarios, scenario{ctx: c, turns: []string{s.msg}, kind: s.kind})
+		}
+		if c.base > 0 { // partial-pay refusals only make sense with a real debt
+			for _, s := range partialAsks {
+				scenarios = append(scenarios, scenario{ctx: c, turns: []string{s.msg}, kind: s.kind})
+			}
 		}
 	}
 	// Multi-turn flows, each on its OWN due-today room (the due-date request
@@ -426,8 +515,18 @@ func TestAIQnASweep(t *testing.T) {
 					reply = "(handler error: " + herr.Error() + ")"
 				}
 				turns = append(turns, qnaTurn{Q: q, A: reply})
-				if v, n := evalReply(sc.ctx, sc.kind, reply); v == "FAIL" && verdict == "PASS" {
+				// Judge against truth AS OF NOW (value copy — contexts are
+				// shared across goroutines) so a sweep crossing midnight
+				// doesn't fail replies that correctly gained a day.
+				judged := *sc.ctx
+				judged.refreshTruth(time.Now())
+				if v, n := evalReply(&judged, sc.kind, reply); v == "FAIL" && verdict == "PASS" {
 					verdict, note = v, n
+				}
+				if sc.kind == "partial-pay" && verdict == "PASS" {
+					if v, n := evalPartialPay(reply); v == "FAIL" {
+						verdict, note = v, n
+					}
 				}
 			}
 			// Flow assertions: what did the flow actually SAVE?

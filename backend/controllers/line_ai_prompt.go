@@ -318,6 +318,9 @@ var (
 		// questions carry stronger signals (บิล/ยอด/เท่าไหร่), so scope it.
 		"บิล", "ค่าเช่า", "ค่าน้ำ", "ค่าไฟ", "ค่าห้อง", "ยอด", "จ่าย", "ชำระ", "ค้างชำระ",
 		"หนี้", "เท่าไหร่", "เท่าไร", "กี่บาท", "มิเตอร์", "หน่วย", "ขั้นต่ำ", "มัดจำ",
+		// Penalty / overdue asks ("มีค่าปรับไหม", "เกินกำหนดกี่วัน") carry no
+		// other bill keyword — without these the model gets NO bill guidance.
+		"ค่าปรับ", "โดนปรับ", "ถูกปรับ", "เกินกำหนด",
 		"ข้อมูลห้อง", "รหัสประตู", "คีย์การ์ด", "วันเข้าพัก", "deposit", "bill",
 		// Bill-delivery phrasings so send_my_bill routing (modBills) triggers.
 		"qr", "คิวอาร์", "ใบแจ้งหนี้", "สลิป", "invoice",
@@ -327,6 +330,15 @@ var (
 	}
 	kwDueDate = []string{
 		"เลื่อน", "ครบกำหนด", "ขยายเวลา", "จ่ายช้า", "เลื่อนจ่าย", "เลื่อนชำระ", "เลื่อนวัน", "ขอเวลา", "ผ่อนผัน", "ยืดเวลา",
+	}
+	// Partial / split-payment asks — the answer is always a polite NO
+	// (modPartialPay). "ผ่อน" also trips kwDueDate via "ผ่อนผัน"; loading
+	// both modules is fine (false positives only add tokens).
+	kwPartialPay = []string{
+		"แบ่งจ่าย", "แบ่งชำระ", "ผ่อน", "บางส่วน", "ครึ่งเดียว", "ครึ่งนึง", "ครึ่งหนึ่ง", "ครึ่งเดือน",
+		"จ่ายแค่", "จ่ายเฉพาะ", "จ่ายก่อน", "โอนก่อน", "ทีละ", "แยกจ่าย", "แยกชำระ", "งวด",
+		"ติดไว้", "ค้างไว้", "เงินไม่พอ", "ไม่พอจ่าย", "จ่ายไม่ครบ", "โอนไม่ครบ",
+		"ค่อยโอน", "ค่อยจ่าย", "เดี๋ยวโอน", "เดี๋ยวจ่าย",
 	}
 	kwMaintenance = []string{
 		"แจ้งซ่อม", "ซ่อม", "เสีย", "พัง", "ชำรุด", "รั่ว", "ไม่ติด", "ไม่เย็น", "ไฟดับ",
@@ -523,7 +535,13 @@ func resolveIntendedDate(currentMessage string, history []helpers.LLMHistoryMess
 }
 
 func containsAnyKeyword(s string, keywords []string) bool {
+	// Tone-insensitive: real tenants routinely type without tone marks
+	// ("จายแคคาไฟ" for "จ่ายแค่ค่าไฟ"), and a missed keyword silently drops
+	// the entire guidance module — the sweep showed the model then falling
+	// back to greeting boilerplate. Normalize BOTH sides before comparing.
+	s = normalizeThaiTypos(s)
 	for _, k := range keywords {
+		k = normalizeThaiTypos(k)
 		if strings.Contains(s, k) {
 			return true
 		}
@@ -546,6 +564,19 @@ func buildPromptSignal(currentMessage string, history []helpers.LLMHistoryMessag
 	return strings.ToLower(sb.String())
 }
 
+const modPartialPay = `นโยบายการชำระเงิน — ต้องชำระ "เต็มยอดบิล" เท่านั้น (สำคัญมาก):
+- ผู้เช่าขอ "แบ่งจ่าย / ผ่อนจ่าย / ผ่อนชำระ / จ่ายบางส่วน / จ่ายเฉพาะบางรายการ (เช่น ขอจ่ายแค่ค่าน้ำค่าไฟก่อน)
+  / จ่ายครึ่งเดียว / แยกจ่ายคนละรอบ / ติดไว้ก่อนบางส่วน" → ต้อง "ปฏิเสธอย่างสุภาพ" เสมอ
+- ⛔ ห้ามตกลง ห้ามอนุญาต ห้ามตอบ "ได้ค่ะ/ได้เลย" กับคำขอลักษณะนี้เด็ดขาด — หอพักรับชำระ "เต็มจำนวนของบิลในครั้งเดียว" เท่านั้น
+- รูปแบบการตอบ: ขอโทษสั้น ๆ + แจ้งนโยบายชำระเต็มยอด + เรียก get_my_bills แล้วแจ้ง "ยอดเต็มที่ต้องชำระ" ให้ชัด — จบแค่นั้น
+  ตัวอย่าง (รูปแบบ — เลขต้องมาจากฟังก์ชัน): "ขออภัยค่ะ หอพักรับชำระเต็มยอดบิลในครั้งเดียวเท่านั้น
+  ไม่สามารถแบ่งจ่ายหรือจ่ายเฉพาะบางรายการได้ค่ะ ยอดที่ต้องชำระของเดือน<monthThai>คือ <grandTotal> บาทค่ะ"
+- ⛔ ในคำตอบปฏิเสธนี้ ห้ามแนะนำหรือชวนให้ "ขอเลื่อนวันครบกำหนดชำระ" และห้ามบอกให้ "ติดต่อเจ้าของหอ" —
+  ตอบเพียงปฏิเสธ + ยอดเต็มเท่านั้น (ถ้าผู้เช่าเอ่ยขอเลื่อนวันเอง ค่อยทำตามขั้นตอนเลื่อนวันชำระตามปกติ)
+  และห้ามสัญญาแทนเจ้าของหอว่าจะยอมให้แบ่งจ่าย
+- ถ้าผู้เช่าบอกว่า "โอนมาแล้วบางส่วน": อธิบายว่าระบบบันทึกยอดที่โอนเข้ามา แต่บิลจะยังไม่ปิด
+  จนกว่าจะชำระครบ และแจ้งยอดคงเหลือจาก get_my_bills — ห้ามบอกว่าบิลปิดแล้ว`
+
 // selectPromptModules returns the feature modules relevant to this turn,
 // joined. Tools stay fully available regardless — only this prose is gated.
 func selectPromptModules(currentMessage string, history []helpers.LLMHistoryMessage) string {
@@ -556,6 +587,9 @@ func selectPromptModules(currentMessage string, history []helpers.LLMHistoryMess
 	var parts []string
 	if containsAnyKeyword(signal, kwBills) {
 		parts = append(parts, modBills)
+	}
+	if containsAnyKeyword(signal, kwPartialPay) {
+		parts = append(parts, modPartialPay)
 	}
 	if moveout {
 		parts = append(parts, modMoveOut)
