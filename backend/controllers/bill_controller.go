@@ -147,6 +147,30 @@ func (c *BillController) GetMeterReadings(w http.ResponseWriter, r *http.Request
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"readings": result})
 }
 
+// ─── GET /apartments/{apartmentId}/bills/last-rent ──────────────────────────
+// Returns {roomId → rent unit price on that room's most recent non-void
+// bill}. The create-bill grid prefills rent from here first (owner's rule:
+// last bill → room special price → apartment default), so a rent that was
+// negotiated on last month's bill carries forward automatically.
+func (c *BillController) LastRent(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	m, err := c.Bills.LastRentByRoom(ctx, ownerID, apartmentID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดค่าเช่าล่าสุดไม่สำเร็จ", "load_failed")
+		return
+	}
+	out := make(map[string]float64, len(m))
+	for id, price := range m {
+		out[id.Hex()] = price
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"lastRent": out})
+}
+
 // ─── PUT /apartments/{apartmentId}/meter-readings ───────────────────────────
 // SaveMeterReadings persists typed meter values for a room+month WITHOUT
 // creating a bill — the "จดมิเตอร์ไว้ก่อน" flow: the owner walks the building
@@ -685,6 +709,13 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		_ = err // TODO: structured logging
 	}
 
+	// 7b. Sync the room's special price to the rent this bill actually
+	// charged (owner's rule: a rent typed on the create-bill screen becomes
+	// the room's price going forward, so next month prefills it and the
+	// tenant AI quotes it). Only the ROOM record moves — the apartment
+	// default is never touched. Best-effort: never fails the bill.
+	c.syncRoomPriceFromBill(ctx, ownerID, roomOID, room, lines)
+
 	// 8. Create finance entry (income, pending).
 	amountTHB := int64(math.Round(grandTotal))
 	financeDesc := billFinanceDescription(room.Number, req.Month, req.Year)
@@ -1121,6 +1152,39 @@ func (c *BillController) resolveBillAccess(
 // model rows that get upserted into meter_snapshots. Negative usage is
 // clamped to 0 — a reading that went backwards is almost always a typo,
 // not an actual reversal.
+// syncRoomPriceFromBill writes the rent unit price charged on a freshly
+// created bill into the room's special price when it differs. Whole-baht
+// rents only (RoomPrice is an int64) — a fractional override is left alone
+// rather than rounded into the room record.
+func (c *BillController) syncRoomPriceFromBill(
+	ctx context.Context,
+	ownerID, roomID bson.ObjectID,
+	room *models.Room,
+	lines []models.GeneratedBillLine,
+) {
+	if c.Rooms == nil || room == nil {
+		return
+	}
+	for _, ln := range lines {
+		if ln.ItemID != "rent" {
+			continue
+		}
+		if ln.UnitPrice < 0 || ln.UnitPrice != math.Trunc(ln.UnitPrice) {
+			return
+		}
+		rent := int64(ln.UnitPrice)
+		if room.RoomPrice != nil && *room.RoomPrice == rent {
+			return // already in sync
+		}
+		if _, err := c.Rooms.UpdateOwned(ctx, ownerID, roomID, bson.M{"room_price": rent}, nil); err != nil {
+			log.Printf("bill create: room price sync failed room=%s rent=%d: %v", roomID.Hex(), rent, err)
+			return
+		}
+		log.Printf("bill create: room %s special price synced to %d (was %v)", room.Number, rent, room.RoomPrice)
+		return
+	}
+}
+
 func buildMeterSnapshots(
 	ownerID, apartmentID, roomID bson.ObjectID,
 	req models.CreateBillRequest,

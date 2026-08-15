@@ -128,6 +128,7 @@ func Register(deps Dependencies) http.Handler {
 	protected("POST /api/apartments/{apartmentId}/convert-doc", deps.DocConvert.Convert)
 	protected("POST /api/apartments/{apartmentId}/bills", deps.Bill.Create)
 	protected("GET /api/apartments/{apartmentId}/bills", deps.Bill.List)
+	protected("GET /api/apartments/{apartmentId}/bills/last-rent", deps.Bill.LastRent)
 	protected("GET /api/bills/{id}", deps.Bill.Get)
 	protected("PATCH /api/bills/{id}/status", deps.Bill.UpdateStatus)
 	protected("PATCH /api/bills/{id}/due-date", deps.Bill.UpdateDueDate)

@@ -548,6 +548,16 @@ export type MeterAutoFill = {
 }
 
 export const billsApi = {
+  /** {roomId → rent unit price on the room's most recent non-void bill}.
+   *  The create-bill grid's first rent source: last bill → room special
+   *  price → apartment default. */
+  async getLastRent(apartmentId: string): Promise<Record<string, number>> {
+    const res = await api<{ lastRent: Record<string, number> }>(
+      `/apartments/${apartmentId}/bills/last-rent`,
+    )
+    return res.lastRent ?? {}
+  },
+
   /** Fetch auto-fill meter readings (previous month's "after" → this month's "before"). */
   async getMeterReadings(
     apartmentId: string,

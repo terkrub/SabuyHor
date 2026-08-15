@@ -243,6 +243,52 @@ func (r *BillRepository) ListByRoom(
 	return out, cur.Err()
 }
 
+// LastRentByRoom returns, per room, the rent unit price charged on the most
+// recent non-void bill (any status — a pending bill's rent is still the last
+// agreed price). Feeds the create-bill grid's rent prefill: last bill →
+// room special price → apartment default. One aggregation for the whole
+// apartment instead of a per-room query from the browser.
+func (r *BillRepository) LastRentByRoom(
+	ctx context.Context,
+	ownerID, apartmentID bson.ObjectID,
+) (map[bson.ObjectID]float64, error) {
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{
+			"owner_id":     ownerID,
+			"apartment_id": apartmentID,
+			"status":       bson.M{"$ne": models.BillStatusVoid},
+		}}},
+		{{Key: "$sort", Value: bson.D{{Key: "year", Value: -1}, {Key: "month", Value: -1}, {Key: "created_at", Value: -1}}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$room_id"},
+			{Key: "lines", Value: bson.D{{Key: "$first", Value: "$lines"}}},
+		}}},
+	}
+	cur, err := r.coll.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+
+	out := map[bson.ObjectID]float64{}
+	for cur.Next(ctx) {
+		var row struct {
+			RoomID bson.ObjectID              `bson:"_id"`
+			Lines  []models.GeneratedBillLine `bson:"lines"`
+		}
+		if err := cur.Decode(&row); err != nil {
+			return nil, err
+		}
+		for _, ln := range row.Lines {
+			if ln.ItemID == "rent" {
+				out[row.RoomID] = ln.UnitPrice
+				break
+			}
+		}
+	}
+	return out, cur.Err()
+}
+
 // GetByRoomAndMonth finds an existing non-void bill for the same room in the
 // same period. Returns nil (not ErrNotFound) when nothing matches so the caller
 // can distinguish "no bill yet" from a real error.

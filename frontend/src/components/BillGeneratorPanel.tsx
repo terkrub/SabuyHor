@@ -172,6 +172,34 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     key: '',
     ids: new Set(),
   })
+  // Rent charged on each room's most recent bill — the FIRST source in the
+  // owner's rent chain (last bill → room special price → apartment default
+  // → template price). Reloaded after every generate so the next room /
+  // next month sees what was just billed.
+  const [lastRent, setLastRent] = useState<Record<string, number>>({})
+  const loadLastRent = useCallback(() => {
+    if (!apartmentId) return
+    billsApi
+      .getLastRent(apartmentId)
+      .then(setLastRent)
+      .catch(() => {})
+  }, [apartmentId])
+  useEffect(() => {
+    loadLastRent()
+  }, [loadLastRent])
+
+  /** Effective rent for a room: what the owner typed this session, else the
+   *  last bill's rent, else the room's special price, else the apartment
+   *  default, else the template price. Every rent read in this panel — the
+   *  input value, the live total, and the bill request — goes through here. */
+  function effectiveRent(room: Room, m: RoomMeterDraft | undefined): number {
+    if (m?.roomPrice !== undefined && m.roomPrice >= 0) return m.roomPrice
+    const last = lastRent[room.id]
+    if (last !== undefined && last >= 0) return last
+    if (room.roomPrice != null && room.roomPrice >= 0) return room.roomPrice
+    if (apartment?.monthlyRate != null && apartment.monthlyRate > 0) return apartment.monthlyRate
+    return rentItem?.unitPrice ?? 0
+  }
 
   // Load rooms
   // Classify a stored meter-reading row against the TEMPLATE's actual item
@@ -511,11 +539,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
       }
 
       if (rentItem && item.id === rentItem.id) {
-        if (m.roomPrice !== undefined && m.roomPrice >= 0) {
-          unitPrice = m.roomPrice
-        } else if (room.roomPrice != null && room.roomPrice >= 0) {
-          unitPrice = room.roomPrice
-        }
+        unitPrice = effectiveRent(room, m)
       }
 
       return sum + computeLineTotal({ ...item, unitPrice }, qty)
@@ -581,15 +605,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
       const itemOverrides: ItemOverride[] = []
       if (rentItem) {
-        let rentPrice = rentItem.unitPrice
-        if (m.roomPrice !== undefined && m.roomPrice >= 0) {
-          rentPrice = m.roomPrice
-        } else if (room.roomPrice != null && room.roomPrice >= 0) {
-          rentPrice = room.roomPrice
-        }
-        if (rentPrice !== rentItem.unitPrice) {
-          itemOverrides.push({ itemId: rentItem.id, unitPrice: rentPrice })
-        }
+        // Always send the resolved rent explicitly. The server would
+        // otherwise apply room.roomPrice on its own, which is one step
+        // DOWN the chain from "last bill" — sending it makes what the grid
+        // shows exactly what gets billed (and synced back to the room).
+        itemOverrides.push({ itemId: rentItem.id, unitPrice: effectiveRent(room, m) })
       }
 
       // Owner's safeguard: persist the typed meter values BEFORE creating,
@@ -646,6 +666,16 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
 
       if (!previewOnly) {
         setGeneratedRooms((prev) => new Set(prev).add(room.id))
+      }
+      // The bill just created IS now this room's "last bill" — and the server
+      // synced the room's special price to its rent. Refresh both sources so
+      // the grid keeps showing the same number after the draft is cleared.
+      const rentLine = bill.lines.find((l) => l.itemId === 'rent')
+      if (rentLine) {
+        setLastRent((prev) => ({ ...prev, [room.id]: rentLine.unitPrice }))
+        setRoomList((prev) =>
+          prev?.map((r) => (r.id === room.id ? { ...r, roomPrice: rentLine.unitPrice } : r)) ?? prev,
+        )
       }
       return { bill: generatedBill, charged: creditCharged, insufficient: false }
     } catch (err) {
@@ -933,7 +963,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
                 </div>
                 <InputNumber
                   min={0}
-                  value={m.roomPrice ?? room.roomPrice ?? rentItem?.unitPrice ?? 0}
+                  value={effectiveRent(room, m)}
                   onChange={(v) => updateMeter(room.id, 'roomPrice', v ?? 0)}
                   className="!w-full"
                   size="small"
