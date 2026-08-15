@@ -60,6 +60,9 @@ const LineSettingsPage = lazy(() =>
     default: m.LineSettingsPage,
   })),
 );
+const MeterApiPage = lazy(() =>
+  import("./pages/MeterApiPage").then((m) => ({ default: m.MeterApiPage })),
+);
 const LineUsersPage = lazy(() =>
   import("./pages/LineUsersPage").then((m) => ({ default: m.LineUsersPage })),
 );
@@ -198,6 +201,7 @@ function App() {
                     element={<LeaseTemplatePage />}
                   />
                   <Route path="line-settings" element={<LineSettingsPage />} />
+                  <Route path="meter-api" element={<MeterApiPage />} />
                   <Route path="line-users" element={<LineUsersPage />} />
                   <Route
                     path="move-out-requests"

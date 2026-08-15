@@ -1,5 +1,6 @@
 import {
   ApartmentOutlined,
+  ApiOutlined,
   AuditOutlined,
   DashboardOutlined,
   FileAddOutlined,
@@ -49,6 +50,7 @@ export const APARTMENT_NAV: ApartmentNavItem[] = [
   { key: 'rooms', to: 'rooms', label: 'ห้องพัก', icon: <ApartmentOutlined />, group: 'ops' },
   { key: 'finance', to: 'finance', label: 'การเงิน', icon: <WalletOutlined />, group: 'ops' },
   { key: 'bills', to: 'bills', label: 'ประวัติบิล', icon: <HistoryOutlined />, group: 'ops' },
+  { key: 'meter-api', to: 'meter-api', label: 'มิเตอร์ดิจิทัล (API)', icon: <ApiOutlined />, group: 'ops' },
 
   { key: 'create-bill', to: 'create-bill', label: 'สร้างบิล', icon: <FileAddOutlined />, group: 'docs' },
   { key: 'lease-contracts', to: 'lease-contracts', label: 'สัญญาเช่า', icon: <FileProtectOutlined />, group: 'docs' },

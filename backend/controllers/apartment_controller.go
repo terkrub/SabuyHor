@@ -55,6 +55,7 @@ type ApartmentController struct {
 	LeaseContracts         *repositories.LeaseContractRepository
 	LeaseReminders         *repositories.LeaseReminderRepository
 	ApartmentProfiles      *repositories.ApartmentProfileRepository
+	ExternalAPIKeys        *repositories.ExternalAPIKeyRepository
 }
 
 func NewApartmentController(
@@ -674,6 +675,9 @@ func (c *ApartmentController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.LeaseReminders != nil {
 		bestEffort("lease_reminders", func() error { _, err := c.LeaseReminders.DeleteByApartment(ctx, id); return err })
+	}
+	if c.ExternalAPIKeys != nil {
+		bestEffort("external_api_keys", func() error { _, err := c.ExternalAPIKeys.DeleteByApartment(ctx, ownerID, id); return err })
 	}
 
 	if err := c.Apartments.DeleteOwned(ctx, ownerID, id); err != nil {

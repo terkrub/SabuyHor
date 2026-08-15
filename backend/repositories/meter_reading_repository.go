@@ -59,11 +59,18 @@ func (r *MeterReadingRepository) UpsertBatch(
 			"year":         rd.Year,
 			"month":        rd.Month,
 		}
+		// Clamp stored usage at 0 — a meter swap/reset can make after <
+		// before, and bills already charge 0 in that case; the persisted
+		// consumption must agree with what was billed.
+		usage := rd.After - rd.Before
+		if usage < 0 {
+			usage = 0
+		}
 		update := bson.M{
 			"$set": bson.M{
 				"before":     rd.Before,
 				"after":      rd.After,
-				"usage":      rd.After - rd.Before,
+				"usage":      usage,
 				"updated_at": now,
 			},
 			"$setOnInsert": bson.M{

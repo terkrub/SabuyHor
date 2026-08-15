@@ -218,6 +218,10 @@ func main() {
 	if err := leaseReminderRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create lease_reminder indexes: %v", err)
 	}
+	externalAPIKeyRepo := repositories.NewExternalAPIKeyRepository(mongo.Database)
+	if err := externalAPIKeyRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create external_api_key indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	// SMS OTP provider (Boost). In OTP dev mode it bypasses the network and
@@ -282,6 +286,7 @@ func main() {
 	apartmentCtrl.LeaseContracts = leaseContractRepo
 	apartmentCtrl.LeaseReminders = leaseReminderRepo
 	apartmentCtrl.ApartmentProfiles = apartmentProfileRepo
+	apartmentCtrl.ExternalAPIKeys = externalAPIKeyRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
@@ -534,8 +539,20 @@ func main() {
 		Lease:              leaseCtrl,
 		PublicLease:        publicLeaseCtrl,
 		DocConvert:         &controllers.DocConvertController{Authz: apartmentAuthz},
-		JWTSecret:          cfg.JWTSecret,
-		AdminPhones:        cfg.AdminPhones,
+		ExternalMeter: &controllers.ExternalMeterController{
+			Authz:  apartmentAuthz,
+			Keys:   externalAPIKeyRepo,
+			Rooms:  roomRepo,
+			Meters: meterReadingRepo,
+			Bills:  billTemplateRepo,
+			Aparts: apartmentRepo,
+			// Pre-auth per-IP throttle: garbage keys must not translate
+			// into unthrottled Mongo lookups. Generous for real gateways
+			// (their own per-key bucket is the working limit).
+			AuthAttempts: helpers.NewKeyedLimiter(300, time.Minute),
+		},
+		JWTSecret:   cfg.JWTSecret,
+		AdminPhones: cfg.AdminPhones,
 	})
 	handler = middleware.CORS(cfg.CORSOrigin)(handler)
 

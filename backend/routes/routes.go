@@ -38,6 +38,7 @@ type Dependencies struct {
 	Lease           *controllers.LeaseContractController
 	PublicLease     *controllers.PublicLeaseController
 	DocConvert      *controllers.DocConvertController
+	ExternalMeter   *controllers.ExternalMeterController
 	JWTSecret       string
 	AdminPhones     string
 }
@@ -111,6 +112,18 @@ func Register(deps Dependencies) http.Handler {
 	// Bills — persisted invoices with meter reading history.
 	protected("GET /api/apartments/{apartmentId}/meter-readings", deps.Bill.GetMeterReadings)
 	protected("PUT /api/apartments/{apartmentId}/meter-readings", deps.Bill.SaveMeterReadings)
+
+	// External digital-meter API. Key management is owner-facing (JWT);
+	// the /api/external/v1/* endpoints authenticate with the per-apartment
+	// API key INSIDE the controller (machine clients, no user session).
+	if deps.ExternalMeter != nil {
+		protected("GET /api/apartments/{apartmentId}/meter-api-key", deps.ExternalMeter.GetKey)
+		protected("POST /api/apartments/{apartmentId}/meter-api-key", deps.ExternalMeter.GenerateKey)
+		protected("DELETE /api/apartments/{apartmentId}/meter-api-key", deps.ExternalMeter.RevokeKey)
+		mux.HandleFunc("GET /api/external/v1/me", deps.ExternalMeter.Me)
+		mux.HandleFunc("GET /api/external/v1/rooms", deps.ExternalMeter.ListRooms)
+		mux.HandleFunc("POST /api/external/v1/meter-readings", deps.ExternalMeter.SubmitReadings)
+	}
 	// Word → PDF conversion for the lease-agreement upload.
 	protected("POST /api/apartments/{apartmentId}/convert-doc", deps.DocConvert.Convert)
 	protected("POST /api/apartments/{apartmentId}/bills", deps.Bill.Create)

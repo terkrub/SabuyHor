@@ -112,30 +112,36 @@ func (c *BillController) GetMeterReadings(w http.ResponseWriter, r *http.Request
 	}
 	var result []AutoFill
 
-	// Try to get exact readings for the requested month first
-	currentReadings, err := c.Meters.GetReadingsByPeriod(ctx, ownerID, apartmentID, roomID, year, month)
-	if err == nil && len(currentReadings) > 0 {
-		for _, rd := range currentReadings {
-			after := rd.After
-			result = append(result, AutoFill{
-				ItemID: rd.ItemID,
-				Before: rd.Before,
-				After:  &after,
-			})
+	// Merge PER ITEM: exact current-month rows win, and any item they don't
+	// cover falls back to last month's "after" → this month's "before".
+	// This must never be all-or-nothing — the external digital-meter API can
+	// legitimately write ONE utility for the period (an electric-only
+	// gateway), and branching on "any current row exists" used to suppress
+	// the water fallback entirely, silently billing water at zero usage.
+	currentReadings, _ := c.Meters.GetReadingsByPeriod(ctx, ownerID, apartmentID, roomID, year, month)
+	covered := map[string]bool{}
+	for _, rd := range currentReadings {
+		after := rd.After
+		covered[rd.ItemID] = true
+		result = append(result, AutoFill{
+			ItemID: rd.ItemID,
+			Before: rd.Before,
+			After:  &after,
+		})
+	}
+	prevReadings, err := c.Meters.GetPreviousReadings(ctx, ownerID, apartmentID, roomID, year, month)
+	if err != nil && len(result) == 0 {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดค่ามิเตอร์ไม่สำเร็จ", "load_failed")
+		return
+	}
+	for _, rd := range prevReadings {
+		if covered[rd.ItemID] {
+			continue
 		}
-	} else {
-		// Fallback: auto-fill from previous month
-		readings, err := c.Meters.GetPreviousReadings(ctx, ownerID, apartmentID, roomID, year, month)
-		if err != nil {
-			helpers.WriteError(w, http.StatusInternalServerError, "โหลดค่ามิเตอร์ไม่สำเร็จ", "load_failed")
-			return
-		}
-		for _, rd := range readings {
-			result = append(result, AutoFill{
-				ItemID: rd.ItemID,
-				Before: rd.After, // last month's "after" → this month's "before"
-			})
-		}
+		result = append(result, AutoFill{
+			ItemID: rd.ItemID,
+			Before: rd.After, // last month's "after" → this month's "before"
+		})
 	}
 
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"readings": result})

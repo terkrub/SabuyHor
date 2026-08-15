@@ -174,6 +174,24 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   })
 
   // Load rooms
+  // Classify a stored meter-reading row against the TEMPLATE's actual item
+  // ids first (custom items get random ids like "k3j9x2a" but a label such
+  // as "ค่าน้ำ"), falling back to the conventional 'water'/'electric' ids.
+  // Matching by substring alone dropped external-API rows written under
+  // custom template ids — the grid showed 0/0 despite correct data.
+  const tplRef = useRef(tpl)
+  tplRef.current = tpl
+  function classifyMeterItem(itemId: string): 'water' | 'electric' | null {
+    const items = tplRef.current?.items
+    const w = items?.find((i) => i.hasMeter && (i.id === 'water' || i.label.includes('น้ำ') || i.label.includes('ประปา')))
+    const e = items?.find((i) => i.hasMeter && (i.id === 'electric' || i.label.includes('ไฟ')))
+    if (w && itemId === w.id) return 'water'
+    if (e && itemId === e.id) return 'electric'
+    if (itemId === 'water' || itemId.includes('water')) return 'water'
+    if (itemId === 'electric' || itemId.includes('electric')) return 'electric'
+    return null
+  }
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -214,10 +232,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
             if (readings.length > 0) {
               const patch: Partial<RoomMeterDraft> = {}
               for (const rd of readings) {
-                if (rd.itemId === 'water' || rd.itemId.includes('water')) {
+                const kind = classifyMeterItem(rd.itemId)
+                if (kind === 'water') {
                   patch.waterBefore = rd.before
                   if (rd.after !== undefined) patch.waterAfter = rd.after
-                } else if (rd.itemId === 'electric' || rd.itemId.includes('electric')) {
+                } else if (kind === 'electric') {
                   patch.electricBefore = rd.before
                   if (rd.after !== undefined) patch.electricAfter = rd.after
                 }
@@ -419,10 +438,11 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           const patch: Partial<RoomMeterDraft> = {}
           if (readings.length > 0) {
             for (const rd of readings) {
-              if (rd.itemId === 'water' || rd.itemId.includes('water')) {
+              const kind = classifyMeterItem(rd.itemId)
+              if (kind === 'water') {
                 patch.waterBefore = rd.before
                 if (rd.after !== undefined) patch.waterAfter = rd.after
-              } else if (rd.itemId === 'electric' || rd.itemId.includes('electric')) {
+              } else if (kind === 'electric') {
                 patch.electricBefore = rd.before
                 if (rd.after !== undefined) patch.electricAfter = rd.after
               }
@@ -465,8 +485,14 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
     dirtyRooms.current.clear()
   }
 
-  const waterItem = useMemo(() => tpl?.items.find((i) => i.hasMeter && i.label.includes('น้ำ')), [tpl])
-  const electricItem = useMemo(() => tpl?.items.find((i) => i.hasMeter && i.label.includes('ไฟ')), [tpl])
+  const waterItem = useMemo(
+    () => tpl?.items.find((i) => i.hasMeter && (i.id === 'water' || i.label.includes('น้ำ') || i.label.includes('ประปา'))),
+    [tpl],
+  )
+  const electricItem = useMemo(
+    () => tpl?.items.find((i) => i.hasMeter && (i.id === 'electric' || i.label.includes('ไฟ'))),
+    [tpl],
+  )
   const rentItem = useMemo(() => tpl?.items.find((i) => i.id === 'rent' || i.label.includes('เช่า')), [tpl])
 
   function roomTotal(room: Room): number {
