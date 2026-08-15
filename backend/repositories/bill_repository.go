@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -279,14 +280,35 @@ func (r *BillRepository) LastRentByRoom(
 		if err := cur.Decode(&row); err != nil {
 			return nil, err
 		}
-		for _, ln := range row.Lines {
-			if ln.ItemID == "rent" {
-				out[row.RoomID] = ln.UnitPrice
-				break
-			}
+		if ln := RentLine(row.Lines); ln != nil {
+			out[row.RoomID] = ln.UnitPrice
 		}
 	}
 	return out, cur.Err()
+}
+
+// RentLine picks the RENT line of a bill — never a metered line (water /
+// electric) and never a total. Exact item id "rent" first; else the first
+// non-metered line whose label reads as rent (a recreated template item
+// carries a random id but still says ค่าเช่า / ค่าห้อง / rent). Nil when the
+// bill has no rent line at all.
+func RentLine(lines []models.GeneratedBillLine) *models.GeneratedBillLine {
+	for i := range lines {
+		if lines[i].ItemID == "rent" && !lines[i].HasMeter {
+			return &lines[i]
+		}
+	}
+	for i := range lines {
+		ln := &lines[i]
+		if ln.HasMeter {
+			continue
+		}
+		label := strings.ToLower(ln.Label)
+		if strings.Contains(ln.Label, "ค่าเช่า") || strings.Contains(ln.Label, "ค่าห้อง") || strings.Contains(label, "rent") {
+			return ln
+		}
+	}
+	return nil
 }
 
 // GetByRoomAndMonth finds an existing non-void bill for the same room in the

@@ -1165,24 +1165,25 @@ func (c *BillController) syncRoomPriceFromBill(
 	if c.Rooms == nil || room == nil {
 		return
 	}
-	for _, ln := range lines {
-		if ln.ItemID != "rent" {
-			continue
-		}
-		if ln.UnitPrice < 0 || ln.UnitPrice != math.Trunc(ln.UnitPrice) {
-			return
-		}
-		rent := int64(ln.UnitPrice)
-		if room.RoomPrice != nil && *room.RoomPrice == rent {
-			return // already in sync
-		}
-		if _, err := c.Rooms.UpdateOwned(ctx, ownerID, roomID, bson.M{"room_price": rent}, nil); err != nil {
-			log.Printf("bill create: room price sync failed room=%s rent=%d: %v", roomID.Hex(), rent, err)
-			return
-		}
-		log.Printf("bill create: room %s special price synced to %d (was %v)", room.Number, rent, room.RoomPrice)
+	// Same rent-line resolver the last-rent prefill uses (never a metered
+	// water/electric line, never a total) — the two must agree or the grid
+	// would prefill one number and sync another.
+	ln := repositories.RentLine(lines)
+	if ln == nil {
 		return
 	}
+	if ln.UnitPrice < 0 || ln.UnitPrice != math.Trunc(ln.UnitPrice) {
+		return
+	}
+	rent := int64(ln.UnitPrice)
+	if room.RoomPrice != nil && *room.RoomPrice == rent {
+		return // already in sync
+	}
+	if _, err := c.Rooms.UpdateOwned(ctx, ownerID, roomID, bson.M{"room_price": rent}, nil); err != nil {
+		log.Printf("bill create: room price sync failed room=%s rent=%d: %v", roomID.Hex(), rent, err)
+		return
+	}
+	log.Printf("bill create: room %s special price synced to %d (was %v)", room.Number, rent, room.RoomPrice)
 }
 
 func buildMeterSnapshots(
