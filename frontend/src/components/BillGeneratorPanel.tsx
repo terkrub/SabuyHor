@@ -886,20 +886,22 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
     />
   )
 
+  // Month + year on ONE line at every width: label, then two selects that
+  // split the remaining room on phones and sit at a fixed width on desktop.
   const periodPicker = (
-    <div className="flex flex-wrap items-center gap-2">
-      <Text strong>📅 ประจำเดือน:</Text>
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <Text strong className="shrink-0">📅 เดือน</Text>
       <Select
         value={month}
         onChange={(m) => handlePeriodChange(m, year)}
         options={monthOptions}
-        className="!w-[120px]"
+        className="!min-w-0 !flex-1 sm:!w-[120px] sm:!flex-none"
       />
       <Select
         value={year}
         onChange={(y) => handlePeriodChange(month, y)}
         options={yearOptions}
-        className="!w-[120px]"
+        className="!min-w-0 !flex-1 sm:!w-[120px] sm:!flex-none"
       />
     </div>
   )
@@ -939,12 +941,13 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
       return {
         value: r.id,
         label: (
-          <span className="flex items-center justify-between gap-3">
-            <span>
+          <span className="flex min-w-0 items-center justify-between gap-3">
+            <span className="min-w-0 truncate">
               <span className="font-medium">{r.number}</span>
               <span className="ml-2 text-slate-500">{r.tenantName}</span>
             </span>
-            <span className={`text-[11px] ${billed ? 'text-emerald-600' : 'text-slate-400'}`}>
+            {/* Status must never be the part that gets cut off. */}
+            <span className={`shrink-0 whitespace-nowrap text-[11px] ${billed ? 'text-emerald-600' : 'text-slate-400'}`}>
               {billed ? '● ออกบิลแล้ว' : '○ ยังไม่ออกบิล'}
             </span>
           </span>
@@ -965,7 +968,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
       onAfter: (v: number) => void,
       minCharge?: number | null,
     ) => (
-      <div className="grid grid-cols-1 gap-3 border-t border-slate-100 py-3 sm:grid-cols-[1.4fr_1fr_1fr_1fr_1fr] sm:items-center">
+      <div className="grid grid-cols-1 gap-3 border-t border-slate-100 py-3 @lg:grid-cols-[1.4fr_1fr_1fr_1fr_1fr] @lg:items-center">
         <div>
           <div className="font-medium text-slate-800">
             {icon} {label}
@@ -983,8 +986,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
           <div className="mb-0.5 text-[11px] text-slate-500">เลขหลัง</div>
           <InputNumber min={0} value={after} onChange={(v) => onAfter(v ?? 0)} className="!w-full" />
         </div>
-        <div className="text-sm sm:text-center">
-          <span className="text-[11px] text-slate-500 sm:block">ใช้ไป </span>
+        <div className="text-sm @lg:text-center">
+          <span className="text-[11px] text-slate-500 @lg:block">ใช้ไป </span>
           <span className="font-medium tabular-nums">{usage.toLocaleString('th-TH')}</span>
           <span className="text-slate-500"> หน่วย</span>
         </div>
@@ -1013,6 +1016,22 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                 className="!w-full"
                 size="large"
                 popupMatchSelectWidth={false}
+                // Closed state: room number + status only. The tenant's name
+                // is repeated in the invoice head right below, and a long
+                // name here would push the status off the end on a phone.
+                labelRender={({ value }) => {
+                  const r = roomList.find((x) => x.id === value)
+                  if (!r) return null
+                  const billed = isFreeToRegen(r.id)
+                  return (
+                    <span className="flex items-center gap-2">
+                      <span className="font-medium">ห้อง {r.number}</span>
+                      <span className={`text-xs ${billed ? 'text-emerald-600' : 'text-slate-400'}`}>
+                        {billed ? '● ออกบิลแล้ว' : '○ ยังไม่ออกบิล'}
+                      </span>
+                    </span>
+                  )
+                }}
               />
             </div>
             {periodPicker}
@@ -1030,14 +1049,14 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
             </div>
           </Card>
         ) : (
-          <Card className="border-sky-900/10 !p-0" styles={{ body: { padding: 0 } }}>
+          <Card className="@container border-sky-900/10 !p-0" styles={{ body: { padding: 0 } }}>
             {/* Ledger head — reads like the top of the invoice itself. */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-[#1e5a8a] px-5 py-3 text-white">
               <div>
                 <div className="text-lg font-semibold leading-tight">ห้อง {room.number}</div>
                 <div className="text-sm text-sky-100">{room.tenantName}</div>
               </div>
-              <div className="text-sm text-sky-100 sm:text-right">
+              <div className="text-sm text-sky-100 @md:text-right">
                 <div>บิลประจำเดือน {monthOptions.find((o) => o.value === month)?.label} {year + 543}</div>
                 {alreadyBilled ? (
                   <Tag color="success" className="!mr-0 !mt-1">ออกบิลเดือนนี้แล้ว — สร้างซ้ำไม่เสียเครดิต</Tag>
@@ -1050,18 +1069,18 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
             <div className="px-5 pb-2">
               {/* Rent line */}
               {rentItem && (
-                <div className="grid grid-cols-1 gap-3 py-3 sm:grid-cols-[1.4fr_2fr_1fr_1fr] sm:items-center">
+                <div className="grid grid-cols-1 gap-3 py-3 @lg:grid-cols-[1.4fr_2fr_1fr_1fr] @lg:items-center">
                   <div>
                     <div className="font-medium text-slate-800">{rentItem.label}</div>
                     <div className="text-xs text-slate-500">{rentSource}</div>
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="@lg:col-span-2">
                     <div className="mb-0.5 text-[11px] text-slate-500">ค่าเช่าเดือนนี้ (บาท)</div>
                     <InputNumber
                       min={0}
                       value={rent}
                       onChange={(v) => updateMeter(room.id, 'roomPrice', v ?? 0)}
-                      className="!w-full sm:!w-56"
+                      className="!w-full @lg:!w-56"
                       size="large"
                     />
                     <div className="mt-1 text-[11px] text-slate-400">
@@ -1174,8 +1193,10 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
               )}
             </div>
 
-            {/* Actions */}
-            <div className="flex flex-wrap items-center justify-end gap-2 rounded-b-lg border-t border-slate-100 bg-slate-50 px-5 py-3">
+            {/* Actions. Phone: the two secondaries share one line and the
+                primary spans full width beneath (thumb zone). Desktop: all
+                three right-aligned on one line. */}
+            <div className="grid grid-cols-2 gap-2 rounded-b-lg border-t border-slate-100 bg-slate-50 px-4 py-3 @lg:flex @lg:items-center @lg:justify-end @lg:px-5">
               <Button
                 icon={<SaveOutlined />}
                 loading={savingMeters}
@@ -1213,6 +1234,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                 icon={<PrinterOutlined />}
                 loading={generating === room.id}
                 disabled={outOfCredits && !alreadyBilled}
+                className="col-span-2 @lg:col-span-1"
                 onClick={async () => {
                   if (!(await confirmRoomCharge(room))) return
                   const res = await handleGenerate(room)
@@ -1255,7 +1277,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
   }
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       {/* Credit notice — only when low/empty so it doesn't nag at healthy balances. */}
       {credits < 10 && (
         <Alert
@@ -1283,22 +1305,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
       {/* Period & Controls */}
       <Card size="small" className="border-sky-900/10">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Text strong>📅 ประจำเดือน:</Text>
-            <Select
-              value={month}
-              onChange={(m) => handlePeriodChange(m, year)}
-              options={monthOptions}
-              className="!w-[120px]"
-            />
-            <Select
-              value={year}
-              onChange={(y) => handlePeriodChange(month, y)}
-              options={yearOptions}
-              className="!w-[120px]"
-            />
-          </div>
-          <Space wrap>
+          {periodPicker}
+          <Space wrap size={[6, 6]}>
             <Button size="small" onClick={selectAll}>เลือกทั้งหมด</Button>
             <Button size="small" onClick={selectNone}>ยกเลิกทั้งหมด</Button>
             <Button size="small" danger onClick={handleClearDraft}>ล้างข้อมูล</Button>
@@ -1307,10 +1315,10 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
       </Card>
 
       {/* All Rooms Table */}
-      <div className="space-y-2">
+      <div className="@container space-y-2">
         {/* Header */}
         <div
-          className="hidden rounded-t-xl bg-[#1e5a8a] px-4 py-2.5 text-xs font-medium text-white sm:grid sm:gap-2"
+          className="hidden rounded-t-xl bg-[#1e5a8a] px-4 py-2.5 text-xs font-medium text-white @2xl:grid @2xl:gap-2"
           style={{ gridTemplateColumns: '32px 2fr 1.5fr 1fr 1fr 1fr 1fr 110px' }}
         >
           <div></div>
@@ -1341,16 +1349,16 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
           return (
             <div
               key={room.id}
-              className={`rounded-lg border p-3 transition-all sm:grid sm:items-center sm:gap-2 sm:p-2 ${isDone
+              className={`rounded-lg border p-3 transition-all @2xl:grid @2xl:items-center @2xl:gap-2 @2xl:p-2 ${isDone
                   ? 'border-emerald-200 bg-emerald-50/50'
                   : isSelected
                     ? 'border-sky-200 bg-sky-50/30'
                     : 'border-slate-200 bg-white'
-                } ${idx % 2 === 1 ? 'sm:bg-slate-50/40' : ''}`}
+                } ${idx % 2 === 1 ? '@2xl:bg-slate-50/40' : ''}`}
               style={{ gridTemplateColumns: '32px 2fr 1.5fr 1fr 1fr 1fr 1fr 110px' }}
             >
               {/* Select checkbox */}
-              <div className="mb-2 sm:mb-0">
+              <div className="mb-2 @2xl:mb-0">
                 <Checkbox
                   checked={isSelected}
                   onChange={(e) => toggleRoom(room.id, idx, e.target.checked, (e.nativeEvent as PointerEvent).shiftKey)}
@@ -1358,7 +1366,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
               </div>
 
               {/* Room info */}
-              <div className="mb-2 min-w-0 sm:mb-0">
+              <div className="mb-2 min-w-0 @2xl:mb-0">
                 <div className="flex items-center gap-2">
                   <Text strong className="truncate text-[#1e5a8a]">{room.number}</Text>
                   {isDone && <CheckCircleOutlined className="text-emerald-500 flex-shrink-0" />}
@@ -1369,8 +1377,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
               </div>
 
               {/* Rent Input */}
-              <div className="mb-1 sm:mb-0">
-                <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+              <div className="mb-1 @2xl:mb-0">
+                <div className="mb-0.5 text-[10px] text-slate-500 @2xl:hidden">
                   ค่าเช่า
                 </div>
                 <InputNumber
@@ -1383,12 +1391,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
               </div>
 
               {/* Water before + after — paired on mobile so the two
-                  readings sit on the same line. `sm:contents` makes the
+                  readings sit on the same line. `@2xl:contents` makes the
                   wrapper transparent in CSS grid mode (desktop) so the
                   parent's 8-col layout still drives positioning there. */}
-              <div className="mb-1 grid grid-cols-2 gap-2 sm:mb-0 sm:contents">
+              <div className="mb-1 grid grid-cols-2 gap-2 @2xl:mb-0 @2xl:contents">
                 <div>
-                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                  <div className="mb-0.5 text-[10px] text-slate-500 @2xl:hidden">
                     <ExperimentOutlined className="text-sky-500" /> น้ำ ก่อน
                   </div>
                   <InputNumber
@@ -1400,7 +1408,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                   />
                 </div>
                 <div>
-                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                  <div className="mb-0.5 text-[10px] text-slate-500 @2xl:hidden">
                     <ExperimentOutlined className="text-sky-500" /> น้ำ หลัง
                   </div>
                   <InputNumber
@@ -1414,9 +1422,9 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
               </div>
 
               {/* Electric before + after — same pairing pattern. */}
-              <div className="mb-1 grid grid-cols-2 gap-2 sm:mb-0 sm:contents">
+              <div className="mb-1 grid grid-cols-2 gap-2 @2xl:mb-0 @2xl:contents">
                 <div>
-                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                  <div className="mb-0.5 text-[10px] text-slate-500 @2xl:hidden">
                     <ThunderboltOutlined className="text-amber-500" /> ไฟ ก่อน
                   </div>
                   <InputNumber
@@ -1428,7 +1436,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                   />
                 </div>
                 <div>
-                  <div className="mb-0.5 text-[10px] text-slate-500 sm:hidden">
+                  <div className="mb-0.5 text-[10px] text-slate-500 @2xl:hidden">
                     <ThunderboltOutlined className="text-amber-500" /> ไฟ หลัง
                   </div>
                   <InputNumber
@@ -1441,10 +1449,12 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                 </div>
               </div>
 
-              {/* Total + Generate */}
-              <div className="mt-2 flex items-center justify-between sm:mt-0 sm:flex-col sm:items-end sm:justify-center sm:gap-1">
-                <div className="flex flex-col items-start sm:items-end">
-                  <Text strong className="text-sm text-[#1e5a8a]">{thb.format(total)}</Text>
+              {/* Total + Generate. Phone: one footer line — the total is the
+                  row's headline (bigger, first) with the actions beside it as
+                  real touch targets; desktop: stacked in the last column. */}
+              <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2 @2xl:mt-0 @2xl:flex-col @2xl:items-end @2xl:justify-center @2xl:gap-1 @2xl:border-0 @2xl:pt-0">
+                <div className="flex flex-col items-start @2xl:items-end">
+                  <Text strong className="text-base text-[#1e5a8a] @2xl:text-sm">{thb.format(total)}</Text>
                   <Popover
                     trigger="click"
                     placement="left"
@@ -1496,7 +1506,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                     </Button>
                   </Popover>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-1 @2xl:gap-2">
                   <Button
                     type="link"
                     size="small"
@@ -1510,8 +1520,9 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                       if (res.charged) refreshBalance()
                       if (res.bill) setPreviewBill(res.bill)
                     }}
-                    className="!px-0 !text-xs"
+                    className="!h-9 !w-9 !text-base @2xl:!h-auto @2xl:!w-auto @2xl:!px-0 @2xl:!text-xs"
                     title="ดูตัวอย่าง"
+                    aria-label="ดูตัวอย่าง"
                   />
                   <Button
                     type="link"
@@ -1526,8 +1537,9 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                       if (res.charged) refreshBalance()
                       if (res.bill) onGenerated([res.bill])
                     }}
-                    className="!px-0 !text-xs"
+                    className="!h-9 !w-9 !text-base @2xl:!h-auto @2xl:!w-auto @2xl:!px-0 @2xl:!text-xs"
                     title="พิมพ์"
+                    aria-label="พิมพ์"
                   />
                 </div>
               </div>
@@ -1536,8 +1548,46 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
         })}
       </div>
 
-      {/* Bottom action bar */}
-      <div className="sticky bottom-0 z-10 rounded-xl border border-sky-200 bg-white/95 p-4 shadow-lg backdrop-blur">
+      {/* Bottom action bar. Sticky so the primary action is always a thumb
+          away — but on a phone it must stay a thin strip, not a card that
+          swallows a fifth of the screen and hides the rows underneath. */}
+      <div
+        className="sticky bottom-0 z-10 -mx-3 border-t border-sky-200 bg-white/95 px-3 py-2 shadow-[0_-4px_16px_rgba(15,23,42,.08)] backdrop-blur @2xl:mx-0 @2xl:rounded-xl @2xl:border @2xl:p-4 @2xl:shadow-lg"
+        style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 @2xl:hidden">
+          <span className="text-xs font-medium text-sky-800">เลือก {selected.size}/{roomList.length} ห้อง</span>
+          {notEnoughCredits ? (
+            <span className="text-[11px] text-rose-600">เครดิตไม่พอ (ต้องใช้ {chargeableSelected.toLocaleString('th-TH')})</span>
+          ) : chargeableSelected > 0 ? (
+            <span className="text-[11px] text-slate-500">หัก {chargeableSelected.toLocaleString('th-TH')} เครดิต · เหลือ {afterBalance.toLocaleString('th-TH')}</span>
+          ) : generatedRooms.size > 0 ? (
+            <span className="text-[11px] text-emerald-700"><CheckCircleOutlined /> สร้างแล้ว {generatedRooms.size} ห้อง</span>
+          ) : null}
+        </div>
+        <div className="mt-1.5 grid grid-cols-[auto_1fr] gap-2 @2xl:hidden">
+          <Button
+            icon={<SaveOutlined />}
+            onClick={() => void handleSaveMeters()}
+            disabled={selected.size === 0 || generating !== null}
+            loading={savingMeters}
+            aria-label="บันทึกค่ามิเตอร์"
+          >
+            บันทึก
+          </Button>
+          <Button
+            type="primary"
+            icon={<PrinterOutlined />}
+            onClick={handleGenerateSelected}
+            disabled={selected.size === 0 || notEnoughCredits || savingMeters}
+            loading={generating !== null}
+            block
+          >
+            สร้างบิล {selected.size} ห้อง
+          </Button>
+        </div>
+
+        <div className="hidden @2xl:block">
         <Row gutter={[12, 12]} align="middle">
           <Col xs={24} sm={12}>
             <div className="flex items-center gap-3">
@@ -1587,6 +1637,7 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
             </Space>
           </Col>
         </Row>
+        </div>
       </div>
       {/* Preview Modal */}
       <Modal

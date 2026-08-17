@@ -966,15 +966,19 @@ export function BillTemplatePage() {
       </div>
 
       {/* Tab bar */}
+      {/* Phone/tablet: four tabs must fit 343px without clipping — short
+          labels, small size. Same keys as the desktop bar. */}
       <div className="lg:hidden mb-4">
         <Tabs
           activeKey={activeTab}
           onChange={setActiveTab}
+          size="small"
+          tabBarGutter={14}
           items={[
             { key: 'edit', label: <><FormOutlined /> แก้ไข</> },
             { key: 'preview', label: <><EyeOutlined /> ตัวอย่าง</> },
-            { key: 'generate', label: <><PrinterOutlined /> สร้างบิลทุกห้อง</> },
-            { key: 'single', label: <><HomeOutlined /> สร้างบิลรายห้อง</> },
+            { key: 'generate', label: <><PrinterOutlined /> บิลทุกห้อง</> },
+            { key: 'single', label: <><HomeOutlined /> บิลรายห้อง</> },
           ]}
         />
       </div>
