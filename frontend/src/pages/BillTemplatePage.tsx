@@ -5,6 +5,7 @@ import {
   UploadOutlined,
   EyeOutlined,
   FormOutlined,
+  HomeOutlined,
   ReloadOutlined,
   PrinterOutlined,
   HistoryOutlined,
@@ -251,9 +252,11 @@ export function BillTemplatePage() {
   const [searchParams] = useSearchParams()
   const { pathname } = useLocation()
   const initialTab =
-    searchParams.get('tab') === 'generate' || pathname.endsWith('/create-bill')
-      ? 'generate'
-      : 'edit'
+    searchParams.get('tab') === 'single'
+      ? 'single'
+      : searchParams.get('tab') === 'generate' || pathname.endsWith('/create-bill')
+        ? 'generate'
+        : 'edit'
 
   const [apartment, setApartment] = useState<Apartment | null>(null)
   const [tpl, setTpl] = useState<BillTemplate | null>(null)
@@ -947,7 +950,7 @@ export function BillTemplatePage() {
             ปรับแต่งรูปแบบบิลของ {apartment?.name ?? '...'}
           </Paragraph>
         </div>
-        {activeTab !== 'generate' ? (
+        {activeTab !== 'generate' && activeTab !== 'single' ? (
           <Space wrap>
             <Button icon={<HistoryOutlined />} onClick={() => navigate(`/apartments/${apartmentId}/bills`)}>ประวัติบิล</Button>
             <Tooltip title="รีเซ็ตเป็นค่าเริ่มต้น">
@@ -970,7 +973,8 @@ export function BillTemplatePage() {
           items={[
             { key: 'edit', label: <><FormOutlined /> แก้ไข</> },
             { key: 'preview', label: <><EyeOutlined /> ตัวอย่าง</> },
-            { key: 'generate', label: <><PrinterOutlined /> สร้างบิล</> },
+            { key: 'generate', label: <><PrinterOutlined /> สร้างบิลทุกห้อง</> },
+            { key: 'single', label: <><HomeOutlined /> สร้างบิลรายห้อง</> },
           ]}
         />
       </div>
@@ -982,16 +986,22 @@ export function BillTemplatePage() {
           onChange={setActiveTab}
           items={[
             { key: 'edit', label: <><FormOutlined /> แก้ไข / ตัวอย่าง</> },
-            { key: 'generate', label: <><PrinterOutlined /> สร้างบิล</> },
+            { key: 'generate', label: <><PrinterOutlined /> สร้างบิลทุกห้อง</> },
+            { key: 'single', label: <><HomeOutlined /> สร้างบิลรายห้อง</> },
           ]}
         />
       </div>
 
       {/* Desktop: side-by-side / Mobile: tabs */}
-      {activeTab === 'generate' ? (
+      {activeTab === 'generate' || activeTab === 'single' ? (
+        // ONE panel instance for both bill tabs (same key) — switching between
+        // "ทุกห้อง" and "รายห้อง" only flips the view; every typed value, draft,
+        // dirty flag and last-rent map stays exactly as it was.
         <BillGeneratorPanel
+          key="bill-generator"
           apartmentId={apartmentId}
           tpl={tpl}
+          mode={activeTab === 'single' ? 'single' : 'all'}
           onGenerated={(bills) => setGeneratedBills(bills)}
         />
       ) : (

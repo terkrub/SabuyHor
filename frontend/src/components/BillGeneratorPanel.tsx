@@ -12,6 +12,7 @@ import {
   DeleteOutlined,
   ExperimentOutlined,
   EyeOutlined,
+  HomeOutlined,
   PlusOutlined,
   PrinterOutlined,
   SaveOutlined,
@@ -132,9 +133,13 @@ type Props = {
   apartmentId: string
   tpl: BillTemplate | null
   onGenerated: (bills: GeneratedBill[]) => void
+  /** 'all' = the batch grid (default). 'single' = one room laid out as the
+   *  invoice being filled in. BOTH views run on the same state, drafts and
+   *  generate path — a value typed in one is what the other shows. */
+  mode?: 'all' | 'single'
 }
 
-export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
+export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all' }: Props) {
   const { message, modal } = AntApp.useApp()
   const rates = useServiceRates()
   // Bills are charged to the apartment OWNER's wallet (whoever acts), so we
@@ -165,6 +170,22 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
   const [savingMeters, setSavingMeters] = useState(false)
   const [generatedRooms, setGeneratedRooms] = useState<Set<string>>(new Set())
   const [previewBill, setPreviewBill] = useState<GeneratedBill | null>(null)
+  // Single-room view: which room the owner is filling in. Persisted per
+  // apartment so switching tabs and coming back lands on the same room.
+  const [singleRoomId, setSingleRoomId] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(`sabaihor.singlebill.${apartmentId}`)
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    try {
+      if (singleRoomId) sessionStorage.setItem(`sabaihor.singlebill.${apartmentId}`, singleRoomId)
+    } catch {
+      /* private mode */
+    }
+  }, [singleRoomId, apartmentId])
   // Room ids that already have a (non-void) bill for the selected period →
   // those regenerate for FREE, so they don't count toward the credit cost.
   // Keyed-load so a stale period's result is ignored.
@@ -839,6 +860,397 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated }: Props) {
           </Text>
         </div>
       </Card>
+    )
+  }
+
+  const creditNotice = credits < 10 && (
+    <Alert
+      type={outOfCredits ? 'error' : 'warning'}
+      showIcon
+      message={
+        outOfCredits
+          ? isOwner
+            ? 'เครดิตหมด'
+            : 'เครดิตของเจ้าของหอหมด'
+          : `${isOwner ? 'เครดิตใกล้หมด' : 'เครดิตของเจ้าของหอใกล้หมด'} — เหลือ ${credits.toLocaleString('th-TH')}`
+      }
+      description={
+        isOwner
+          ? outOfCredits
+            ? `การออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง กรุณาเติมเครดิตเพื่อออกบิลใหม่`
+            : `การออกบิลใหม่ใช้ ${rates.billCharge} เครดิตต่อห้อง (ออกบิลซ้ำของเดือนเดิมไม่เสียเครดิต)`
+          : outOfCredits
+            ? 'บิลทุกใบหักจากเครดิตของเจ้าของหอ — กรุณาแจ้งเจ้าของหอให้เติมเครดิต'
+            : `บิลทุกใบหักจากเครดิตของเจ้าของหอ (ออกบิลใหม่ใช้ ${rates.billCharge} เครดิต/ห้อง)`
+      }
+    />
+  )
+
+  const periodPicker = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Text strong>📅 ประจำเดือน:</Text>
+      <Select
+        value={month}
+        onChange={(m) => handlePeriodChange(m, year)}
+        options={monthOptions}
+        className="!w-[120px]"
+      />
+      <Select
+        value={year}
+        onChange={(y) => handlePeriodChange(month, y)}
+        options={yearOptions}
+        className="!w-[120px]"
+      />
+    </div>
+  )
+
+  // ─── Single-room view: the bill, laid out as a bill ───────────────────────
+  //
+  // Same meterData / dirtyRooms / effectiveRent / custom fees / draft /
+  // handleGenerate as the grid — this is a second VIEW of the one engine,
+  // not a second implementation. Every value typed here is what the batch
+  // grid shows for this room, and vice-versa.
+  if (mode === 'single') {
+    const room = roomList.find((r) => r.id === singleRoomId) ?? null
+    const m = room
+      ? (meterData[room.id] ?? { waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0 })
+      : undefined
+    const total = room ? roomTotal(room) : 0
+    const alreadyBilled = room ? isFreeToRegen(room.id) : false
+    const rent = room ? effectiveRent(room, m) : 0
+    const waterUsage = Math.max(0, (m?.waterAfter ?? 0) - (m?.waterBefore ?? 0))
+    const electricUsage = Math.max(0, (m?.electricAfter ?? 0) - (m?.electricBefore ?? 0))
+    const waterAmount = waterItem ? computeLineTotal(waterItem, waterUsage) : 0
+    const electricAmount = electricItem ? computeLineTotal(electricItem, electricUsage) : 0
+    const fees = effectiveFees(m)
+    const rentSource =
+      m?.roomPrice !== undefined && m.roomPrice >= 0
+        ? 'ราคาที่คุณกรอกเอง'
+        : room && lastRent[room.id] !== undefined
+          ? 'ราคาตามบิลล่าสุดของห้องนี้'
+          : room && room.roomPrice != null && room.roomPrice >= 0
+            ? 'ราคาพิเศษของห้องนี้'
+            : apartment?.monthlyRate
+              ? 'ราคามาตรฐานของหอพัก'
+              : 'ราคาตามรูปแบบบิล'
+
+    const roomOptions = roomList.map((r) => {
+      const billed = isFreeToRegen(r.id)
+      return {
+        value: r.id,
+        label: (
+          <span className="flex items-center justify-between gap-3">
+            <span>
+              <span className="font-medium">{r.number}</span>
+              <span className="ml-2 text-slate-500">{r.tenantName}</span>
+            </span>
+            <span className={`text-[11px] ${billed ? 'text-emerald-600' : 'text-slate-400'}`}>
+              {billed ? '● ออกบิลแล้ว' : '○ ยังไม่ออกบิล'}
+            </span>
+          </span>
+        ),
+        searchText: `${r.number} ${r.tenantName}`,
+      }
+    })
+
+    const meterRow = (
+      icon: React.ReactNode,
+      label: string,
+      unitPrice: number,
+      before: number,
+      after: number,
+      usage: number,
+      amount: number,
+      onBefore: (v: number) => void,
+      onAfter: (v: number) => void,
+      minCharge?: number | null,
+    ) => (
+      <div className="grid grid-cols-1 gap-3 border-t border-slate-100 py-3 sm:grid-cols-[1.4fr_1fr_1fr_1fr_1fr] sm:items-center">
+        <div>
+          <div className="font-medium text-slate-800">
+            {icon} {label}
+          </div>
+          <div className="text-xs text-slate-500">
+            หน่วยละ {unitPrice.toLocaleString('th-TH')} บาท
+            {minCharge ? ` · ขั้นต่ำ ${minCharge.toLocaleString('th-TH')} บาท` : ''}
+          </div>
+        </div>
+        <div>
+          <div className="mb-0.5 text-[11px] text-slate-500">เลขก่อน</div>
+          <InputNumber min={0} value={before} onChange={(v) => onBefore(v ?? 0)} className="!w-full" />
+        </div>
+        <div>
+          <div className="mb-0.5 text-[11px] text-slate-500">เลขหลัง</div>
+          <InputNumber min={0} value={after} onChange={(v) => onAfter(v ?? 0)} className="!w-full" />
+        </div>
+        <div className="text-sm sm:text-center">
+          <span className="text-[11px] text-slate-500 sm:block">ใช้ไป </span>
+          <span className="font-medium tabular-nums">{usage.toLocaleString('th-TH')}</span>
+          <span className="text-slate-500"> หน่วย</span>
+        </div>
+        <div className="text-right text-base font-medium tabular-nums text-slate-800">
+          {amount.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
+        </div>
+      </div>
+    )
+
+    return (
+      <div className="space-y-4">
+        {creditNotice}
+
+        {/* Who + when — the two things that make a bill a bill. */}
+        <Card size="small" className="border-sky-900/10">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-[260px] flex-1">
+              <div className="mb-1 text-xs font-medium text-slate-500">ห้อง</div>
+              <Select
+                showSearch
+                placeholder="เลือกห้องเพื่อเริ่มกรอกบิล"
+                value={singleRoomId ?? undefined}
+                onChange={(v) => setSingleRoomId(v)}
+                options={roomOptions}
+                optionFilterProp="searchText"
+                className="!w-full"
+                size="large"
+                popupMatchSelectWidth={false}
+              />
+            </div>
+            {periodPicker}
+          </div>
+        </Card>
+
+        {!room ? (
+          <Card className="border-dashed border-sky-900/20">
+            <div className="py-10 text-center">
+              <HomeOutlined className="mb-2 block text-3xl text-slate-300" />
+              <Text strong className="block text-base">เลือกห้องเพื่อเริ่มกรอกบิล</Text>
+              <Text type="secondary" className="text-sm">
+                {roomList.length} ห้องมีผู้เช่า · {roomList.filter((r) => isFreeToRegen(r.id)).length} ห้องออกบิลเดือนนี้แล้ว
+              </Text>
+            </div>
+          </Card>
+        ) : (
+          <Card className="border-sky-900/10 !p-0" styles={{ body: { padding: 0 } }}>
+            {/* Ledger head — reads like the top of the invoice itself. */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-[#1e5a8a] px-5 py-3 text-white">
+              <div>
+                <div className="text-lg font-semibold leading-tight">ห้อง {room.number}</div>
+                <div className="text-sm text-sky-100">{room.tenantName}</div>
+              </div>
+              <div className="text-sm text-sky-100 sm:text-right">
+                <div>บิลประจำเดือน {monthOptions.find((o) => o.value === month)?.label} {year + 543}</div>
+                {alreadyBilled ? (
+                  <Tag color="success" className="!mr-0 !mt-1">ออกบิลเดือนนี้แล้ว — สร้างซ้ำไม่เสียเครดิต</Tag>
+                ) : (
+                  <div className="mt-1 text-xs">ยังไม่ออกบิล · ใช้ {rates.billCharge} เครดิต</div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 pb-2">
+              {/* Rent line */}
+              {rentItem && (
+                <div className="grid grid-cols-1 gap-3 py-3 sm:grid-cols-[1.4fr_2fr_1fr_1fr] sm:items-center">
+                  <div>
+                    <div className="font-medium text-slate-800">{rentItem.label}</div>
+                    <div className="text-xs text-slate-500">{rentSource}</div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="mb-0.5 text-[11px] text-slate-500">ค่าเช่าเดือนนี้ (บาท)</div>
+                    <InputNumber
+                      min={0}
+                      value={rent}
+                      onChange={(v) => updateMeter(room.id, 'roomPrice', v ?? 0)}
+                      className="!w-full sm:!w-56"
+                      size="large"
+                    />
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      เปลี่ยนตรงนี้แล้วสร้างบิล — ราคาพิเศษของห้องจะอัปเดตตามอัตโนมัติ
+                    </div>
+                  </div>
+                  <div className="text-right text-base font-medium tabular-nums text-slate-800">
+                    {rent.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+              )}
+
+              {waterItem &&
+                meterRow(
+                  <ExperimentOutlined />,
+                  waterItem.label,
+                  waterItem.unitPrice,
+                  m?.waterBefore ?? 0,
+                  m?.waterAfter ?? 0,
+                  waterUsage,
+                  waterAmount,
+                  (v) => updateMeter(room.id, 'waterBefore', v),
+                  (v) => updateMeter(room.id, 'waterAfter', v),
+                  waterItem.minCharge,
+                )}
+              {electricItem &&
+                meterRow(
+                  <ThunderboltOutlined />,
+                  electricItem.label,
+                  electricItem.unitPrice,
+                  m?.electricBefore ?? 0,
+                  m?.electricAfter ?? 0,
+                  electricUsage,
+                  electricAmount,
+                  (v) => updateMeter(room.id, 'electricBefore', v),
+                  (v) => updateMeter(room.id, 'electricAfter', v),
+                  electricItem.minCharge,
+                )}
+
+              {/* Other template lines (non-metered, non-rent) */}
+              {tpl?.items
+                .filter((i) => !i.hasMeter && i.id !== rentItem?.id)
+                .map((i) => (
+                  <div key={i.id} className="flex items-center justify-between border-t border-slate-100 py-3">
+                    <div>
+                      <div className="font-medium text-slate-800">{i.label}</div>
+                      <div className="text-xs text-slate-500">
+                        {i.defaultQty} × {i.unitPrice.toLocaleString('th-TH')} บาท
+                      </div>
+                    </div>
+                    <div className="text-base font-medium tabular-nums text-slate-800">
+                      {computeLineTotal(i, i.defaultQty).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                ))}
+
+              {/* Custom fees — inline, editable, this room this month only */}
+              <div className="border-t border-slate-100 py-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="font-medium text-slate-800">ค่าอื่น ๆ เดือนนี้</div>
+                    <div className="text-xs text-slate-500">ค่าซ่อม ค่าปรับ หรือส่วนลด (ใส่ติดลบ) — เฉพาะห้องนี้ เดือนนี้</div>
+                  </div>
+                  <Button size="small" icon={<PlusOutlined />} onClick={() => addFee(room.id)}>
+                    เพิ่มรายการ
+                  </Button>
+                </div>
+                {(m?.customFees ?? []).length === 0 ? (
+                  <div className="text-xs text-slate-400">ไม่มี</div>
+                ) : (
+                  <div className="space-y-2">
+                    {(m?.customFees ?? []).map((f) => (
+                      <div key={f.id} className="flex flex-wrap items-center gap-2">
+                        <Input
+                          placeholder="รายการ เช่น ค่าซ่อมก๊อกน้ำ"
+                          value={f.label}
+                          onChange={(e) => updateFee(room.id, f.id, { label: e.target.value })}
+                          className="!flex-1 !min-w-[180px]"
+                        />
+                        <InputNumber
+                          placeholder="บาท"
+                          value={f.amount}
+                          onChange={(v) => updateFee(room.id, f.id, { amount: v ?? 0 })}
+                          className="!w-32"
+                        />
+                        <Button
+                          type="text"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={() => removeFee(room.id, f.id)}
+                          aria-label="ลบรายการ"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Total */}
+              <div className="flex items-center justify-between border-t-2 border-slate-800 py-4">
+                <div className="text-base font-semibold text-slate-800">รวมทั้งสิ้น</div>
+                <div className="text-2xl font-semibold tabular-nums text-[#1e5a8a]">
+                  {total.toLocaleString('th-TH', { minimumFractionDigits: 2 })} <span className="text-base font-normal text-slate-500">บาท</span>
+                </div>
+              </div>
+              {fees.length > 0 && (
+                <div className="-mt-2 pb-2 text-right text-xs text-slate-500">
+                  รวมค่าอื่น ๆ {fees.length} รายการ ({fees.reduce((s, f) => s + f.amount, 0).toLocaleString('th-TH')} บาท)
+                </div>
+              )}
+            </div>
+
+            {/* Actions */}
+            <div className="flex flex-wrap items-center justify-end gap-2 rounded-b-lg border-t border-slate-100 bg-slate-50 px-5 py-3">
+              <Button
+                icon={<SaveOutlined />}
+                loading={savingMeters}
+                onClick={async () => {
+                  if (!waterItem && !electricItem) return
+                  setSavingMeters(true)
+                  try {
+                    const readings: MeterReading[] = []
+                    if (waterItem) readings.push({ itemId: waterItem.id, before: m?.waterBefore ?? 0, after: m?.waterAfter ?? 0 })
+                    if (electricItem) readings.push({ itemId: electricItem.id, before: m?.electricBefore ?? 0, after: m?.electricAfter ?? 0 })
+                    await billsApi.saveMeterReadings(apartmentId, room.id, year, month, readings)
+                    void message.success(`บันทึกค่ามิเตอร์ห้อง ${room.number} แล้ว`)
+                  } catch {
+                    void message.error('บันทึกค่ามิเตอร์ไม่สำเร็จ')
+                  } finally {
+                    setSavingMeters(false)
+                  }
+                }}
+              >
+                บันทึกค่ามิเตอร์
+              </Button>
+              <Button
+                icon={<EyeOutlined />}
+                loading={generating === room.id}
+                onClick={async () => {
+                  const res = await handleGenerate(room, true)
+                  if (res.bill) setPreviewBill(res.bill)
+                }}
+              >
+                ดูตัวอย่างก่อนสร้าง
+              </Button>
+              <Button
+                type="primary"
+                size="large"
+                icon={<PrinterOutlined />}
+                loading={generating === room.id}
+                disabled={outOfCredits && !alreadyBilled}
+                onClick={async () => {
+                  if (!(await confirmRoomCharge(room))) return
+                  const res = await handleGenerate(room)
+                  if (res.insufficient) return notifyOutOfCredits()
+                  if (res.charged) refreshBalance()
+                  if (res.bill) {
+                    void message.success(`สร้างบิลห้อง ${room.number} แล้ว`)
+                    onGenerated([res.bill])
+                  }
+                }}
+              >
+                {alreadyBilled ? `สร้างบิลห้อง ${room.number} ใหม่` : `สร้างบิลห้อง ${room.number}`}
+              </Button>
+            </div>
+          </Card>
+        )}
+
+        {/* Same full-page preview as the grid (LINE send + download included). */}
+        <Modal
+          open={previewBill !== null}
+          footer={null}
+          onCancel={() => setPreviewBill(null)}
+          width="100%"
+          className="!m-0 !max-w-full !p-0"
+          styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
+          destroyOnClose
+          closeIcon={null}
+        >
+          {previewBill && (
+            <BillPrintView
+              bills={[previewBill]}
+              onBack={() => setPreviewBill(null)}
+              creditPerBill={tpl?.slipVerifyEnabled ? rates.lineSendVerifiedCharge : rates.lineSendCharge}
+              onCreditsChanged={refreshBalance}
+            />
+          )}
+        </Modal>
+      </div>
     )
   }
 
