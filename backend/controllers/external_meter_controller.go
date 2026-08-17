@@ -60,6 +60,10 @@ type ExternalMeterController struct {
 	Meters *repositories.MeterReadingRepository
 	Bills  *repositories.BillTemplateRepository
 	Aparts *repositories.ApartmentRepository
+	// Issued bills — used to detect "this month is already billed" so new
+	// readings roll into NEXT month instead of drifting a billed period.
+	// nil disables the roll (readings always land in the requested period).
+	IssuedBills *repositories.BillRepository
 	// AuthAttempts throttles requests per client IP BEFORE the key lookup,
 	// so keyless garbage can't drive unthrottled DB queries. Wired in
 	// main.go; nil disables (tests).
@@ -383,11 +387,32 @@ func (c *ExternalMeterController) ListRooms(w http.ResponseWriter, r *http.Reque
 		helpers.WriteError(w, http.StatusInternalServerError, "load failed", "load_failed")
 		return
 	}
+	// Rooms already billed this month report the NEXT month (that's where
+	// their new readings land) so integrators see the same period the
+	// submit endpoint will use.
+	billedRooms := map[bson.ObjectID]bool{}
+	if c.IssuedBills != nil {
+		if bl, err := c.IssuedBills.ListByApartment(ctx, k.OwnerID, k.ApartmentID, year, month); err == nil {
+			for i := range bl {
+				if bl[i].Status != models.BillStatusVoid {
+					billedRooms[bl[i].RoomID] = true
+				}
+			}
+		}
+	}
 	out := make([]map[string]any, 0, len(rooms))
 	for i := range rooms {
 		rm := &rooms[i]
-		row := map[string]any{"room": rm.Number}
-		if reads, err := c.Meters.GetReadingsByPeriod(ctx, k.OwnerID, k.ApartmentID, rm.ID, year, month); err == nil {
+		ry, rmn := year, month
+		if billedRooms[rm.ID] {
+			if rmn >= 12 {
+				ry, rmn = ry+1, 1
+			} else {
+				rmn++
+			}
+		}
+		row := map[string]any{"room": rm.Number, "period": fmt.Sprintf("%04d-%02d", ry, rmn), "billed": billedRooms[rm.ID]}
+		if reads, err := c.Meters.GetReadingsByPeriod(ctx, k.OwnerID, k.ApartmentID, rm.ID, ry, rmn); err == nil {
 			for _, rd := range reads {
 				entry := map[string]any{"before": rd.Before, "after": rd.After}
 				switch rd.ItemID {
@@ -452,7 +477,8 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 		return
 	}
 	year, month := currentBangkokPeriod()
-	if req.Year != 0 || req.Month != 0 {
+	explicitPeriod := req.Year != 0 || req.Month != 0
+	if explicitPeriod {
 		if req.Year < 2020 || req.Year > 2100 || req.Month < 1 || req.Month > 12 {
 			helpers.WriteError(w, http.StatusBadRequest, "invalid year/month", "invalid_period")
 			return
@@ -516,15 +542,48 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 		Warning string  `json:"warning,omitempty"`
 	}
 	type rowResult struct {
-		Room     string       `json:"room"`
-		OK       bool         `json:"ok"`
-		Error    string       `json:"error,omitempty"`
-		Water    *meterResult `json:"water,omitempty"`
-		Electric *meterResult `json:"electric,omitempty"`
+		Room  string `json:"room"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error,omitempty"`
+		// Period the values were written to — differs from the request's
+		// when the room's month is already billed and the reading rolled
+		// into the next month.
+		Period string `json:"period,omitempty"`
+		// Rolled is true when that roll happened.
+		Rolled bool `json:"rolled,omitempty"`
+		// Unchanged is true when every submitted value equalled the stored
+		// one and nothing was written (cheap 15-minute polling).
+		Unchanged bool         `json:"unchanged,omitempty"`
+		Water     *meterResult `json:"water,omitempty"`
+		Electric  *meterResult `json:"electric,omitempty"`
+	}
+
+	// Which rooms already have a live (non-void) bill for the target
+	// period? One query for the batch. When the gateway didn't pin a period
+	// (the normal case), such rooms' readings roll into the NEXT month:
+	// the billed month is frozen — its "after" is what the tenant was
+	// charged for and next month's "before" — so the still-climbing meter
+	// must not drift it. An explicit year/month is honoured as-is (that's
+	// the "I know what I'm doing" backfill path).
+	billed := map[bson.ObjectID]*models.Bill{}
+	if c.IssuedBills != nil && !explicitPeriod {
+		if bl, err := c.IssuedBills.ListByApartment(ctx, k.OwnerID, k.ApartmentID, year, month); err == nil {
+			for i := range bl {
+				if bl[i].Status != models.BillStatusVoid {
+					billed[bl[i].RoomID] = &bl[i]
+				}
+			}
+		}
+	}
+	nextPeriod := func(y, m int) (int, int) {
+		if m >= 12 {
+			return y + 1, 1
+		}
+		return y, m + 1
 	}
 
 	results := make([]rowResult, 0, len(req.Readings))
-	saved := 0
+	saved, unchanged, rolled := 0, 0, 0
 	seenRooms := map[string]bool{}
 	for _, in := range req.Readings {
 		res := rowResult{Room: strings.TrimSpace(in.Room)}
@@ -584,20 +643,47 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 			continue
 		}
 
-		// before: existing current-period row keeps its before UNLESS that
-		// before is 0 and last month has data (out-of-order backfill: the
-		// current month arrived first with a placeholder 0, then the closed
-		// month was backfilled — the real baseline must win). Else previous
-		// month's after; else 0. Matches the generate-bill modal's chain.
+		// Target period for THIS room. Already billed this month (and the
+		// gateway didn't pin a period) → roll into next month.
+		ty, tm := year, month
+		var billedBill *models.Bill
+		if b := billed[room.ID]; b != nil {
+			billedBill = b
+			ty, tm = nextPeriod(year, month)
+			res.Rolled = true
+			rolled++
+		}
+		res.Period = fmt.Sprintf("%04d-%02d", ty, tm)
+
+		// before: existing target-period row keeps its before UNLESS that
+		// before is 0 and a real baseline exists (out-of-order backfill: the
+		// month arrived first with a placeholder 0, then the closed month was
+		// backfilled — the real baseline must win). Else, for a rolled
+		// period, the BILLED month's after (what the tenant was charged up
+		// to — the authoritative baseline, even if the meter row later
+		// drifted). Else previous month's after. Else 0. Matches the
+		// generate-bill modal's chain.
 		beforeByItem := map[string]float64{}
 		haveBefore := map[string]bool{}
-		if cur, err := c.Meters.GetReadingsByPeriod(ctx, k.OwnerID, k.ApartmentID, room.ID, year, month); err == nil {
+		storedAfter := map[string]float64{}
+		haveStored := map[string]bool{}
+		if cur, err := c.Meters.GetReadingsByPeriod(ctx, k.OwnerID, k.ApartmentID, room.ID, ty, tm); err == nil {
 			for _, rd := range cur {
 				beforeByItem[rd.ItemID] = rd.Before
 				haveBefore[rd.ItemID] = rd.Before != 0
+				storedAfter[rd.ItemID] = rd.After
+				haveStored[rd.ItemID] = true
 			}
 		}
-		if prev, err := c.Meters.GetPreviousReadings(ctx, k.OwnerID, k.ApartmentID, room.ID, year, month); err == nil {
+		if billedBill != nil {
+			for _, ln := range billedBill.Lines {
+				if ln.HasMeter && !haveBefore[ln.ItemID] {
+					beforeByItem[ln.ItemID] = ln.After
+					haveBefore[ln.ItemID] = true
+				}
+			}
+		}
+		if prev, err := c.Meters.GetPreviousReadings(ctx, k.OwnerID, k.ApartmentID, room.ID, ty, tm); err == nil {
 			for _, rd := range prev {
 				if !haveBefore[rd.ItemID] {
 					beforeByItem[rd.ItemID] = rd.After
@@ -606,17 +692,24 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 			}
 		}
 
+		// Cheap polling: a gateway that reports every 15 minutes mostly
+		// resends the same register value. If nothing changed, answer from
+		// what's stored and skip the write entirely.
 		snapshots := make([]models.MeterSnapshot, 0, 2)
+		changed := false
 		apply := func(itemID string, value float64) *meterResult {
 			before := beforeByItem[itemID]
 			mr := &meterResult{ItemID: itemID, Before: before, After: value, Usage: value - before}
 			if value < before {
 				mr.Warning = "value_below_previous"
-				mr.Usage = value - before // negative on purpose in the RESPONSE (visible); stored usage is clamped
 			}
+			if haveStored[itemID] && storedAfter[itemID] == value && haveBefore[itemID] {
+				return mr // identical to what's already stored
+			}
+			changed = true
 			snapshots = append(snapshots, models.MeterSnapshot{
 				OwnerID: k.OwnerID, ApartmentID: k.ApartmentID, RoomID: room.ID,
-				ItemID: itemID, Year: year, Month: month, Before: before, After: value,
+				ItemID: itemID, Year: ty, Month: tm, Before: before, After: value,
 			})
 			return mr
 		}
@@ -625,6 +718,12 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 		}
 		if in.Electric != nil {
 			res.Electric = apply(items.electricID, *in.Electric)
+		}
+		if !changed {
+			res.OK, res.Unchanged = true, true
+			unchanged++
+			results = append(results, res)
+			continue
 		}
 		if err := c.Meters.UpsertBatch(ctx, snapshots); err != nil {
 			res.Water, res.Electric = nil, nil
@@ -637,12 +736,18 @@ func (c *ExternalMeterController) SubmitReadings(w http.ResponseWriter, r *http.
 		results = append(results, res)
 	}
 
-	log.Printf("meter-api: apartment=%s period=%d-%02d rows=%d saved=%d",
-		k.ApartmentID.Hex(), year, month, len(req.Readings), saved)
+	// Only log when something actually happened — a 15-minute poller that
+	// resends identical values must not fill the journal.
+	if saved > 0 || rolled > 0 {
+		log.Printf("meter-api: apartment=%s period=%d-%02d rows=%d saved=%d unchanged=%d rolled=%d",
+			k.ApartmentID.Hex(), year, month, len(req.Readings), saved, unchanged, rolled)
+	}
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{
-		"period":  map[string]int{"year": year, "month": month},
-		"saved":   saved,
-		"results": results,
+		"period":    map[string]int{"year": year, "month": month},
+		"saved":     saved,
+		"unchanged": unchanged,
+		"rolled":    rolled,
+		"results":   results,
 	})
 }
 

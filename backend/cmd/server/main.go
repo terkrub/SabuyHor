@@ -546,6 +546,9 @@ func main() {
 			Meters: meterReadingRepo,
 			Bills:  billTemplateRepo,
 			Aparts: apartmentRepo,
+			// Billed-month detection: readings for an already-billed month
+			// roll into the next month instead of drifting the billed one.
+			IssuedBills: billRepo,
 			// Pre-auth per-IP throttle: garbage keys must not translate
 			// into unthrottled Mongo lookups. Generous for real gateways
 			// (their own per-key bucket is the working limit).

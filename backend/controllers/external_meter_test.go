@@ -306,6 +306,86 @@ func TestExternalMeterAPI(t *testing.T) {
 		t.Fatalf("prefill water fallback missing (the partial-submission bug): %v", gotPrefill)
 	}
 
+	// 7d. 15-minute polling: resending the SAME value must be a no-op —
+	// reported unchanged, nothing written (updated_at must not move).
+	var beforePoll bson.M
+	_ = db.Collection("meter_readings").FindOne(ctx, bson.M{"room_id": roomB, "item_id": "electric", "year": year, "month": month}).Decode(&beforePoll)
+	for i := 0; i < 3; i++ {
+		_, out = do("POST", "/api/external/v1/meter-readings", rawKey, map[string]any{
+			"readings": []map[string]any{{"room": "B02", "electric": 1010}},
+		})
+		if int(out["saved"].(float64)) != 0 || int(out["unchanged"].(float64)) != 1 {
+			t.Fatalf("poll %d: identical value should be unchanged/no-write, got saved=%v unchanged=%v", i, out["saved"], out["unchanged"])
+		}
+		if r0 := out["results"].([]any)[0].(map[string]any); r0["ok"] != true || r0["unchanged"] != true {
+			t.Fatalf("poll %d: row should be ok+unchanged: %v", i, r0)
+		}
+	}
+	var afterPoll bson.M
+	_ = db.Collection("meter_readings").FindOne(ctx, bson.M{"room_id": roomB, "item_id": "electric", "year": year, "month": month}).Decode(&afterPoll)
+	if beforePoll["updated_at"] != afterPoll["updated_at"] {
+		t.Fatalf("no-op poll still wrote the row (updated_at moved)")
+	}
+	// …and a genuinely new value still writes.
+	if _, out = do("POST", "/api/external/v1/meter-readings", rawKey, map[string]any{
+		"readings": []map[string]any{{"room": "B02", "electric": 1015}},
+	}); int(out["saved"].(float64)) != 1 {
+		t.Fatalf("changed value after polls not saved: %v", out)
+	}
+
+	// 7e. Month already BILLED → readings roll into NEXT month, with the
+	// billed "after" locked as next month's "before"; the billed month's
+	// row is left untouched. An explicit period still writes where told.
+	ctl.IssuedBills = repositories.NewBillRepository(db)
+	_, err = db.Collection("bills").InsertOne(ctx, models.Bill{
+		OwnerID: ownerID, ApartmentID: aptID, RoomID: roomB, RoomNumber: "B02", TenantName: "ผู้เช่า B",
+		Year: year, Month: month, BillDate: fmt.Sprintf("%04d-%02d-01", year, month), BillNumber: "T-BILLED",
+		Lines: []models.GeneratedBillLine{
+			{ItemID: "rent", Label: "ค่าเช่า", Qty: 1, UnitPrice: 3000, Amount: 3000},
+			{ItemID: "water", Label: "ค่าน้ำ", HasMeter: true, Before: 55, After: 60, Qty: 5, UnitPrice: 25, Amount: 125},
+			{ItemID: "electric", Label: "ค่าไฟ", HasMeter: true, Before: 980, After: 1015, Qty: 35, UnitPrice: 9, Amount: 315},
+		},
+		GrandTotal: 3440, Status: models.BillStatusPending, Active: true, CreatedAt: now, UpdatedAt: now,
+	})
+	must(t, err, "seed billed bill")
+	ny, nm := year, month+1
+	if nm == 13 {
+		ny, nm = year+1, 1
+	}
+	rec, out = do("POST", "/api/external/v1/meter-readings", rawKey, map[string]any{
+		"readings": []map[string]any{{"room": "B02", "water": 63, "electric": 1040}},
+	})
+	if rec.Code != 200 || int(out["rolled"].(float64)) != 1 {
+		t.Fatalf("billed month did not roll: code=%d out=%v", rec.Code, out)
+	}
+	r0 = out["results"].([]any)[0].(map[string]any)
+	if r0["rolled"] != true || r0["period"] != fmt.Sprintf("%04d-%02d", ny, nm) {
+		t.Fatalf("roll target wrong: %v", r0)
+	}
+	// Billed month row untouched (still after=1015 electric).
+	reads, _ = meters.GetReadingsByPeriod(ctx, ownerID, aptID, roomB, year, month)
+	for _, rd := range reads {
+		if rd.ItemID == "electric" && rd.After != 1015 {
+			t.Fatalf("billed month drifted: electric after=%v want 1015", rd.After)
+		}
+	}
+	// Next month: before = billed after (60 / 1015), after = new values.
+	reads, _ = meters.GetReadingsByPeriod(ctx, ownerID, aptID, roomB, ny, nm)
+	gotNext := map[string][2]float64{}
+	for _, rd := range reads {
+		gotNext[rd.ItemID] = [2]float64{rd.Before, rd.After}
+	}
+	if gotNext["water"] != [2]float64{60, 63} || gotNext["electric"] != [2]float64{1015, 1040} {
+		t.Fatalf("rolled month rows wrong (want before=billed after): %v", gotNext)
+	}
+	// Explicit period pins the write to the billed month regardless.
+	if _, out = do("POST", "/api/external/v1/meter-readings", rawKey, map[string]any{
+		"year": year, "month": month,
+		"readings": []map[string]any{{"room": "B02", "electric": 1016}},
+	}); int(out["rolled"].(float64)) != 0 || int(out["saved"].(float64)) != 1 {
+		t.Fatalf("explicit period must not roll: %v", out)
+	}
+
 	// 8. Rotation revokes the old key.
 	k2 := &models.ExternalAPIKey{OwnerID: ownerID, ApartmentID: aptID, Scope: models.ExternalAPIKeyScopeMeter}
 	raw2 := "sbh_" + "aaaabbbbccccddddeeeeffff00001111222233334444"
