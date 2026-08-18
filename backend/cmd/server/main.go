@@ -222,6 +222,10 @@ func main() {
 	if err := externalAPIKeyRepo.EnsureIndexes(ctx); err != nil {
 		log.Printf("warning: cannot create external_api_key indexes: %v", err)
 	}
+	billDraftRepo := repositories.NewBillDraftRepository(mongo.Database)
+	if err := billDraftRepo.EnsureIndexes(ctx); err != nil {
+		log.Printf("warning: cannot create bill_draft indexes: %v", err)
+	}
 
 	healthCtrl := controllers.NewHealthController("sabaihor-backend", "0.1.0")
 	// SMS OTP provider (Boost). In OTP dev mode it bypasses the network and
@@ -287,6 +291,7 @@ func main() {
 	apartmentCtrl.LeaseReminders = leaseReminderRepo
 	apartmentCtrl.ApartmentProfiles = apartmentProfileRepo
 	apartmentCtrl.ExternalAPIKeys = externalAPIKeyRepo
+	apartmentCtrl.BillDrafts = billDraftRepo
 
 	apartmentMemberCtrl := controllers.NewApartmentMemberController(apartmentAuthz, userRepo, apartmentMemberRepo)
 	creditsCtrl := controllers.NewCreditsController(userRepo, creditsTxRepo)
@@ -344,6 +349,7 @@ func main() {
 	// Multi-user authz chokepoint — Members + CoOwners can act on bills.
 	billCtrl.Authz = apartmentAuthz
 	billCtrl.Profiles = apartmentProfileRepo
+	billCtrl.Drafts = billDraftRepo
 	// Manual due-date edits push a courtesy LINE message to the tenant.
 	billCtrl.LineSettings = lineSettingsRepo
 	billCtrl.LineUsers = lineUserRepo

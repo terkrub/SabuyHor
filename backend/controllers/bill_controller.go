@@ -22,6 +22,10 @@ type BillController struct {
 	Bills      *repositories.BillRepository
 	Meters     *repositories.MeterReadingRepository
 	Templates  *repositories.BillTemplateRepository
+	// Drafts holds the non-meter half of the create-bill draft (rent
+	// override + custom fees) server-side so it follows the owner across
+	// devices. Optional: nil = localStorage-only (legacy / tests).
+	Drafts *repositories.BillDraftRepository
 	// Profiles supplies the shared apartment identity+payment profile that fills
 	// the template's blank shared fields at issue time. Optional (nil = no merge).
 	Profiles *repositories.ApartmentProfileRepository
@@ -169,6 +173,99 @@ func (c *BillController) LastRent(w http.ResponseWriter, r *http.Request) {
 		out[id.Hex()] = price
 	}
 	helpers.WriteJSON(w, http.StatusOK, map[string]any{"lastRent": out})
+}
+
+// ─── GET /apartments/{apartmentId}/bill-drafts?year&month ───────────────────
+// Every room's server-side draft (rent override + custom fees) for the
+// period, so the create-bill grid can restore what was typed on ANOTHER
+// device. Rooms with nothing typed are simply absent.
+func (c *BillController) ListBillDrafts(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	if c.Drafts == nil {
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{"drafts": []any{}})
+		return
+	}
+	year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+	month, _ := strconv.Atoi(r.URL.Query().Get("month"))
+	if year <= 0 {
+		year = time.Now().Year()
+	}
+	if month < 1 || month > 12 {
+		month = int(time.Now().Month())
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	drafts, err := c.Drafts.ListByPeriod(ctx, ownerID, apartmentID, year, month)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "โหลดร่างบิลไม่สำเร็จ", "load_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+}
+
+// ─── PUT /apartments/{apartmentId}/bill-drafts ──────────────────────────────
+// Saves one room's rent override + custom fees for a period (the "บันทึก"
+// action alongside meter readings). Empty fees + no override deletes the
+// draft — nothing typed must not shadow other devices.
+func (c *BillController) SaveBillDraft(w http.ResponseWriter, r *http.Request) {
+	ownerID, apartmentID, ok := c.resolveApartment(w, r)
+	if !ok {
+		return
+	}
+	if c.Drafts == nil {
+		helpers.WriteJSON(w, http.StatusOK, map[string]any{"saved": false})
+		return
+	}
+	var req models.SaveBillDraftRequest
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	roomID, err := bson.ObjectIDFromHex(strings.TrimSpace(req.RoomID))
+	if err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "roomId ไม่ถูกต้อง", "invalid_room_id")
+		return
+	}
+	if req.Year < 2000 || req.Year > 2100 || req.Month < 1 || req.Month > 12 {
+		helpers.WriteError(w, http.StatusBadRequest, "งวดไม่ถูกต้อง", "invalid_period")
+		return
+	}
+	if len(req.CustomFees) > 30 {
+		helpers.WriteError(w, http.StatusBadRequest, "รายการค่าอื่น ๆ มากเกินไป", "too_many_fees")
+		return
+	}
+	if req.RentOverride != nil && (*req.RentOverride < 0 || *req.RentOverride > 1e7) {
+		helpers.WriteError(w, http.StatusBadRequest, "ค่าเช่าไม่ถูกต้อง", "invalid_rent")
+		return
+	}
+	// Keep only fees that would actually bill (named + non-zero), trimmed.
+	fees := make([]models.BillDraftFee, 0, len(req.CustomFees))
+	for _, f := range req.CustomFees {
+		label := strings.TrimSpace(f.Label)
+		if label == "" || f.Amount == 0 || len([]rune(label)) > 120 || math.Abs(f.Amount) > 1e7 {
+			continue
+		}
+		fees = append(fees, models.BillDraftFee{Label: label, Amount: f.Amount})
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	room, err := c.Rooms.GetOwned(ctx, ownerID, roomID)
+	if err != nil || room == nil || room.ApartmentID != apartmentID {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบห้องนี้", "room_not_found")
+		return
+	}
+	if err := c.Drafts.Upsert(ctx, &models.BillDraft{
+		OwnerID: ownerID, ApartmentID: apartmentID, RoomID: roomID,
+		Year: req.Year, Month: req.Month, RentOverride: req.RentOverride, CustomFees: fees,
+	}); err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "บันทึกร่างบิลไม่สำเร็จ", "save_failed")
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"saved": true, "fees": len(fees)})
 }
 
 // ─── PUT /apartments/{apartmentId}/meter-readings ───────────────────────────
@@ -543,6 +640,12 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 		// (room, year, month, item) key just gets overwritten).
 		meterSnapshots := buildMeterSnapshots(ownerID, apartmentID, roomOID, req)
 		_ = c.Meters.UpsertBatch(ctx, meterSnapshots)
+		// Same as the fresh-create path: the (re)issued bill is the record;
+		// the typed draft has served its purpose. Also sync the room price.
+		c.syncRoomPriceFromBill(ctx, ownerID, roomOID, room, lines)
+		if c.Drafts != nil {
+			_ = c.Drafts.DeleteForRoomPeriod(ctx, ownerID, apartmentID, roomOID, req.Year, req.Month)
+		}
 
 		// Sync the linked finance entry's amount (if still pending —
 		// don't disturb anything an owner has already reconciled).
@@ -715,6 +818,13 @@ func (c *BillController) Create(w http.ResponseWriter, r *http.Request) {
 	// tenant AI quotes it). Only the ROOM record moves — the apartment
 	// default is never touched. Best-effort: never fails the bill.
 	c.syncRoomPriceFromBill(ctx, ownerID, roomOID, room, lines)
+
+	// 7c. The bill is now the record for this room-month: drop the server
+	// draft (rent override + fees) so a later regenerate starts from the
+	// bill, not from stale typed fees. Best-effort.
+	if c.Drafts != nil {
+		_ = c.Drafts.DeleteForRoomPeriod(ctx, ownerID, apartmentID, roomOID, req.Year, req.Month)
+	}
 
 	// 8. Create finance entry (income, pending).
 	amountTHB := int64(math.Round(grandTotal))

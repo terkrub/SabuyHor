@@ -112,6 +112,10 @@ func Register(deps Dependencies) http.Handler {
 	// Bills — persisted invoices with meter reading history.
 	protected("GET /api/apartments/{apartmentId}/meter-readings", deps.Bill.GetMeterReadings)
 	protected("PUT /api/apartments/{apartmentId}/meter-readings", deps.Bill.SaveMeterReadings)
+	// Server-side create-bill drafts (rent override + custom fees per room)
+	// so what's typed on one device is there on the next.
+	protected("GET /api/apartments/{apartmentId}/bill-drafts", deps.Bill.ListBillDrafts)
+	protected("PUT /api/apartments/{apartmentId}/bill-drafts", deps.Bill.SaveBillDraft)
 
 	// External digital-meter API. Key management is owner-facing (JWT);
 	// the /api/external/v1/* endpoints authenticate with the per-apartment

@@ -547,7 +547,40 @@ export type MeterAutoFill = {
   after?: number
 }
 
+/** Server-side create-bill draft for one room+period: the typed rent and the
+ *  one-off custom fees — the half of the draft that isn't a meter reading. */
+export type BillDraftFee = { label: string; amount: number }
+export type BillDraftRow = {
+  roomId: string
+  year: number
+  month: number
+  rentOverride?: number
+  customFees: BillDraftFee[]
+}
+
 export const billsApi = {
+  /** Every room's server draft (rent override + fees) for a period. */
+  async listDrafts(apartmentId: string, year: number, month: number): Promise<BillDraftRow[]> {
+    const params = new URLSearchParams({ year: String(year), month: String(month) })
+    const res = await api<{ drafts: BillDraftRow[] }>(`/apartments/${apartmentId}/bill-drafts?${params}`)
+    return res.drafts ?? []
+  },
+
+  /** Save one room's rent override + fees for a period (empty = clears). */
+  async saveDraft(
+    apartmentId: string,
+    roomId: string,
+    year: number,
+    month: number,
+    rentOverride: number | undefined,
+    customFees: BillDraftFee[],
+  ): Promise<void> {
+    await api(`/apartments/${apartmentId}/bill-drafts`, {
+      method: 'PUT',
+      body: JSON.stringify({ roomId, year, month, rentOverride, customFees }),
+    })
+  },
+
   /** {roomId → rent unit price on the room's most recent non-void bill}.
    *  The create-bill grid's first rent source: last bill → room special
    *  price → apartment default. */

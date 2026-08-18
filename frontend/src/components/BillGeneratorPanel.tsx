@@ -241,6 +241,39 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
     return null
   }
 
+  // Pull the SERVER half of the draft (rent override + custom fees per room)
+  // for a period and merge it in: any room the owner has already touched on
+  // THIS device keeps its local values (typing always wins); every other room
+  // takes what was saved from another device. Meter fields are untouched —
+  // they come from the meter_readings prefill.
+  const mergeServerDrafts = useCallback(
+    async (y: number, m: number) => {
+      try {
+        const rows = await billsApi.listDrafts(apartmentId, y, m)
+        if (rows.length === 0) return
+        setMeterData((prev) => {
+          const next = { ...prev }
+          for (const d of rows) {
+            if (dirtyRooms.current.has(d.roomId)) continue
+            const cur = next[d.roomId] ?? { waterBefore: 0, waterAfter: 0, electricBefore: 0, electricAfter: 0 }
+            next[d.roomId] = {
+              ...cur,
+              roomPrice: d.rentOverride ?? cur.roomPrice,
+              customFees:
+                d.customFees.length > 0
+                  ? d.customFees.map((f) => ({ id: crypto.randomUUID(), label: f.label, amount: f.amount }))
+                  : cur.customFees,
+            }
+          }
+          return next
+        })
+      } catch {
+        /* best-effort — the localStorage draft still applies */
+      }
+    },
+    [apartmentId],
+  )
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -273,6 +306,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
         // late-arriving responses).
         const currentMonth = draft?.month ?? dayjs().month() + 1
         const currentYear = draft?.year ?? dayjs().year()
+        // Cross-device: rent overrides + fees saved from another browser.
+        void mergeServerDrafts(currentYear, currentMonth)
         await Promise.all(sorted.map(async (room) => {
           if (!alive) return
           try {
@@ -412,6 +447,21 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
   const effectiveFees = (m: RoomMeterDraft | undefined): CustomFee[] =>
     (m?.customFees ?? []).filter((f) => f.label.trim() !== '' && f.amount !== 0)
 
+  // Push one room's rent override + fees to the server (best-effort) — the
+  // cross-device half of the draft. Called by บันทึกค่ามิเตอร์ and by
+  // save-before-create, next to the meter-readings save.
+  const saveServerDraft = (roomId: string, y: number, m: number, d: RoomMeterDraft | undefined) =>
+    billsApi
+      .saveDraft(
+        apartmentId,
+        roomId,
+        y,
+        m,
+        d?.roomPrice !== undefined && d.roomPrice >= 0 ? d.roomPrice : undefined,
+        effectiveFees(d).map((f) => ({ label: f.label.trim(), amount: f.amount })),
+      )
+      .catch(() => {})
+
   const toggleRoom = useCallback(
     (roomId: string, index: number, checked: boolean, shiftKey: boolean) => {
       setSelected((prev) => {
@@ -532,6 +582,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
     // New period, fresh slate for the meter fields — future autofill may fill
     // untouched rows again.
     dirtyRooms.current.clear()
+    // …and pull the server-side rent/fee drafts for the new period.
+    void mergeServerDrafts(newYear, newMonth)
   }
 
   const waterItem = useMemo(
@@ -643,6 +695,9 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
           .saveMeterReadings(apartmentId, room.id, year, month, meterReadings)
           .catch(() => { /* create still carries the readings */ })
       }
+      // Same for the rent override + fees (the server clears this draft
+      // once the bill exists — the bill becomes the record).
+      await saveServerDraft(room.id, year, month, m)
 
       // Use the new persisted bill API
       const req: CreateBillRequest = {
@@ -791,13 +846,17 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
     }
     // Only rooms with SOMETHING entered/carried — writing 0/0 rows for
     // untouched rooms would shadow next load's previous-month carry-over.
+    // A room with only a typed rent or a custom fee (meters still 0) counts
+    // too: that's exactly what must reach the server for another device.
     const rooms = roomList.filter((r) => {
       if (!selected.has(r.id)) return false
       const m = meterData[r.id]
       return (
         m &&
         ((m.waterBefore ?? 0) > 0 || (m.waterAfter ?? 0) > 0 ||
-          (m.electricBefore ?? 0) > 0 || (m.electricAfter ?? 0) > 0)
+          (m.electricBefore ?? 0) > 0 || (m.electricAfter ?? 0) > 0 ||
+          (m.roomPrice !== undefined && m.roomPrice >= 0) ||
+          effectiveFees(m).length > 0)
       )
     })
     if (rooms.length === 0) {
@@ -818,14 +877,24 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
           readings.push({ itemId: electricItem.id, before: m.electricBefore ?? 0, after: m.electricAfter ?? 0 })
         }
         try {
-          await billsApi.saveMeterReadings(apartmentId, room.id, year, month, readings)
+          // Meter rows only when there are real meter values — a fee-only
+          // room must not write 0/0 rows that would shadow the carry-over.
+          const hasMeters =
+            (m.waterBefore ?? 0) > 0 || (m.waterAfter ?? 0) > 0 ||
+            (m.electricBefore ?? 0) > 0 || (m.electricAfter ?? 0) > 0
+          if (hasMeters) {
+            await billsApi.saveMeterReadings(apartmentId, room.id, year, month, readings)
+          }
+          // The other half of the draft — rent override + custom fees — so
+          // they're on the server too, not just in this browser.
+          await saveServerDraft(room.id, year, month, m)
           saved++
         } catch {
           failed++
         }
       }
       if (saved > 0) {
-        void message.success(`บันทึกค่ามิเตอร์ ${saved} ห้องแล้ว (ยังไม่สร้างบิล ไม่หักเครดิต)`)
+        void message.success(`บันทึกค่ามิเตอร์และรายการ ${saved} ห้องแล้ว (ยังไม่สร้างบิล ไม่หักเครดิต)`)
       }
       if (failed > 0) {
         void message.error(`บันทึกไม่สำเร็จ ${failed} ห้อง — ลองอีกครั้ง`)
@@ -1208,7 +1277,8 @@ export function BillGeneratorPanel({ apartmentId, tpl, onGenerated, mode = 'all'
                     if (waterItem) readings.push({ itemId: waterItem.id, before: m?.waterBefore ?? 0, after: m?.waterAfter ?? 0 })
                     if (electricItem) readings.push({ itemId: electricItem.id, before: m?.electricBefore ?? 0, after: m?.electricAfter ?? 0 })
                     await billsApi.saveMeterReadings(apartmentId, room.id, year, month, readings)
-                    void message.success(`บันทึกค่ามิเตอร์ห้อง ${room.number} แล้ว`)
+                    await saveServerDraft(room.id, year, month, m)
+                    void message.success(`บันทึกค่ามิเตอร์และรายการของห้อง ${room.number} แล้ว`)
                   } catch {
                     void message.error('บันทึกค่ามิเตอร์ไม่สำเร็จ')
                   } finally {
