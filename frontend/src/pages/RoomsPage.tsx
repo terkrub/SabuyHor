@@ -51,6 +51,7 @@ import { ReservationPrintView } from '../components/ReservationPrintView'
 import { RoomBulkModal } from '../components/RoomBulkModal'
 import { RoomEditModal } from '../components/RoomEditModal'
 import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
+import { authStorage } from '../lib/authStorage'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
@@ -91,7 +92,10 @@ export function RoomsPage() {
   const [statusFilter, setStatusFilter] =
     useState<'all' | 'vacant' | 'occupied' | 'reserved'>('all')
   const [bulkOpen, setBulkOpen] = useState(false)
-  // Delete-ALL-rooms modal (founding owner only; retype the apartment name).
+  // Delete-ALL-rooms is a PLATFORM-ADMIN tool (owner's decision: too
+  // destructive for general availability) — hidden unless the signed-in
+  // user is on the admin allowlist AND the founding owner. The server
+  // enforces both independently.
   const [wipeOpen, setWipeOpen] = useState(false)
   const [wipeConfirm, setWipeConfirm] = useState('')
   const [wiping, setWiping] = useState(false)
@@ -657,7 +661,7 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
-                    ...(apartmentRole.isOwner(apartment)
+                    ...(apartmentRole.isOwner(apartment) && authStorage.getUser()?.isAdmin
                       ? [
                           { type: 'divider' as const },
                           {
@@ -736,7 +740,7 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
-                    ...(apartmentRole.isOwner(apartment)
+                    ...(apartmentRole.isOwner(apartment) && authStorage.getUser()?.isAdmin
                       ? [
                           { type: 'divider' as const },
                           {

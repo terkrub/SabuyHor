@@ -48,6 +48,10 @@ type Dependencies struct {
 func Register(deps Dependencies) http.Handler {
 	mux := http.NewServeMux()
 	auth := middleware.RequireAuth(deps.JWTSecret)
+	// Platform-admin allowlist gate (ADMIN_PHONES). Shared by the /admin
+	// back-office and the few owner-facing actions deemed too destructive
+	// for general availability (delete-all-rooms).
+	adminGate := middleware.RequireAdmin(deps.AdminPhones)
 
 	// Public
 	mux.HandleFunc("GET /api/health", deps.Health.Health)
@@ -88,8 +92,10 @@ func Register(deps Dependencies) http.Handler {
 	// JWT owner_id before any write happens.
 	protected("GET /api/apartments/{apartmentId}/rooms", deps.Room.List)
 	protected("POST /api/apartments/{apartmentId}/rooms", deps.Room.Create)
-	// Bulk wipe (founding owner only; body must retype the apartment name).
-	protected("DELETE /api/apartments/{apartmentId}/rooms", deps.Room.DeleteAll)
+	// Bulk wipe — PLATFORM ADMIN only (on top of the founding-owner and
+	// retype-the-name checks inside the handler). Regular owners never get
+	// this; the frontend hides the button for them too.
+	mux.Handle("DELETE /api/apartments/{apartmentId}/rooms", auth(adminGate(http.HandlerFunc(deps.Room.DeleteAll))))
 	protected("POST /api/apartments/{apartmentId}/rooms/bulk", deps.Room.BulkCreate)
 	protected("PUT /api/rooms/{id}", deps.Room.Update)
 	protected("DELETE /api/rooms/{id}", deps.Room.Delete)
@@ -253,7 +259,6 @@ func Register(deps Dependencies) http.Handler {
 
 	// Platform admin back-office — behind RequireAuth AND the admin allowlist.
 	if deps.Admin != nil {
-		adminGate := middleware.RequireAdmin(deps.AdminPhones)
 		admin := func(pattern string, h http.HandlerFunc) {
 			mux.Handle(pattern, auth(adminGate(h)))
 		}
