@@ -95,4 +95,13 @@ export const rooms = {
   remove(id: string) {
     return api<void>(`/rooms/${id}`, { method: 'DELETE' })
   },
+  /** Deletes EVERY room of the apartment. Founding owner only; the server
+   *  requires retyping the apartment's exact name. Bills / finance / meter
+   *  history are kept — only rooms and their LINE links go. */
+  removeAll(apartmentId: string, confirmName: string) {
+    return api<{ deletedRooms: number }>(`/apartments/${apartmentId}/rooms`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm: confirmName }),
+    })
+  },
 }

@@ -88,6 +88,8 @@ func Register(deps Dependencies) http.Handler {
 	// JWT owner_id before any write happens.
 	protected("GET /api/apartments/{apartmentId}/rooms", deps.Room.List)
 	protected("POST /api/apartments/{apartmentId}/rooms", deps.Room.Create)
+	// Bulk wipe (founding owner only; body must retype the apartment name).
+	protected("DELETE /api/apartments/{apartmentId}/rooms", deps.Room.DeleteAll)
 	protected("POST /api/apartments/{apartmentId}/rooms/bulk", deps.Room.BulkCreate)
 	protected("PUT /api/rooms/{id}", deps.Room.Update)
 	protected("DELETE /api/rooms/{id}", deps.Room.Delete)

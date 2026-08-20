@@ -50,7 +50,7 @@ import { ReservationModal } from '../components/ReservationModal'
 import { ReservationPrintView } from '../components/ReservationPrintView'
 import { RoomBulkModal } from '../components/RoomBulkModal'
 import { RoomEditModal } from '../components/RoomEditModal'
-import { apartments, type Apartment } from '../lib/apartments'
+import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
@@ -91,6 +91,10 @@ export function RoomsPage() {
   const [statusFilter, setStatusFilter] =
     useState<'all' | 'vacant' | 'occupied' | 'reserved'>('all')
   const [bulkOpen, setBulkOpen] = useState(false)
+  // Delete-ALL-rooms modal (founding owner only; retype the apartment name).
+  const [wipeOpen, setWipeOpen] = useState(false)
+  const [wipeConfirm, setWipeConfirm] = useState('')
+  const [wiping, setWiping] = useState(false)
   const [editing, setEditing] = useState<Room | null>(null)
   const [creating, setCreating] = useState(false)
 
@@ -653,6 +657,18 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
+                    ...(apartmentRole.isOwner(apartment)
+                      ? [
+                          { type: 'divider' as const },
+                          {
+                            key: 'delete-all',
+                            icon: <DeleteOutlined />,
+                            danger: true,
+                            label: 'ลบห้องทั้งหมด…',
+                            onClick: () => { setWipeConfirm(''); setWipeOpen(true) },
+                          },
+                        ]
+                      : []),
                     { type: 'divider' },
                     {
                       key: 'reservation',
@@ -720,6 +736,18 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
+                    ...(apartmentRole.isOwner(apartment)
+                      ? [
+                          { type: 'divider' as const },
+                          {
+                            key: 'delete-all',
+                            icon: <DeleteOutlined />,
+                            danger: true,
+                            label: 'ลบห้องทั้งหมด…',
+                            onClick: () => { setWipeConfirm(''); setWipeOpen(true) },
+                          },
+                        ]
+                      : []),
                   ],
                 }}
               >
@@ -1139,6 +1167,65 @@ export function RoomsPage() {
           )}
         </div>
       )}
+
+      {/* Delete ALL rooms — the most destructive action on this page.
+          Server re-verifies both gates (owner role + exact name), this
+          modal just makes the human confirm knowingly. */}
+      <Modal
+        open={wipeOpen}
+        onCancel={() => setWipeOpen(false)}
+        title={<span className="text-rose-600">ลบห้องทั้งหมดของ {apartment?.name}</span>}
+        okText={`ลบทั้งหมด ${items?.length ?? 0} ห้อง`}
+        okButtonProps={{ danger: true, disabled: wipeConfirm.trim() !== (apartment?.name ?? '').trim(), loading: wiping }}
+        cancelText="ยกเลิก"
+        onOk={async () => {
+          if (!apartment) return
+          setWiping(true)
+          try {
+            const res = await roomsApi.removeAll(apartmentId, wipeConfirm.trim())
+            setWipeOpen(false)
+            void message.success(`ลบห้องทั้งหมดแล้ว (${res.deletedRooms} ห้อง)`)
+            const [ap, list] = await Promise.all([apartments.get(apartmentId), roomsApi.list(apartmentId)])
+            setApartment(ap)
+            setItems(list)
+          } catch (err) {
+            const e = err as { code?: string; message?: string }
+            void message.error(
+              e.code === 'forbidden'
+                ? 'เฉพาะเจ้าของหอเท่านั้นที่ลบห้องทั้งหมดได้'
+                : e.code === 'confirm_mismatch'
+                  ? 'พิมพ์ชื่อหอพักไม่ตรง — ยังไม่ได้ลบ'
+                  : (e.message ?? 'ลบห้องไม่สำเร็จ'),
+            )
+          } finally {
+            setWiping(false)
+          }
+        }}
+      >
+        <div className="space-y-3 text-sm">
+          <Alert
+            type="error"
+            showIcon
+            message="การลบนี้ย้อนกลับไม่ได้"
+            description={
+              <ul className="mb-0 list-disc pl-5">
+                <li>ห้องทั้งหมด {items?.length ?? 0} ห้อง รวมข้อมูลผู้เช่าในห้อง จะถูกลบ</li>
+                <li>การเชื่อม LINE ของผู้เช่าและรหัสเชื่อม 6 หลักจะถูกลบ — ผู้เช่าจะคุยกับบอทไม่ได้จนกว่าจะเชื่อมใหม่</li>
+                <li>บิล การเงิน และประวัติมิเตอร์ <b>ไม่ถูกลบ</b> (เก็บเป็นประวัติ)</li>
+              </ul>
+            }
+          />
+          <div>
+            พิมพ์ชื่อหอพักให้ตรงทุกตัวอักษรเพื่อยืนยัน: <b>{apartment?.name}</b>
+          </div>
+          <Input
+            value={wipeConfirm}
+            onChange={(e) => setWipeConfirm(e.target.value)}
+            placeholder={apartment?.name}
+            status={wipeConfirm && wipeConfirm.trim() !== (apartment?.name ?? '').trim() ? 'error' : undefined}
+          />
+        </div>
+      </Modal>
 
       <RoomBulkModal
         open={bulkOpen}

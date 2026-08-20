@@ -337,6 +337,7 @@ func main() {
 	}
 	// Multi-user authz chokepoint — Members + CoOwners can act on rooms.
 	roomCtrl.Authz = apartmentAuthz
+	roomCtrl.Drafts = billDraftRepo
 	financeCtrl := controllers.NewFinanceController(financeRepo, apartmentRepo, roomRepo)
 	// Multi-user authz chokepoint — Members + CoOwners can manage finance entries.
 	financeCtrl.Authz = apartmentAuthz

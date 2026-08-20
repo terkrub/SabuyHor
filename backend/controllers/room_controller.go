@@ -38,6 +38,9 @@ type RoomController struct {
 	// allows Owner / CoOwner / Manager access. When nil it falls back
 	// to legacy owner-only. Wired from main.go after construction.
 	Authz *helpers.ApartmentAuthz
+	// Drafts (optional) lets DeleteAll clear the rooms' create-bill
+	// drafts along with the rooms.
+	Drafts *repositories.BillDraftRepository
 }
 
 func NewRoomController(
@@ -427,6 +430,99 @@ func (c *RoomController) Delete(w http.ResponseWriter, r *http.Request) {
 	c.syncApartmentCounts(ctx, ownerID, existing.ApartmentID)
 
 	helpers.WriteJSON(w, http.StatusNoContent, nil)
+}
+
+// DeleteAll — DELETE /api/apartments/{apartmentId}/rooms
+// Removes EVERY room of the apartment in one action, plus the data that
+// only exists to serve rooms: LINE bindings (tenant↔room links) and the
+// 6-digit link codes, and the rooms' create-bill drafts. KEPT on purpose:
+// bills, finance entries and meter history (accounting is never deleted)
+// and past tenant requests (they carry room-number snapshots).
+//
+// Two safety gates, both server-side:
+//   - founding OWNER only — same rule as deleting the apartment itself
+//     (this action effectively resets the building);
+//   - the body must retype the apartment's exact name:
+//     {"confirm": "<apartment name>"} — a misfired client call can't wipe
+//     a building.
+func (c *RoomController) DeleteAll(w http.ResponseWriter, r *http.Request) {
+	requesterID, err := helpers.CurrentUserID(r.Context())
+	if err != nil {
+		helpers.WriteError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return
+	}
+	apartmentID, ok := parseObjectIDPath(r, "apartmentId")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสหอพักไม่ถูกต้อง", "invalid_id")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	var ownerID bson.ObjectID
+	var apt *models.Apartment
+	if c.Authz != nil {
+		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
+		if err != nil || decision == nil {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
+			return
+		}
+		if !helpers.CanDeleteApartment(decision) {
+			helpers.WriteError(w, http.StatusForbidden,
+				"เฉพาะเจ้าของหอเท่านั้นที่ลบห้องทั้งหมดได้", "forbidden")
+			return
+		}
+		ownerID, apt = decision.OwnerUserID, decision.Apartment
+	} else {
+		a, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID)
+		if err != nil || a == nil {
+			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก", "not_found")
+			return
+		}
+		ownerID, apt = requesterID, a
+	}
+
+	var req struct {
+		Confirm string `json:"confirm"`
+	}
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	if apt == nil || strings.TrimSpace(req.Confirm) != strings.TrimSpace(apt.Name) {
+		helpers.WriteError(w, http.StatusBadRequest,
+			"กรุณาพิมพ์ชื่อหอพักให้ตรงทุกตัวอักษรเพื่อยืนยันการลบ", "confirm_mismatch")
+		return
+	}
+
+	deleted, err := c.Rooms.DeleteByApartment(ctx, ownerID, apartmentID)
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "ลบห้องไม่สำเร็จ", "delete_failed")
+		return
+	}
+	// Room-scoped satellites — best-effort: a failure here must not roll
+	// back the room deletion the owner just confirmed.
+	if c.LineUsers != nil {
+		if _, err := c.LineUsers.DeleteByApartment(ctx, ownerID, apartmentID); err != nil {
+			log.Printf("delete-all-rooms: line bindings cleanup apartment=%s: %v", apartmentID.Hex(), err)
+		}
+	}
+	if c.LinkCodes != nil {
+		if _, err := c.LinkCodes.DeleteByApartment(ctx, ownerID, apartmentID); err != nil {
+			log.Printf("delete-all-rooms: link codes cleanup apartment=%s: %v", apartmentID.Hex(), err)
+		}
+	}
+	if c.Drafts != nil {
+		if _, err := c.Drafts.DeleteByApartment(ctx, ownerID, apartmentID); err != nil {
+			log.Printf("delete-all-rooms: bill drafts cleanup apartment=%s: %v", apartmentID.Hex(), err)
+		}
+	}
+	c.syncApartmentCounts(ctx, ownerID, apartmentID)
+
+	log.Printf("delete-all-rooms: apartment=%s (%s) rooms=%d by=%s",
+		apartmentID.Hex(), apt.Name, deleted, requesterID.Hex())
+	helpers.WriteJSON(w, http.StatusOK, map[string]any{"deletedRooms": deleted})
 }
 
 // resolveApartment parses {apartmentId} from the path and verifies the
