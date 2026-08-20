@@ -439,9 +439,11 @@ func (c *RoomController) Delete(w http.ResponseWriter, r *http.Request) {
 // bills, finance entries and meter history (accounting is never deleted)
 // and past tenant requests (they carry room-number snapshots).
 //
-// Two safety gates, both server-side:
-//   - founding OWNER only — same rule as deleting the apartment itself
-//     (this action effectively resets the building);
+// Two safety gates:
+//   - the ROUTE is behind the platform-admin allowlist (RequireAdmin on
+//     ADMIN_PHONES) — regular owners can never reach this handler, and the
+//     admin does NOT need to be a member of the apartment (it's a platform
+//     maintenance tool);
 //   - the body must retype the apartment's exact name:
 //     {"confirm": "<apartment name>"} — a misfired client call can't wipe
 //     a building.
@@ -460,28 +462,15 @@ func (c *RoomController) DeleteAll(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
-	var ownerID bson.ObjectID
-	var apt *models.Apartment
-	if c.Authz != nil {
-		decision, err := c.Authz.Authorize(ctx, requesterID, apartmentID)
-		if err != nil || decision == nil {
-			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก หรือคุณไม่มีสิทธิ์เข้าถึง", "not_found")
-			return
-		}
-		if !helpers.CanDeleteApartment(decision) {
-			helpers.WriteError(w, http.StatusForbidden,
-				"เฉพาะเจ้าของหอเท่านั้นที่ลบห้องทั้งหมดได้", "forbidden")
-			return
-		}
-		ownerID, apt = decision.OwnerUserID, decision.Apartment
-	} else {
-		a, err := c.Apartments.GetOwned(ctx, requesterID, apartmentID)
-		if err != nil || a == nil {
-			helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก", "not_found")
-			return
-		}
-		ownerID, apt = requesterID, a
+	// Admin path: load the apartment directly — membership is irrelevant.
+	// Room rows are keyed by the apartment's OWNER id, so all deletes below
+	// use apt.OwnerID, never the requester's.
+	apt, err := c.Apartments.GetByIDUnscoped(ctx, apartmentID)
+	if err != nil || apt == nil {
+		helpers.WriteError(w, http.StatusNotFound, "ไม่พบหอพัก", "not_found")
+		return
 	}
+	ownerID := apt.OwnerID
 
 	var req struct {
 		Confirm string `json:"confirm"`

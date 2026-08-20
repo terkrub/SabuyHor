@@ -50,7 +50,7 @@ import { ReservationModal } from '../components/ReservationModal'
 import { ReservationPrintView } from '../components/ReservationPrintView'
 import { RoomBulkModal } from '../components/RoomBulkModal'
 import { RoomEditModal } from '../components/RoomEditModal'
-import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
+import { apartments, type Apartment } from '../lib/apartments'
 import { authStorage } from '../lib/authStorage'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
@@ -661,7 +661,7 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
-                    ...(apartmentRole.isOwner(apartment) && authStorage.getUser()?.isAdmin
+                    ...(authStorage.getUser()?.isAdmin
                       ? [
                           { type: 'divider' as const },
                           {
@@ -740,7 +740,7 @@ export function RoomsPage() {
                       label: 'เพิ่มหลายห้องพร้อมกัน',
                       onClick: () => setBulkOpen(true),
                     },
-                    ...(apartmentRole.isOwner(apartment) && authStorage.getUser()?.isAdmin
+                    ...(authStorage.getUser()?.isAdmin
                       ? [
                           { type: 'divider' as const },
                           {
