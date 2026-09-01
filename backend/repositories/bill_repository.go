@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"sabuyhor/backend/models"
+	"sabuyhor/backend/textutil"
 )
 
 type BillRepository struct {
@@ -175,6 +177,8 @@ func (r *BillRepository) ListByApartment(
 	if month >= 1 && month <= 12 {
 		filter["month"] = month
 	}
+	// Fetch in a stable order, then fix the room order in Go below — Mongo can
+	// only sort room_number strings lexically, which puts A10 before A2.
 	opts := options.Find().SetSort(bson.D{
 		{Key: "year", Value: -1},
 		{Key: "month", Value: -1},
@@ -195,7 +199,21 @@ func (r *BillRepository) ListByApartment(
 		r.hydrate(ctx, &b)
 		out = append(out, b)
 	}
-	return out, cur.Err()
+	if err := cur.Err(); err != nil {
+		return nil, err
+	}
+	// Newest period first, rooms in natural order within it (A2 before A10) —
+	// same fix as room_repository.List, since Mongo has no natural collation.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Year != out[j].Year {
+			return out[i].Year > out[j].Year
+		}
+		if out[i].Month != out[j].Month {
+			return out[i].Month > out[j].Month
+		}
+		return textutil.NaturalLess(out[i].RoomNumber, out[j].RoomNumber)
+	})
+	return out, nil
 }
 
 // ListByRoom returns the most recent bills for a single room, optionally
