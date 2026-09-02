@@ -40,7 +40,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BillPrintView } from '../components/BillPrintView'
 import { MoveInBillPrintView } from '../components/MoveInBillPrintView'
 import { MoveOutBillPrintView } from '../components/MoveOutBillPrintView'
@@ -178,13 +178,24 @@ export function BillHistoryPage() {
   const screens = Grid.useBreakpoint()
   const isMobile = screens.md === false
 
+  // Deep-link support: the overview page's ค้างชำระ card lands here with
+  // ?status=pending&period=all so the list shows every unpaid bill, matching
+  // the card's all-periods count. Read once as initial state — after that the
+  // on-page filters own the values.
+  const [searchParams] = useSearchParams()
+  const periodAll = searchParams.get('period') === 'all'
+
   const [tab, setTab] = useState<'monthly' | 'reservations' | 'moveIn' | 'moveOut'>('monthly')
   const [search, setSearch] = useState('')
-  const [year, setYear] = useState(dayjs().year())
+  // year 0 = "ทุกปี": billsApi.list omits a falsy year and the backend skips
+  // the filter for year <= 0, so 0 flows through as "no year filter".
+  const [year, setYear] = useState(periodAll ? 0 : dayjs().year())
   // Default to the current calendar month so owners see the bills they
   // most likely care about. Clearing the filter (the X button on the Select)
   // sets this to undefined and falls through to "ทุกเดือน".
-  const [monthFilter, setMonthFilter] = useState<number | undefined>(dayjs().month() + 1)
+  const [monthFilter, setMonthFilter] = useState<number | undefined>(
+    periodAll ? undefined : dayjs().month() + 1,
+  )
 
   const [bills, setBills] = useState<Bill[]>([])
   const [billsLoading, setBillsLoading] = useState(false)
@@ -192,7 +203,12 @@ export function BillHistoryPage() {
   // unpaid bills are the action items owners care about most. Switching
   // tabs preserves it; "all" shows everything regardless.
   type BillStatusFilter = BillStatus | 'all'
-  const [statusFilter, setStatusFilter] = useState<BillStatusFilter>('pending')
+  const statusParam = searchParams.get('status')
+  const [statusFilter, setStatusFilter] = useState<BillStatusFilter>(
+    statusParam === 'pending' || statusParam === 'paid' || statusParam === 'void' || statusParam === 'all'
+      ? statusParam
+      : 'pending',
+  )
   // Bulk LINE send target. When set, opens BillPrintView with autoSendAll
   // enabled, which fires the existing confirmation + capture + push loop.
   const [bulkSendBills, setBulkSendBills] = useState<GeneratedBill[] | null>(null)
@@ -282,12 +298,17 @@ export function BillHistoryPage() {
     void fetchMoveOut()
   }, [fetchReservations, fetchMoveIn, fetchMoveOut])
 
+  // "ทุกปี" is value 0 (not undefined) so AntD Select round-trips it
+  // reliably — same reason the month filter avoids an undefined option.
   const yearOptions = useMemo(() => {
     const current = dayjs().year()
-    return Array.from({ length: 6 }, (_, i) => current - 2 + i).map((y) => ({
-      value: y,
-      label: `${y + 543} (${y})`,
-    }))
+    return [
+      { value: 0, label: 'ทุกปี' },
+      ...Array.from({ length: 6 }, (_, i) => current - 2 + i).map((y) => ({
+        value: y,
+        label: `${y + 543} (${y})`,
+      })),
+    ]
   }, [])
 
   // No explicit "ทุกเดือน" option — AntD Select doesn't reliably handle

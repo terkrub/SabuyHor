@@ -53,6 +53,7 @@ function Metric({
   accentBg,
   suffix,
   sub,
+  onClick,
 }: {
   icon: ReactNode
   label: string
@@ -61,10 +62,13 @@ function Metric({
   accentBg: string
   suffix?: string
   sub?: string
+  onClick?: () => void
 }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
-      <div className="flex items-center gap-2.5">
+  // Spans (not divs) so the markup stays valid inside the clickable
+  // <button> variant — buttons only allow phrasing content.
+  const body = (
+    <>
+      <span className="flex items-center gap-2.5">
         <span
           className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl text-[17px]"
           style={{ backgroundColor: accentBg, color: accent }}
@@ -72,17 +76,30 @@ function Metric({
           {icon}
         </span>
         <span className="text-xs font-medium text-slate-500">{label}</span>
-      </div>
-      <div
-        className="font-display tnum mt-3 text-[26px] font-semibold leading-none"
+      </span>
+      <span
+        className="font-display tnum mt-3 block text-[26px] font-semibold leading-none"
         style={{ color: accent }}
       >
         {value}
         {suffix && <span className="ml-1 text-sm font-normal text-slate-400">{suffix}</span>}
-      </div>
-      {sub && <div className="mt-1.5 text-[11px] text-slate-400">{sub}</div>}
-    </div>
+      </span>
+      {sub && <span className="mt-1.5 block text-[11px] text-slate-400">{sub}</span>}
+    </>
   )
+  const cardClass = 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md'
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`sbh-focus ${cardClass} cursor-pointer text-left`}
+      >
+        {body}
+      </button>
+    )
+  }
+  return <div className={cardClass}>{body}</div>
 }
 
 function billStatusTag(b: Bill) {
@@ -330,6 +347,9 @@ export function ApartmentOverviewPage() {
               label="ค้างชำระ"
               value={thb.format(summary?.outstanding ?? 0)}
               sub={pendingBillCount > 0 ? `${pendingBillCount} บิลรอชำระ` : 'ยอดที่ยังไม่ได้รับ'}
+              // period=all so the list shows every unpaid bill across all
+              // months — matching this card's all-periods count.
+              onClick={() => navigate(`/apartments/${apartmentId}/bills?status=pending&period=all`)}
             />
             <Metric
               icon={<HomeOutlined />}
