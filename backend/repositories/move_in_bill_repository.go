@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -10,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"sabuyhor/backend/models"
+	"sabuyhor/backend/textutil"
 )
 
 type MoveInBillRepository struct {
@@ -141,7 +143,19 @@ func (r *MoveInBillRepository) ListByApartment(
 		r.hydrate(ctx, &b)
 		out = append(out, b)
 	}
-	return out, cur.Err()
+	if err := cur.Err(); err != nil {
+		return nil, err
+	}
+	// Rooms in natural order (A2 before A10), newest bill first within a
+	// room — same fix as bill_repository.ListByApartment, since Mongo can
+	// only sort room_number strings lexically.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].RoomNumber != out[j].RoomNumber {
+			return textutil.NaturalLess(out[i].RoomNumber, out[j].RoomNumber)
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
 }
 
 func (r *MoveInBillRepository) UpdateStatus(
