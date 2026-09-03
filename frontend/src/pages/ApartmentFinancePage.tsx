@@ -29,7 +29,7 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FinanceEntryModal } from '../components/FinanceEntryModal'
 import { apartments } from '../lib/apartments'
 import {
@@ -79,7 +79,13 @@ export function ApartmentFinancePage() {
   const isMobile = screens.md === false
 
   // Scope is the headline control: month is the everyday view, year zooms out.
-  const [scope, setScope] = useState<Scope>('month')
+  // ?scope=year deep-links straight to the year view — the overview page's
+  // เก็บได้ปี and คงเหลือสุทธิ cards land here, since both are year figures.
+  // Read once as initial state; after that the on-page control owns it.
+  const [searchParams] = useSearchParams()
+  const [scope, setScope] = useState<Scope>(
+    searchParams.get('scope') === 'year' ? 'year' : 'month',
+  )
   const [year, setYear] = useState<number>(dayjs().year())
   const [month, setMonth] = useState<number>(dayjs().month() + 1)
   const [summary, setSummary] = useState<ApartmentFinanceSummary | null>(null)

@@ -41,8 +41,8 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { LineLinkCodeModal } from '../components/LineLinkCodeModal'
 import { MoveInBillModal } from '../components/MoveInBillModal'
 import { MoveOutBillModal } from '../components/MoveOutBillModal'
@@ -89,8 +89,17 @@ export function RoomsPage() {
   const [search, setSearch] = useState('')
   // Status filter chip: all | available (vacant) | occupied | reserved.
   // Combines with `search` (AND); the counts mirror the stat cards above.
+  // Deep-link support: the overview page's ห้องว่าง card lands here with
+  // ?filter=vacant. Read once as initial state — after that the on-page
+  // chip owns the value (same pattern as BillHistoryPage's ?status).
+  const [searchParams] = useSearchParams()
+  const filterParam = searchParams.get('filter')
   const [statusFilter, setStatusFilter] =
-    useState<'all' | 'vacant' | 'occupied' | 'reserved'>('all')
+    useState<'all' | 'vacant' | 'occupied' | 'reserved'>(
+      filterParam === 'vacant' || filterParam === 'occupied' || filterParam === 'reserved'
+        ? filterParam
+        : 'all',
+    )
   const [bulkOpen, setBulkOpen] = useState(false)
   // Delete-ALL-rooms is a PLATFORM-ADMIN tool (owner's decision: too
   // destructive for general availability) — hidden unless the signed-in
@@ -148,6 +157,11 @@ export function RoomsPage() {
     }
   }, [apartmentId])
 
+  // Which apartment the current search/status filters belong to. Lets the
+  // load effect reset them only when SWITCHING apartments — never on the
+  // first load, which may carry a seeded ?filter deep link.
+  const filtersForRef = useRef<string | null>(null)
+
   useEffect(() => {
     if (!apartmentId) return
     let alive = true
@@ -156,8 +170,11 @@ export function RoomsPage() {
         if (!alive) return
         setApartment(ap)
         setItems(list)
-        setSearch('')
-        setStatusFilter('all')
+        if (filtersForRef.current !== null && filtersForRef.current !== apartmentId) {
+          setSearch('')
+          setStatusFilter('all')
+        }
+        filtersForRef.current = apartmentId
         void refreshReservations()
         void refreshMoveOutPending()
         void refreshLineStatus()

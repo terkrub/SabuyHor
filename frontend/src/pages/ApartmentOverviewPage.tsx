@@ -339,6 +339,8 @@ export function ApartmentOverviewPage() {
               label={`เก็บได้ปี ${year + 543}`}
               value={thb.format(summary?.income ?? 0)}
               sub="รายรับที่ชำระแล้ว"
+              // Year figure → finance page in year scope.
+              onClick={() => navigate(`/apartments/${apartmentId}/finance?scope=year`)}
             />
             <Metric
               icon={<ClockCircleOutlined />}
@@ -359,6 +361,7 @@ export function ApartmentOverviewPage() {
               value={String(apartment.availableRooms)}
               suffix={`/ ${apartment.totalRooms}`}
               sub={`เข้าพักแล้ว ${occupied} ห้อง`}
+              onClick={() => navigate(`/apartments/${apartmentId}/rooms?filter=vacant`)}
             />
             <Metric
               icon={<LineChartOutlined />}
@@ -367,6 +370,8 @@ export function ApartmentOverviewPage() {
               label="คงเหลือสุทธิ"
               value={thb.format(balance)}
               sub="รายรับ − รายจ่าย"
+              // Balance is the year's income − expense → same year view.
+              onClick={() => navigate(`/apartments/${apartmentId}/finance?scope=year`)}
             />
           </>
         )}
