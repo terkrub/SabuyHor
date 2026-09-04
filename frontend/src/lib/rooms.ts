@@ -7,6 +7,8 @@ export type Room = {
   number: string
   tenantName: string
   tenantPhone: string
+  emergencyName: string
+  emergencyPhone: string
   moveInAt?: string | null
   moveOutAt?: string | null
   keyCards: number
@@ -40,6 +42,8 @@ export type CreateRoomInput = {
   number: string
   tenantName?: string
   tenantPhone?: string
+  emergencyName?: string
+  emergencyPhone?: string
   moveInAt?: string | null
   moveOutAt?: string | null
   keyCards?: number

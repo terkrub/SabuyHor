@@ -115,6 +115,8 @@ type CreateMoveInBillRequest struct {
 	RoomID         string         `json:"roomId"`
 	TenantName     string         `json:"tenantName"`
 	TenantPhone    string         `json:"tenantPhone"`
+	EmergencyName  string         `json:"emergencyName"`
+	EmergencyPhone string         `json:"emergencyPhone"`
 	BillDate       string         `json:"billDate"`
 	MoveInDate     string         `json:"moveInDate"`
 	MeterReadings  []MeterReading `json:"meterReadings"`

@@ -271,6 +271,8 @@ export function RoomsPage() {
         r.number,
         r.tenantName,
         r.tenantPhone,
+        r.emergencyName,
+        r.emergencyPhone,
         r.backupCode,
         queued?.prospectName,
       ]
@@ -395,8 +397,18 @@ export function RoomsPage() {
       title: 'เบอร์ติดต่อ',
       dataIndex: 'tenantPhone',
       key: 'tenantPhone',
-      render: (v: string) =>
-        v ? <span>{v}</span> : <span className="text-slate-400">—</span>,
+      // Emergency contact rides along as a subline instead of its own column —
+      // the table already scrolls at this width.
+      render: (v: string, r: Room) => (
+        <div>
+          {v ? <span>{v}</span> : <span className="text-slate-400">—</span>}
+          {(r.emergencyName || r.emergencyPhone) && (
+            <div className="text-xs text-slate-400">
+              ฉุกเฉิน: {[r.emergencyName, r.emergencyPhone].filter(Boolean).join(' ')}
+            </div>
+          )}
+        </div>
+      ),
     },
     {
       title: 'วันที่เข้าพัก',
@@ -1101,6 +1113,20 @@ export function RoomsPage() {
                       </dd>
                       <dt className="text-slate-500">คีย์การ์ด</dt>
                       <dd>{record.keyCards}</dd>
+                      {(record.emergencyName || record.emergencyPhone) && (
+                        <>
+                          <dt className="text-slate-500">ฉุกเฉิน</dt>
+                          <dd>
+                            {record.emergencyName}
+                            {record.emergencyName && record.emergencyPhone && ' · '}
+                            {record.emergencyPhone && (
+                              <a href={`tel:${record.emergencyPhone}`}>
+                                📞 {record.emergencyPhone}
+                              </a>
+                            )}
+                          </dd>
+                        </>
+                      )}
                       {record.backupCode && (
                         <>
                           <dt className="text-slate-500">รหัสสำรอง</dt>

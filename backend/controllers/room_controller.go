@@ -149,6 +149,8 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 	req.Number = strings.TrimSpace(req.Number)
 	req.TenantName = strings.TrimSpace(req.TenantName)
 	req.TenantPhone = strings.TrimSpace(req.TenantPhone)
+	req.EmergencyName = strings.TrimSpace(req.EmergencyName)
+	req.EmergencyPhone = strings.TrimSpace(req.EmergencyPhone)
 	req.BackupCode = strings.TrimSpace(req.BackupCode)
 
 	if req.Number == "" {
@@ -178,6 +180,8 @@ func (c *RoomController) Create(w http.ResponseWriter, r *http.Request) {
 		Number:          req.Number,
 		TenantName:      req.TenantName,
 		TenantPhone:     req.TenantPhone,
+		EmergencyName:   req.EmergencyName,
+		EmergencyPhone:  req.EmergencyPhone,
 		MoveInAt:        req.MoveInAt,
 		MoveOutAt:       req.MoveOutAt,
 		KeyCards:        req.KeyCards,
@@ -242,6 +246,12 @@ func (c *RoomController) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TenantPhone != nil {
 		set["tenant_phone"] = strings.TrimSpace(*req.TenantPhone)
+	}
+	if req.EmergencyName != nil {
+		set["emergency_name"] = strings.TrimSpace(*req.EmergencyName)
+	}
+	if req.EmergencyPhone != nil {
+		set["emergency_phone"] = strings.TrimSpace(*req.EmergencyPhone)
 	}
 	if req.MoveInAt != nil {
 		if req.MoveInAt.IsZero() {

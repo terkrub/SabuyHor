@@ -254,6 +254,8 @@ export type CreateMoveInBillInput = {
   roomId: string
   tenantName: string
   tenantPhone?: string
+  emergencyName?: string
+  emergencyPhone?: string
   billDate?: string
   moveInDate?: string
   meterReadings?: MeterReading[]

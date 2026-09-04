@@ -20,6 +20,10 @@ type Room struct {
 	TenantPhone string     `bson:"tenant_phone,omitempty" json:"tenantPhone"`
 	MoveInAt    *time.Time `bson:"move_in_at,omitempty" json:"moveInAt,omitempty"`
 	MoveOutAt   *time.Time `bson:"move_out_at,omitempty" json:"moveOutAt,omitempty"`
+	// Emergency contact for the current tenant. Cleared alongside the
+	// tenant fields on vacate; never part of vacancy or turnover checks.
+	EmergencyName  string `bson:"emergency_name,omitempty" json:"emergencyName"`
+	EmergencyPhone string `bson:"emergency_phone,omitempty" json:"emergencyPhone"`
 
 	KeyCards   int    `bson:"key_cards" json:"keyCards"`
 	Deposit    int64  `bson:"deposit" json:"deposit"`
@@ -63,27 +67,31 @@ type BulkCreateRoomsResponse struct {
 }
 
 type CreateRoomRequest struct {
-	Number      string     `json:"number"`
-	TenantName  string     `json:"tenantName"`
-	TenantPhone string     `json:"tenantPhone"`
-	MoveInAt    *time.Time `json:"moveInAt"`
-	MoveOutAt   *time.Time `json:"moveOutAt"`
-	KeyCards    int        `json:"keyCards"`
-	Deposit     int64      `json:"deposit"`
-	BackupCode  string     `json:"backupCode"`
-	RoomPrice   *int64     `json:"roomPrice"`
+	Number         string     `json:"number"`
+	TenantName     string     `json:"tenantName"`
+	TenantPhone    string     `json:"tenantPhone"`
+	EmergencyName  string     `json:"emergencyName"`
+	EmergencyPhone string     `json:"emergencyPhone"`
+	MoveInAt       *time.Time `json:"moveInAt"`
+	MoveOutAt      *time.Time `json:"moveOutAt"`
+	KeyCards       int        `json:"keyCards"`
+	Deposit        int64      `json:"deposit"`
+	BackupCode     string     `json:"backupCode"`
+	RoomPrice      *int64     `json:"roomPrice"`
 }
 
 // UpdateRoomRequest — every field is a pointer so the caller can patch
 // partially. A *time.Time that decodes to a non-nil zero time means "clear".
 type UpdateRoomRequest struct {
-	Number      *string    `json:"number"`
-	TenantName  *string    `json:"tenantName"`
-	TenantPhone *string    `json:"tenantPhone"`
-	MoveInAt    *time.Time `json:"moveInAt"`
-	MoveOutAt   *time.Time `json:"moveOutAt"`
-	KeyCards    *int       `json:"keyCards"`
-	Deposit     *int64     `json:"deposit"`
-	BackupCode  *string    `json:"backupCode"`
-	RoomPrice   *int64     `json:"roomPrice"`
+	Number         *string    `json:"number"`
+	TenantName     *string    `json:"tenantName"`
+	TenantPhone    *string    `json:"tenantPhone"`
+	EmergencyName  *string    `json:"emergencyName"`
+	EmergencyPhone *string    `json:"emergencyPhone"`
+	MoveInAt       *time.Time `json:"moveInAt"`
+	MoveOutAt      *time.Time `json:"moveOutAt"`
+	KeyCards       *int       `json:"keyCards"`
+	Deposit        *int64     `json:"deposit"`
+	BackupCode     *string    `json:"backupCode"`
+	RoomPrice      *int64     `json:"roomPrice"`
 }

@@ -36,6 +36,8 @@ type FormValues = {
   number: string
   tenantName?: string
   tenantPhone?: string
+  emergencyName?: string
+  emergencyPhone?: string
   moveInAt?: Dayjs | null
   moveOutAt?: Dayjs | null
   keyCards?: number
@@ -74,6 +76,8 @@ export function RoomEditModal({
     room && (
       room.tenantName?.trim() ||
       room.tenantPhone?.trim() ||
+      room.emergencyName?.trim() ||
+      room.emergencyPhone?.trim() ||
       room.moveInAt ||
       room.moveOutAt ||
       (room.deposit && room.deposit > 0) ||
@@ -89,6 +93,8 @@ export function RoomEditModal({
         number: mode === 'edit' && room ? room.number : (v.number?.trim() ?? ''),
         tenantName: v.tenantName?.trim() ?? '',
         tenantPhone: v.tenantPhone?.trim() ?? '',
+        emergencyName: v.emergencyName?.trim() ?? '',
+        emergencyPhone: v.emergencyPhone?.trim() ?? '',
         moveInAt: dateOrZero(v.moveInAt),
         moveOutAt: dateOrZero(v.moveOutAt),
         keyCards: v.keyCards ?? 0,
@@ -125,8 +131,8 @@ export function RoomEditModal({
       modal.confirm({
         title: `ล้างข้อมูลผู้เช่าห้อง ${room.number}?`,
         content:
-          'ระบบจะลบชื่อผู้เช่า เบอร์ติดต่อ วันที่เข้าพัก/ย้ายออก เงินมัดจำ ' +
-          'และจำนวนคีย์การ์ด — ใช้เมื่อผู้เช่าย้ายออกแล้ว (รหัสสำรองและค่าเช่าพิเศษจะไม่ถูกลบ)',
+          'ระบบจะลบชื่อผู้เช่า เบอร์ติดต่อ ผู้ติดต่อฉุกเฉิน วันที่เข้าพัก/ย้ายออก ' +
+          'เงินมัดจำ และจำนวนคีย์การ์ด — ใช้เมื่อผู้เช่าย้ายออกแล้ว (รหัสสำรองและค่าเช่าพิเศษจะไม่ถูกลบ)',
         okText: 'ล้างข้อมูล',
         cancelText: 'ยกเลิก',
         okButtonProps: { danger: true },
@@ -141,6 +147,8 @@ export function RoomEditModal({
       const saved = await rooms.update(room.id, {
         tenantName: '',
         tenantPhone: '',
+        emergencyName: '',
+        emergencyPhone: '',
         moveInAt: ZERO_TIME,
         moveOutAt: ZERO_TIME,
         keyCards: 0,
@@ -211,6 +219,8 @@ export function RoomEditModal({
                 number: room.number,
                 tenantName: room.tenantName,
                 tenantPhone: room.tenantPhone,
+                emergencyName: room.emergencyName,
+                emergencyPhone: room.emergencyPhone,
                 moveInAt: room.moveInAt ? dayjs(room.moveInAt) : null,
                 moveOutAt: room.moveOutAt ? dayjs(room.moveOutAt) : null,
                 keyCards: room.keyCards,
@@ -246,6 +256,16 @@ export function RoomEditModal({
           </Col>
           <Col xs={24} sm={12}>
             <Form.Item name="tenantPhone" label="เบอร์ติดต่อ">
+              <Input placeholder="0812345678" />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={12}>
+            <Form.Item name="emergencyName" label="ชื่อผู้ติดต่อฉุกเฉิน">
+              <Input placeholder="เช่น ญาติหรือผู้ปกครอง" />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={12}>
+            <Form.Item name="emergencyPhone" label="เบอร์ติดต่อฉุกเฉิน">
               <Input placeholder="0812345678" />
             </Form.Item>
           </Col>

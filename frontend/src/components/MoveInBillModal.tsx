@@ -61,6 +61,8 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
 
   const [tenantName, setTenantName] = useState('')
   const [tenantPhone, setTenantPhone] = useState('')
+  const [emergencyName, setEmergencyName] = useState('')
+  const [emergencyPhone, setEmergencyPhone] = useState('')
   const [billDate, setBillDate] = useState<Dayjs>(dayjs())
   const [moveInDate, setMoveInDate] = useState<Dayjs>(dayjs())
   const [lines, setLines] = useState<LineDraft[]>([])
@@ -113,6 +115,8 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
     if (!open) {
       setTenantName('')
       setTenantPhone('')
+      setEmergencyName('')
+      setEmergencyPhone('')
       setBillDate(dayjs())
       setMoveInDate(dayjs())
       setIssued(null)
@@ -122,6 +126,8 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
     if (room) {
       setTenantName(reservation?.prospectName ?? room.tenantName ?? '')
       setTenantPhone(reservation?.prospectPhone ?? room.tenantPhone ?? '')
+      setEmergencyName(room.emergencyName ?? '')
+      setEmergencyPhone(room.emergencyPhone ?? '')
     }
     if (reservation?.moveInTargetDate) {
       const d = dayjs(reservation.moveInTargetDate)
@@ -182,6 +188,10 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
         roomId: room.id,
         tenantName: tenantName.trim(),
         tenantPhone: tenantPhone.trim() || undefined,
+        // Always sent (even '') — the backend stamps these unconditionally so
+        // blanking the prefilled old contact truly clears it on turnover.
+        emergencyName: emergencyName.trim(),
+        emergencyPhone: emergencyPhone.trim(),
         billDate: billDate.format('YYYY-MM-DD'),
         moveInDate: moveInDate.format('YYYY-MM-DD'),
         meterReadings,
@@ -278,6 +288,22 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
                 placeholder="081-234-5678"
                 value={tenantPhone}
                 onChange={(e) => setTenantPhone(e.target.value)}
+              />
+            </div>
+            <div>
+              <Text type="secondary" className="text-xs">ชื่อผู้ติดต่อฉุกเฉิน</Text>
+              <Input
+                placeholder="เช่น ญาติหรือผู้ปกครอง"
+                value={emergencyName}
+                onChange={(e) => setEmergencyName(e.target.value)}
+              />
+            </div>
+            <div>
+              <Text type="secondary" className="text-xs">เบอร์ติดต่อฉุกเฉิน</Text>
+              <Input
+                placeholder="081-234-5678"
+                value={emergencyPhone}
+                onChange={(e) => setEmergencyPhone(e.target.value)}
               />
             </div>
             <div>
