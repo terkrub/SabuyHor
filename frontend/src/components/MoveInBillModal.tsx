@@ -12,7 +12,7 @@ import {
   Typography,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { computeLineTotal, type BillItem } from '../lib/billTemplate'
 import {
   moveInTemplateApi,
@@ -110,8 +110,14 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
     }
   }, [open, apartmentId, message, modal, onClose, room])
 
-  // Reset on close + prefill from room/reservation on open.
+  // Reset on close + prefill from room/reservation on open. Prefill runs
+  // ONLY on the closed→open transition: `reservation` gets a new object
+  // identity every refreshReservations, and re-running the prefill mid-edit
+  // would silently overwrite whatever the owner has already typed.
+  const wasOpenRef = useRef(false)
   useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = open
     if (!open) {
       setTenantName('')
       setTenantPhone('')
@@ -121,8 +127,15 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
       setMoveInDate(dayjs())
       setIssued(null)
       setCreditReservation(true)
+      // Also drop the previous room's template state — otherwise a failed
+      // template fetch on the next open would show this room's bill lines
+      // (and stamp its deposit/keycards) under the next room's name.
+      setTpl(null)
+      setLines([])
+      setDeductions([])
       return
     }
+    if (wasOpen) return
     if (room) {
       setTenantName(reservation?.prospectName ?? room.tenantName ?? '')
       setTenantPhone(reservation?.prospectPhone ?? room.tenantPhone ?? '')

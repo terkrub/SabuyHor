@@ -112,11 +112,14 @@ type MoveInBill struct {
 }
 
 type CreateMoveInBillRequest struct {
-	RoomID         string         `json:"roomId"`
-	TenantName     string         `json:"tenantName"`
-	TenantPhone    string         `json:"tenantPhone"`
-	EmergencyName  string         `json:"emergencyName"`
-	EmergencyPhone string         `json:"emergencyPhone"`
+	RoomID      string `json:"roomId"`
+	TenantName  string `json:"tenantName"`
+	TenantPhone string `json:"tenantPhone"`
+	// Pointers so "field omitted" (old client, script) means "leave the
+	// room's stored contact alone", while an explicit value — including
+	// "" — is stamped verbatim (blanking a prefilled contact must clear it).
+	EmergencyName  *string        `json:"emergencyName"`
+	EmergencyPhone *string        `json:"emergencyPhone"`
 	BillDate       string         `json:"billDate"`
 	MoveInDate     string         `json:"moveInDate"`
 	MeterReadings  []MeterReading `json:"meterReadings"`

@@ -13,7 +13,7 @@ import {
   Typography,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { rooms, type CreateRoomInput, type Room, type UpdateRoomInput } from '../lib/rooms'
 import {
   THAI_DATE_PICKER_FORMAT,
@@ -67,6 +67,18 @@ export function RoomEditModal({
   const [form] = Form.useForm<FormValues>()
   const [submitting, setSubmitting] = useState(false)
   const [clearing, setClearing] = useState(false)
+
+  // THE room-mixing bug fix. This component mounts ONCE per page, so `form`'s
+  // store outlives every open/close cycle — and rc-form's field cleanup writes
+  // the PREVIOUS room's values back into the store as fields unmount. On the
+  // next open, antd merges initialValues with that stale store and the store
+  // wins: room B's form silently shows (and then saves) room A's data.
+  // Explicitly re-seeding from initialValues on every open guarantees each
+  // room starts from its own record. (Form clearOnDestroy below is the second,
+  // independent layer: it wipes the store when the modal content unmounts.)
+  useEffect(() => {
+    if (open) form.resetFields()
+  }, [open, room?.id, mode, form])
 
   // Whether there's any rental info worth clearing. Used to hide the
   // ล้างข้อมูลผู้เช่า button when the room is already vacant. backupCode is
@@ -207,7 +219,7 @@ export function RoomEditModal({
       onCancel={onClose}
       title={mode === 'edit' ? `แก้ไขห้อง ${room?.number ?? ''}` : 'เพิ่มห้องใหม่'}
       width={640}
-      destroyOnClose
+      destroyOnHidden
       footer={footer}
     >
       <Form<FormValues>
@@ -231,6 +243,7 @@ export function RoomEditModal({
             : { keyCards: 0, deposit: 0 }
         }
         preserve={false}
+        clearOnDestroy
       >
         {mode === 'create' && (
           <Form.Item

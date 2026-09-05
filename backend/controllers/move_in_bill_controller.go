@@ -467,12 +467,16 @@ func (c *MoveInBillController) Create(w http.ResponseWriter, r *http.Request) {
 	if phone := strings.TrimSpace(req.TenantPhone); phone != "" {
 		roomSet["tenant_phone"] = phone
 	}
-	// Unlike tenant_phone, these stamp UNCONDITIONALLY: the modal prefills
-	// them from the room, so whatever the owner left in the form is the new
-	// tenancy's truth — blanking a prefilled value must clear the old
-	// tenant's contact, not silently keep it.
-	roomSet["emergency_name"] = strings.TrimSpace(req.EmergencyName)
-	roomSet["emergency_phone"] = strings.TrimSpace(req.EmergencyPhone)
+	// Present-but-blank clears, absent leaves alone: the modal prefills these
+	// from the room and always sends them, so whatever the owner left in the
+	// form is the new tenancy's truth — while a client that omits the fields
+	// entirely (old cached bundle, script) must not wipe the stored contact.
+	if req.EmergencyName != nil {
+		roomSet["emergency_name"] = strings.TrimSpace(*req.EmergencyName)
+	}
+	if req.EmergencyPhone != nil {
+		roomSet["emergency_phone"] = strings.TrimSpace(*req.EmergencyPhone)
+	}
 	if md := strings.TrimSpace(req.MoveInDate); md != "" {
 		if t, err := time.Parse("2006-01-02", md); err == nil {
 			roomSet["move_in_at"] = t
