@@ -23,14 +23,12 @@ import {
   Badge,
   Button,
   Card,
-  Col,
   Divider,
   Dropdown,
   Empty,
   Grid,
   Input,
   Modal,
-  Row,
   Segmented,
   Skeleton,
   Space,
@@ -61,6 +59,7 @@ import { RoomEditModal } from '../components/RoomEditModal'
 import { apartments, apartmentRole, type Apartment } from '../lib/apartments'
 import { authStorage } from '../lib/authStorage'
 import { rooms as roomsApi, type Room } from '../lib/rooms'
+import { roomMatchesFilter, type RoomFilter } from '../lib/roomFilters'
 import { reservationsApi, type Reservation } from '../lib/reservationTemplate'
 import { moveOutRequestsApi } from '../lib/moveOutRequests'
 import { lineSettingsApi, type LineSettings } from '../lib/lineSettings'
@@ -114,7 +113,7 @@ function StatCard({
       tabIndex={interactive ? 0 : undefined}
       // aria-current, not aria-pressed: selecting an already-selected card is
       // a no-op, so the toggle-button contract ("Enter un-presses it") would be
-      // a lie. These are four views of one selection, like nav links.
+      // a lie. These are several views of one selection, like nav links.
       aria-current={interactive && active ? 'true' : undefined}
       // Named explicitly: the prefix icons render as role="img" with an English
       // aria-label, which would otherwise land inside this Thai button's name.
@@ -157,19 +156,21 @@ export function RoomsPage() {
   // Free-text filter across room number / tenant / phone / backup code /
   // queued-reservation name. Empty string = show everything.
   const [search, setSearch] = useState('')
-  // Status filter chip: all | available (vacant) | occupied | reserved.
-  // Combines with `search` (AND); the counts mirror the stat cards above.
+  // Which room view is selected (see RoomFilter). Combines with `search`
+  // (AND); every count on the stat cards mirrors one of these views.
   // Deep-link support: the overview page's ห้องว่าง card lands here with
   // ?filter=vacant. Read once as initial state — after that the on-page
   // chip owns the value (same pattern as BillHistoryPage's ?status).
   const [searchParams] = useSearchParams()
   const filterParam = searchParams.get('filter')
-  const [statusFilter, setStatusFilter] =
-    useState<'all' | 'vacant' | 'occupied' | 'reserved'>(
-      filterParam === 'vacant' || filterParam === 'occupied' || filterParam === 'reserved'
-        ? filterParam
-        : 'all',
-    )
+  const [statusFilter, setStatusFilter] = useState<RoomFilter>(
+    filterParam === 'vacant' ||
+      filterParam === 'occupied' ||
+      filterParam === 'reserved' ||
+      filterParam === 'movingOut'
+      ? filterParam
+      : 'all',
+  )
   const [bulkOpen, setBulkOpen] = useState(false)
   // Delete-ALL-rooms is a PLATFORM-ADMIN tool (owner's decision: too
   // destructive for general availability) — hidden unless the signed-in
@@ -325,16 +326,9 @@ export function RoomsPage() {
     const list = items ?? []
     const q = search.trim().toLowerCase()
     return list.filter((r) => {
-      // Status — buckets mirror the stat cards so the chip counts line up
-      // (occupied folds in rooms that also have a reservation queued).
-      if (statusFilter !== 'all') {
-        const s = statusOf(r)
-        const inBucket =
-          statusFilter === 'occupied'
-            ? s === 'occupied' || s === 'occupiedQueued'
-            : s === statusFilter
-        if (!inBucket) return false
-      }
+      // Same predicate the stat cards count with, so a card's number always
+      // equals the rows it reveals.
+      if (!roomMatchesFilter(r, statusFilter, !!reservationsByRoom[r.id])) return false
       if (!q) return true
       const queued = reservationsByRoom[r.id]
       const haystack = [
@@ -351,17 +345,23 @@ export function RoomsPage() {
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [items, search, statusFilter, reservationsByRoom, statusOf])
+  }, [items, search, statusFilter, reservationsByRoom])
 
+  // Counted through the same predicate the list filters with (roomFilters.ts),
+  // so the cards overlap honestly: a room occupied with a booking queued
+  // behind the sitting tenant is counted under BOTH มีผู้เช่า and จองแล้ว, and
+  // any room with a move-out date is counted under ย้ายออก as well.
   const stats = useMemo(() => {
     const list = items ?? []
-    const total = list.length
-    const occupied = list.filter((r) => r.tenantName.trim() !== '').length
-    const reserved = list.filter(
-      (r) => r.tenantName.trim() === '' && reservationsByRoom[r.id],
-    ).length
-    const vacant = total - occupied - reserved
-    return { total, occupied, reserved, vacant }
+    const count = (f: RoomFilter) =>
+      list.filter((r) => roomMatchesFilter(r, f, !!reservationsByRoom[r.id])).length
+    return {
+      total: list.length,
+      occupied: count('occupied'),
+      reserved: count('reserved'),
+      vacant: count('vacant'),
+      movingOut: count('movingOut'),
+    }
   }, [items, reservationsByRoom])
 
   async function handleDelete(r: Room) {
@@ -906,52 +906,55 @@ export function RoomsPage() {
       </div>
 
       {/* The cards are the big-target twin of the Segmented chips below: each
-          one selects its bucket. Inert until there are rooms to filter. */}
-      <Row gutter={[16, 16]}>
-        <Col xs={12} sm={6}>
-          <StatCard
-            title="ห้องทั้งหมด"
-            value={stats.total}
-            prefix={<HomeOutlined className="text-[#1e5a8a]" />}
-            active={statusFilter === 'all'}
-            disabled={!items || items.length === 0}
-            onSelect={() => setStatusFilter('all')}
-          />
-        </Col>
-        <Col xs={12} sm={6}>
-          <StatCard
-            title="มีผู้เช่า"
-            value={stats.occupied}
-            valueStyle={{ color: '#0f766e' }}
-            prefix={<UserOutlined />}
-            active={statusFilter === 'occupied'}
-            disabled={!items || items.length === 0}
-            onSelect={() => setStatusFilter('occupied')}
-          />
-        </Col>
-        <Col xs={12} sm={6}>
-          <StatCard
-            title="จองแล้ว"
-            value={stats.reserved}
-            valueStyle={{ color: '#d97706' }}
-            prefix={<FormOutlined />}
-            active={statusFilter === 'reserved'}
-            disabled={!items || items.length === 0}
-            onSelect={() => setStatusFilter('reserved')}
-          />
-        </Col>
-        <Col xs={12} sm={6}>
-          <StatCard
-            title="ห้องว่าง"
-            value={stats.vacant}
-            valueStyle={{ color: '#b45309' }}
-            prefix={<Badge status="warning" />}
-            active={statusFilter === 'vacant'}
-            disabled={!items || items.length === 0}
-            onSelect={() => setStatusFilter('vacant')}
-          />
-        </Col>
-      </Row>
+          one selects its view. Inert until there are rooms to filter. A CSS
+          grid rather than antd's 24-column Row, because five equal columns
+          don't divide into 24. */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
+        <StatCard
+          title="ห้องทั้งหมด"
+          value={stats.total}
+          prefix={<HomeOutlined className="text-[#1e5a8a]" />}
+          active={statusFilter === 'all'}
+          disabled={!items || items.length === 0}
+          onSelect={() => setStatusFilter('all')}
+        />
+        <StatCard
+          title="มีผู้เช่า"
+          value={stats.occupied}
+          valueStyle={{ color: '#0f766e' }}
+          prefix={<UserOutlined />}
+          active={statusFilter === 'occupied'}
+          disabled={!items || items.length === 0}
+          onSelect={() => setStatusFilter('occupied')}
+        />
+        <StatCard
+          title="จองแล้ว"
+          value={stats.reserved}
+          valueStyle={{ color: '#d97706' }}
+          prefix={<FormOutlined />}
+          active={statusFilter === 'reserved'}
+          disabled={!items || items.length === 0}
+          onSelect={() => setStatusFilter('reserved')}
+        />
+        <StatCard
+          title="ย้ายออก"
+          value={stats.movingOut}
+          valueStyle={{ color: '#be123c' }}
+          prefix={<LogoutOutlined />}
+          active={statusFilter === 'movingOut'}
+          disabled={!items || items.length === 0}
+          onSelect={() => setStatusFilter('movingOut')}
+        />
+        <StatCard
+          title="ห้องว่าง"
+          value={stats.vacant}
+          valueStyle={{ color: '#b45309' }}
+          prefix={<Badge status="warning" />}
+          active={statusFilter === 'vacant'}
+          disabled={!items || items.length === 0}
+          onSelect={() => setStatusFilter('vacant')}
+        />
+      </div>
 
       {items === null ? (
         <Card className="border-sky-900/10">
@@ -1005,6 +1008,7 @@ export function RoomsPage() {
                   { label: `ว่าง ${stats.vacant}`, value: 'vacant' },
                   { label: `มีผู้เช่า ${stats.occupied}`, value: 'occupied' },
                   { label: `จองแล้ว ${stats.reserved}`, value: 'reserved' },
+                  { label: `ย้ายออก ${stats.movingOut}`, value: 'movingOut' },
                 ]}
               />
             </div>
