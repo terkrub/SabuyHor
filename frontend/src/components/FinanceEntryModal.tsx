@@ -21,7 +21,7 @@ import {
 import dayjs, { type Dayjs } from 'dayjs'
 
 const { Text } = Typography
-import { useEffect } from 'react'
+import { useLayoutEffect } from 'react'
 import {
   finance,
   EXPENSE_CATEGORIES,
@@ -73,8 +73,13 @@ export function FinanceEntryModal({
   const billLinked = Boolean(entry?.billId)
   const isBill = mode === 'edit' && entry?.category === 'bill'
 
-  useEffect(() => {
+  // Layout effect so the values land before the opening dialog is painted —
+  // a stale frame here would show the previously-edited entry. resetFields
+  // first: the fields never unmount now, so touched flags and validation
+  // errors would otherwise survive from the last entry edited.
+  useLayoutEffect(() => {
     if (!open) return
+    form.resetFields()
     if (mode === 'edit' && entry) {
       form.setFieldsValue({
         type: entry.type,
@@ -145,7 +150,13 @@ export function FinanceEntryModal({
         </Space>
       }
       width={560}
-      destroyOnClose
+      // forceRender, never destroyOnClose: this modal is mounted once per page
+      // and shares one form store across every entry the owner edits. Letting
+      // the content unmount between opens leaves the PREVIOUS entry's values in
+      // that store (rc-form restores each field on unmount) and the setFields
+      // effect below then runs against a dead form — the same defect that had
+      // room edits saving one room's data onto another.
+      forceRender
       footer={[
         <Button key="cancel" onClick={onClose}>
           ยกเลิก
@@ -164,23 +175,16 @@ export function FinanceEntryModal({
       <Form<FormValues>
         form={form}
         layout="vertical"
-        initialValues={
-          mode === 'edit' && entry
-            ? {
-                type: entry.type,
-                status: entry.status,
-                category: entry.category,
-                description: entry.description,
-                amount: entry.amount,
-                occurredAt: dayjs(entry.occurredAt),
-              }
-            : {
-                type: 'income',
-                status: 'paid',
-                amount: 0,
-                occurredAt: defaultDate ?? dayjs(),
-              }
-        }
+        // Blank-slate defaults only — the effect above is the single source of
+        // truth for what each open shows.
+        initialValues={{
+          type: 'income',
+          status: 'paid',
+          category: '',
+          description: '',
+          amount: 0,
+          occurredAt: defaultDate ?? dayjs(),
+        }}
         preserve={false}
       >
         <div className="space-y-5 pt-3">

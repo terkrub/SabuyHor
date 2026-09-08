@@ -41,7 +41,15 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { LineLinkCodeModal } from '../components/LineLinkCodeModal'
 import { MoveInBillModal } from '../components/MoveInBillModal'
@@ -71,6 +79,68 @@ function formatDate(value?: string | null) {
   if (!d.isValid()) return '—'
   // Thai Buddhist calendar (BE = CE + 543)
   return `${d.format('DD/MM')}/${d.year() + 543}`
+}
+
+/** A stat card that doubles as a status filter for the list below it, mirroring
+ *  the Segmented chips: clicking selects that bucket, and re-clicking the
+ *  selected one does nothing (use ทั้งหมด to clear), so the two controls for
+ *  the same state never disagree.
+ *
+ *  AntD's Card only ever renders a div, so button semantics are added by hand —
+ *  hence the explicit role/tabIndex and the Enter/Space handler a native
+ *  <button> would provide for free. `disabled` drops all of it, for when
+ *  there's no list to filter yet. */
+function StatCard({
+  title,
+  value,
+  valueStyle,
+  prefix,
+  active,
+  disabled,
+  onSelect,
+}: {
+  title: string
+  value: number
+  valueStyle?: CSSProperties
+  prefix?: ReactNode
+  active: boolean
+  disabled?: boolean
+  onSelect: () => void
+}) {
+  const interactive = !disabled
+  return (
+    <Card
+      role={interactive ? 'button' : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      // aria-current, not aria-pressed: selecting an already-selected card is
+      // a no-op, so the toggle-button contract ("Enter un-presses it") would be
+      // a lie. These are four views of one selection, like nav links.
+      aria-current={interactive && active ? 'true' : undefined}
+      // Named explicitly: the prefix icons render as role="img" with an English
+      // aria-label, which would otherwise land inside this Thai button's name.
+      aria-label={interactive ? `${title} ${value}` : undefined}
+      onClick={interactive ? onSelect : undefined}
+      onKeyDown={
+        interactive
+          ? (e) => {
+              // Space would scroll the page; both keys must act like a click.
+              // e.repeat guards against a held key firing a burst of selects.
+              if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+                e.preventDefault()
+                onSelect()
+              }
+            }
+          : undefined
+      }
+      className={`${interactive ? 'sbh-focus cursor-pointer transition-shadow hover:shadow-md' : ''} ${
+        active && interactive
+          ? '!border-[#1e5a8a] ring-1 ring-[#1e5a8a]/30'
+          : 'border-sky-900/10'
+      }`}
+    >
+      <Statistic title={title} value={value} valueStyle={valueStyle} prefix={prefix} />
+    </Card>
+  )
 }
 
 export function RoomsPage() {
@@ -835,45 +905,51 @@ export function RoomsPage() {
         </Space>
       </div>
 
+      {/* The cards are the big-target twin of the Segmented chips below: each
+          one selects its bucket. Inert until there are rooms to filter. */}
       <Row gutter={[16, 16]}>
         <Col xs={12} sm={6}>
-          <Card className="border-sky-900/10">
-            <Statistic
-              title="ห้องทั้งหมด"
-              value={stats.total}
-              prefix={<HomeOutlined className="text-[#1e5a8a]" />}
-            />
-          </Card>
+          <StatCard
+            title="ห้องทั้งหมด"
+            value={stats.total}
+            prefix={<HomeOutlined className="text-[#1e5a8a]" />}
+            active={statusFilter === 'all'}
+            disabled={!items || items.length === 0}
+            onSelect={() => setStatusFilter('all')}
+          />
         </Col>
         <Col xs={12} sm={6}>
-          <Card className="border-sky-900/10">
-            <Statistic
-              title="มีผู้เช่า"
-              value={stats.occupied}
-              valueStyle={{ color: '#0f766e' }}
-              prefix={<UserOutlined />}
-            />
-          </Card>
+          <StatCard
+            title="มีผู้เช่า"
+            value={stats.occupied}
+            valueStyle={{ color: '#0f766e' }}
+            prefix={<UserOutlined />}
+            active={statusFilter === 'occupied'}
+            disabled={!items || items.length === 0}
+            onSelect={() => setStatusFilter('occupied')}
+          />
         </Col>
         <Col xs={12} sm={6}>
-          <Card className="border-sky-900/10">
-            <Statistic
-              title="จองแล้ว"
-              value={stats.reserved}
-              valueStyle={{ color: '#d97706' }}
-              prefix={<FormOutlined />}
-            />
-          </Card>
+          <StatCard
+            title="จองแล้ว"
+            value={stats.reserved}
+            valueStyle={{ color: '#d97706' }}
+            prefix={<FormOutlined />}
+            active={statusFilter === 'reserved'}
+            disabled={!items || items.length === 0}
+            onSelect={() => setStatusFilter('reserved')}
+          />
         </Col>
         <Col xs={12} sm={6}>
-          <Card className="border-sky-900/10">
-            <Statistic
-              title="ห้องว่าง"
-              value={stats.vacant}
-              valueStyle={{ color: '#b45309' }}
-              prefix={<Badge status="warning" />}
-            />
-          </Card>
+          <StatCard
+            title="ห้องว่าง"
+            value={stats.vacant}
+            valueStyle={{ color: '#b45309' }}
+            prefix={<Badge status="warning" />}
+            active={statusFilter === 'vacant'}
+            disabled={!items || items.length === 0}
+            onSelect={() => setStatusFilter('vacant')}
+          />
         </Col>
       </Row>
 

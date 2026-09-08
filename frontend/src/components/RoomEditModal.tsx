@@ -13,7 +13,7 @@ import {
   Typography,
 } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { rooms, type CreateRoomInput, type Room, type UpdateRoomInput } from '../lib/rooms'
 import {
   THAI_DATE_PICKER_FORMAT,
@@ -46,6 +46,41 @@ type FormValues = {
   roomPrice?: number | null
 }
 
+/** The complete field set for one room — EVERY key is written, never a
+ *  partial patch. A missing key would leave whatever the previously-edited
+ *  room put in the shared form store, which is precisely the bug that let
+ *  room A's tenant data get saved onto room B. */
+function formValuesFor(mode: 'create' | 'edit', room: Room | null): FormValues {
+  if (mode === 'edit' && room) {
+    return {
+      number: room.number,
+      tenantName: room.tenantName ?? '',
+      tenantPhone: room.tenantPhone ?? '',
+      emergencyName: room.emergencyName ?? '',
+      emergencyPhone: room.emergencyPhone ?? '',
+      moveInAt: room.moveInAt ? dayjs(room.moveInAt) : null,
+      moveOutAt: room.moveOutAt ? dayjs(room.moveOutAt) : null,
+      keyCards: room.keyCards,
+      deposit: room.deposit,
+      backupCode: room.backupCode ?? '',
+      roomPrice: room.roomPrice ?? null,
+    }
+  }
+  return {
+    number: '',
+    tenantName: '',
+    tenantPhone: '',
+    emergencyName: '',
+    emergencyPhone: '',
+    moveInAt: null,
+    moveOutAt: null,
+    keyCards: 0,
+    deposit: 0,
+    backupCode: '',
+    roomPrice: null,
+  }
+}
+
 type Props = {
   open: boolean
   apartmentId: string
@@ -68,17 +103,39 @@ export function RoomEditModal({
   const [submitting, setSubmitting] = useState(false)
   const [clearing, setClearing] = useState(false)
 
-  // THE room-mixing bug fix. This component mounts ONCE per page, so `form`'s
-  // store outlives every open/close cycle — and rc-form's field cleanup writes
-  // the PREVIOUS room's values back into the store as fields unmount. On the
-  // next open, antd merges initialValues with that stale store and the store
-  // wins: room B's form silently shows (and then saves) room A's data.
-  // Explicitly re-seeding from initialValues on every open guarantees each
-  // room starts from its own record. (Form clearOnDestroy below is the second,
-  // independent layer: it wipes the store when the modal content unmounts.)
-  useEffect(() => {
-    if (open) form.resetFields()
-  }, [open, room?.id, mode, form])
+  // THE room-mixing fix. This component stays mounted for the whole page, so
+  // one form store is shared by every room the owner edits in a session. That
+  // store used to keep the previous room's values across a close (rc-form
+  // writes each field back to its captured initialValues as the field
+  // unmounts, and the next open lets that stale store win the merge with
+  // initialValues) — so room B's form silently held, and saved, room A's data.
+  //
+  // Rather than trying to clear the store on the way out (antd's teardown
+  // order makes that unreliable — resetFields lands while the content is
+  // unmounted, and clearOnDestroy can wipe a live form under StrictMode), the
+  // modal keeps its content permanently mounted via forceRender below and
+  // REWRITES every field on the way IN. formValuesFor covers all keys, so
+  // nothing can survive from the room edited before this one.
+  //
+  // Layout effect, not a plain effect: values must land before the browser
+  // paints the opening dialog, so a stale value can never be shown.
+  //
+  // resetFields THEN setFieldsValue: the reset clears per-field state that
+  // values alone don't touch (touched/dirty flags and validation errors —
+  // which now outlive a close, since the fields never unmount), and it is safe
+  // here precisely because initialValues is a static blank slate. The write
+  // that follows fills in the room.
+  //
+  // Deps are keyed on room.id: re-seed when the TARGET room changes, not when
+  // its object identity churns — a background rooms refresh must not wipe what
+  // the owner is typing. (The directive has to sit directly above the deps
+  // array, which is the line the rule reports on.)
+  useLayoutEffect(() => {
+    if (!open) return
+    form.resetFields()
+    form.setFieldsValue(formValuesFor(mode, room))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, room?.id, form])
 
   // Whether there's any rental info worth clearing. Used to hide the
   // ล้างข้อมูลผู้เช่า button when the room is already vacant. backupCode is
@@ -219,31 +276,23 @@ export function RoomEditModal({
       onCancel={onClose}
       title={mode === 'edit' ? `แก้ไขห้อง ${room?.number ?? ''}` : 'เพิ่มห้องใหม่'}
       width={640}
-      destroyOnHidden
+      // forceRender + NO destroyOnClose/destroyOnHidden: keep the Form mounted
+      // so the setFieldsValue above always has a live store to write into.
+      // Destroying the content between opens is what let the previous room's
+      // values linger in the store (see the effect). Same reasoning as the
+      // apartment edit modal in ApartmentsPage.
+      forceRender
       footer={footer}
     >
       <Form<FormValues>
         form={form}
         layout="vertical"
-        initialValues={
-          mode === 'edit' && room
-            ? {
-                number: room.number,
-                tenantName: room.tenantName,
-                tenantPhone: room.tenantPhone,
-                emergencyName: room.emergencyName,
-                emergencyPhone: room.emergencyPhone,
-                moveInAt: room.moveInAt ? dayjs(room.moveInAt) : null,
-                moveOutAt: room.moveOutAt ? dayjs(room.moveOutAt) : null,
-                keyCards: room.keyCards,
-                deposit: room.deposit,
-                backupCode: room.backupCode,
-                roomPrice: room.roomPrice ?? null,
-              }
-            : { keyCards: 0, deposit: 0 }
-        }
+        // Blank-slate defaults only. The room's actual values are written by
+        // the setFieldsValue layout effect on every open — keeping a second,
+        // room-dependent source of truth here is what made the old merge
+        // behaviour (initialValues vs. leftover store) so hard to reason about.
+        initialValues={formValuesFor('create', null)}
         preserve={false}
-        clearOnDestroy
       >
         {mode === 'create' && (
           <Form.Item

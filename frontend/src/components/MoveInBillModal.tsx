@@ -110,15 +110,17 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
     }
   }, [open, apartmentId, message, modal, onClose, room])
 
-  // Reset on close + prefill from room/reservation on open. Prefill runs
-  // ONLY on the closed→open transition: `reservation` gets a new object
-  // identity every refreshReservations, and re-running the prefill mid-edit
-  // would silently overwrite whatever the owner has already typed.
-  const wasOpenRef = useRef(false)
+  // Reset on close + prefill from room/reservation on open. Keyed on the
+  // IDENTITIES involved, not on the objects: `reservation` gets a fresh object
+  // every refreshReservations, and re-prefilling on that churn would silently
+  // overwrite what the owner has already typed. Keying on the ids means a
+  // reservation that finishes loading AFTER the modal opened still prefills
+  // (its key goes 'none' → the real id), while a mere refresh does nothing.
+  const prefillKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    const wasOpen = wasOpenRef.current
-    wasOpenRef.current = open
+    const prefillKey = `${room?.id ?? 'none'}:${reservation?.id ?? 'none'}`
     if (!open) {
+      prefillKeyRef.current = null
       setTenantName('')
       setTenantPhone('')
       setEmergencyName('')
@@ -135,7 +137,8 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
       setDeductions([])
       return
     }
-    if (wasOpen) return
+    if (prefillKeyRef.current === prefillKey) return
+    prefillKeyRef.current = prefillKey
     if (room) {
       setTenantName(reservation?.prospectName ?? room.tenantName ?? '')
       setTenantPhone(reservation?.prospectPhone ?? room.tenantPhone ?? '')
@@ -231,7 +234,7 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
         width="100%"
         className="!m-0 !max-w-full !p-0"
         styles={{ body: { padding: 0, minHeight: '100vh', backgroundColor: '#f1f5f9' } }}
-        destroyOnClose
+        destroyOnHidden
         closeIcon={null}
       >
         <MoveInBillPrintView bills={[issued]} onBack={onClose} />
@@ -258,7 +261,7 @@ export function MoveInBillModal({ open, apartmentId, room, reservation, onClose,
           ออกบิล · {thb.format(grandTotal)} ฿
         </Button>,
       ]}
-      destroyOnClose
+      destroyOnHidden
       width={760}
     >
       {loading || !tpl ? (
