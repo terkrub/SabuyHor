@@ -46,6 +46,13 @@ const (
 	// SlipDismissed — the owner reviewed the slip and rejected it (invalid,
 	// duplicate, or not a real payment). No bills were marked paid.
 	SlipDismissed SlipVerificationStatus = "dismissed"
+	// SlipClosed — the owner cleared the slip out of the review queue without
+	// judging the payment, typically because they had already settled it by
+	// hand (marked the bill paid, took cash, sorted it over the phone) and the
+	// row was just sitting there. No bills are touched and — unlike
+	// SlipDismissed — the tenant is NOT told to re-send anything, because as
+	// far as they are concerned the payment went through.
+	SlipClosed SlipVerificationStatus = "closed"
 	// SlipDuplicate — the slip's bank transaction reference was already
 	// credited by an earlier slip. Auto-detected; no bills are marked paid so
 	// one payment can never be counted twice.

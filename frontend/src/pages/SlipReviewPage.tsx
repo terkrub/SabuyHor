@@ -1,6 +1,7 @@
 import {
   CheckOutlined,
   CloseOutlined,
+  DeleteOutlined,
   FileSearchOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
@@ -49,6 +50,7 @@ const STATUS_META: Record<SlipReviewStatus, { label: string; color: string }> = 
   failed_final: { label: 'ระบบตรวจสอบไม่สำเร็จ', color: 'red' },
   manually_approved: { label: 'อนุมัติแล้ว', color: 'green' },
   dismissed: { label: 'ปฏิเสธแล้ว', color: 'default' },
+  closed: { label: 'ลบแล้ว', color: 'default' },
   duplicate: { label: 'สลิปซ้ำ', color: 'purple' },
 }
 
@@ -131,6 +133,11 @@ export function SlipReviewPage() {
   const [rejecting, setRejecting] = useState<SlipReviewItem | null>(null)
   const [rejectNote, setRejectNote] = useState('')
 
+  // Close ("already handled") state — separate from reject so the two can
+  // never share a stale note between opens.
+  const [closing, setClosing] = useState<SlipReviewItem | null>(null)
+  const [closeNote, setCloseNote] = useState('')
+
   // Keyed load — derive "loading" from "data is for a different filter" so the
   // list resets without a synchronous setState inside the effect.
   const loadKey = `${apartmentId}:${filter}:${reloadKey}`
@@ -203,6 +210,22 @@ export function SlipReviewPage() {
       setReloadKey((k) => k + 1)
     } catch (err) {
       void message.error((err as { message?: string }).message ?? 'ปฏิเสธไม่สำเร็จ')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmClose() {
+    if (!closing) return
+    setBusy(true)
+    try {
+      await slipReviewApi.close(closing.id, closeNote.trim())
+      void message.success('ลบรายการเรียบร้อยแล้ว')
+      setClosing(null)
+      setCloseNote('')
+      setReloadKey((k) => k + 1)
+    } catch (err) {
+      void message.error((err as { message?: string }).message ?? 'ลบไม่สำเร็จ')
     } finally {
       setBusy(false)
     }
@@ -331,12 +354,23 @@ export function SlipReviewPage() {
                       <div className="mt-2.5 text-xs text-slate-400">ห้องนี้ไม่มีบิลค้างชำระ</div>
                     ) : null}
 
-                    {slip.status === 'dismissed' && slip.decisionNote && (
-                      <div className="mt-2 text-xs text-slate-400">หมายเหตุ: {slip.decisionNote}</div>
-                    )}
+                    {(slip.status === 'dismissed' || slip.status === 'closed') &&
+                      slip.decisionNote && (
+                        <div className="mt-2 text-xs text-slate-400">
+                          หมายเหตุ: {slip.decisionNote}
+                        </div>
+                      )}
 
                     {isPending && (
                       <div className="mt-3 flex flex-wrap justify-end gap-2">
+                        {/* Escape hatch for a slip the owner already settled by
+                            hand. Labelled ลบ because that is how owners think of
+                            it, but it only clears the queue: the row is kept and
+                            the tenant hears nothing. Plain (not danger) so the
+                            genuinely consequential ปฏิเสธ stays the red one. */}
+                        <Button onClick={() => setClosing(slip)} icon={<DeleteOutlined />}>
+                          ลบ
+                        </Button>
                         <Button danger onClick={() => setRejecting(slip)} icon={<CloseOutlined />}>
                           ปฏิเสธ
                         </Button>
@@ -433,6 +467,36 @@ export function SlipReviewPage() {
           value={rejectNote}
           onChange={(e) => setRejectNote(e.target.value)}
           placeholder="เช่น สลิปไม่ชัด / ยอดไม่ถูกต้อง / โอนผิดบัญชี"
+          maxLength={300}
+        />
+      </Modal>
+
+      {/* Close — for a slip already settled outside this queue. The copy spells
+          out the two things that make it different from ปฏิเสธ: the tenant
+          hears nothing, and no bill changes. */}
+      <Modal
+        open={closing !== null}
+        title="ลบสลิปออกจากคิว"
+        okText="ลบ"
+        cancelText="ยกเลิก"
+        onOk={confirmClose}
+        confirmLoading={busy}
+        onCancel={() => {
+          setClosing(null)
+          setCloseNote('')
+        }}
+      >
+        <Paragraph className="!mb-2 text-sm text-slate-600">
+          ใช้เมื่อจัดการสลิปนี้เรียบร้อยแล้วด้วยวิธีอื่น (เช่น ทำเครื่องหมายชำระเอง หรือรับเงินสด)
+          <br />
+          <strong>ผู้เช่าจะไม่ได้รับข้อความแจ้งเตือน</strong> และสถานะบิลจะไม่ถูกเปลี่ยน —
+          รายการจะหายออกจากคิวนี้ และยังเก็บไว้ในแท็บ “ดำเนินการแล้ว” เผื่อต้องตรวจสอบย้อนหลัง
+        </Paragraph>
+        <Input.TextArea
+          rows={3}
+          value={closeNote}
+          onChange={(e) => setCloseNote(e.target.value)}
+          placeholder="บันทึกช่วยจำ เช่น รับเงินสดแล้ว / ทำเครื่องหมายชำระเอง (ไม่บังคับ)"
           maxLength={300}
         />
       </Modal>

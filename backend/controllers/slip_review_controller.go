@@ -19,8 +19,9 @@ import (
 // slips that the automated EasySlip pipeline couldn't settle: verification
 // failed, the amount didn't match a bill, or it was paid to the wrong account.
 // The owner sees the slip image + extracted info and either approves (marks the
-// chosen bill(s) paid) or rejects (dismisses it). Both decisions notify the
-// tenant via LINE.
+// chosen bill(s) paid), rejects (tells the tenant it failed), or closes it
+// (clears the queue silently for a payment already settled by hand). Approve
+// and reject notify the tenant via LINE; close deliberately does not.
 type SlipReviewController struct {
 	Slips        *repositories.SlipVerificationRepository
 	Bills        *repositories.BillRepository
@@ -68,6 +69,7 @@ var slipReviewResolved = []models.SlipVerificationStatus{
 	models.SlipVerifiedPaid,
 	models.SlipManuallyApproved,
 	models.SlipDismissed,
+	models.SlipClosed,
 	models.SlipDuplicate,
 }
 
@@ -375,6 +377,78 @@ func (c *SlipReviewController) Reject(w http.ResponseWriter, r *http.Request) {
 	slip.DecidedAt = &now
 	slip.DecisionNote = note
 	go c.notifyTenant(slip, models.SlipDismissed, note)
+
+	slip.SlipImageData = nil
+	helpers.WriteJSON(w, http.StatusOK, map[string]interface{}{"slip": slip})
+}
+
+// Close — POST /api/slip-reviews/{id}/close  body: { "note": "..." (optional) }
+//
+// Clears a slip out of the review queue WITHOUT judging the payment. This is
+// the "I already dealt with this" button: the owner settled it by hand (marked
+// the bill paid, took cash, sorted it on the phone) and the row is just
+// cluttering the queue.
+//
+// Deliberately different from Reject in two ways:
+//   - the tenant is NOT notified. Rejecting tells them the slip failed and to
+//     send a new one, which is exactly the wrong message when the money is
+//     already accounted for.
+//   - no bills are touched, same as Reject — whatever the owner did by hand
+//     stands.
+//
+// The row is kept (not deleted) so the slip image and the tenant's proof of
+// payment survive for any later dispute; it moves to the "ดำเนินการแล้ว" tab.
+func (c *SlipReviewController) Close(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseObjectIDPath(r, "id")
+	if !ok {
+		helpers.WriteError(w, http.StatusBadRequest, "รหัสสลิปไม่ถูกต้อง", "invalid_id")
+		return
+	}
+	ownerID, slip, ok := c.resolveSlipAccess(w, r, id)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := helpers.DecodeJSON(r, &req); err != nil {
+		helpers.WriteError(w, http.StatusBadRequest, "รูปแบบข้อมูลไม่ถูกต้อง", "invalid_body")
+		return
+	}
+	if !isSlipReviewPending(slip.Status) {
+		helpers.WriteError(w, http.StatusConflict, "สลิปนี้ถูกตัดสินใจไปแล้ว", "already_decided")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+
+	note := strings.TrimSpace(req.Note)
+	now := time.Now().UTC()
+	// Same atomic claim as approve/reject: only the request that flips the slip
+	// out of a pending state wins, so a close racing an approve can never undo
+	// the approval.
+	claimed, err := c.Slips.ResolveIfPending(ctx, ownerID, id, bson.M{
+		"status":        models.SlipClosed,
+		"decided_at":    now,
+		"settled_at":    now,
+		"decision_note": note,
+		"verify_reason": "manual_closed",
+	})
+	if err != nil {
+		helpers.WriteError(w, http.StatusInternalServerError, "อัปเดตสลิปไม่สำเร็จ", "update_failed")
+		return
+	}
+	if !claimed {
+		helpers.WriteError(w, http.StatusConflict, "สลิปนี้ถูกตัดสินใจไปแล้ว", "already_decided")
+		return
+	}
+
+	slip.Status = models.SlipClosed
+	slip.DecidedAt = &now
+	slip.DecisionNote = note
+	// No notifyTenant — see the doc comment.
 
 	slip.SlipImageData = nil
 	helpers.WriteJSON(w, http.StatusOK, map[string]interface{}{"slip": slip})

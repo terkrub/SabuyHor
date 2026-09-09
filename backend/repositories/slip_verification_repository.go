@@ -404,6 +404,7 @@ func (r *SlipVerificationRepository) PurgeResolvedImages(
 				models.SlipVerifiedPaid,
 				models.SlipManuallyApproved,
 				models.SlipDismissed,
+				models.SlipClosed,
 				models.SlipDuplicate,
 			}},
 			"updated_at":      bson.M{"$lt": before},

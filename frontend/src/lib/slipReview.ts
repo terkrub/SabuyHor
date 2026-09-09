@@ -10,6 +10,9 @@ export type SlipReviewStatus =
   | 'failed_final'
   | 'manually_approved'
   | 'dismissed'
+  /** Cleared out of the queue by the owner without judging the payment —
+   *  they had already settled it by hand. The tenant is not notified. */
+  | 'closed'
   | 'duplicate'
 
 /** A room's pending bill, offered as an approve-picker option. Shape mirrors
@@ -78,6 +81,16 @@ export const slipReviewApi = {
   /** Reject — dismiss the slip (no bills touched) and notify the tenant. */
   reject(id: string, note?: string): Promise<{ slip: SlipReviewItem }> {
     return api(`/slip-reviews/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? '' }),
+    })
+  },
+
+  /** Close — clear an already-handled slip out of the queue. No bills are
+   *  touched and, unlike reject, the tenant is NOT messaged: the payment was
+   *  settled some other way, so telling them to re-send would be wrong. */
+  close(id: string, note?: string): Promise<{ slip: SlipReviewItem }> {
+    return api(`/slip-reviews/${id}/close`, {
       method: 'POST',
       body: JSON.stringify({ note: note ?? '' }),
     })

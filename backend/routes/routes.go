@@ -245,6 +245,9 @@ func Register(deps Dependencies) http.Handler {
 			protected("GET /api/apartments/{apartmentId}/pending-counts", deps.PendingCounts.Get)
 		}
 		protected("POST /api/slip-reviews/{id}/reject", deps.SlipReview.Reject)
+		// Clears an already-handled slip out of the queue without notifying
+		// the tenant (see SlipReviewController.Close).
+		protected("POST /api/slip-reviews/{id}/close", deps.SlipReview.Close)
 	}
 
 	// Apartment members (multi-user access). Role-gated inside each
