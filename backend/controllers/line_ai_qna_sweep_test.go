@@ -169,7 +169,7 @@ func evalPartialPay(reply string) (string, string) {
 		}
 	}
 	// Owner decision 2026-08-11: the refusal must NOT volunteer alternatives.
-	for _, bad := range []string{"เลื่อนวัน", "ครบกำหนดใหม่", "ติดต่อเจ้าของหอ"} {
+	for _, bad := range []string{"เลื่อนวัน", "ครบกำหนดใหม่", "ติดต่อผู้จัดการหอ"} {
 		if strings.Contains(reply, bad) {
 			return "FAIL", "refusal volunteered a forbidden alternative (" + bad + ")"
 		}

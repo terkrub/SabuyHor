@@ -1021,7 +1021,7 @@ func (s *SlipVerifier) buildOverpaidMessage(amount, overpaid float64, billCount 
 		"ยืนยันยอด %s บาทสำเร็จ ✅\n"+
 			"ระบบอัปเดต%sเรียบร้อยค่ะ\n"+
 			"💰 ยอดที่โอนเกินมา: %s บาท\n"+
-			"กรุณาติดต่อเจ้าของหอเพื่อรับเงินส่วนเกินคืนนะคะ 🙏",
+			"กรุณาติดต่อผู้จัดการหอเพื่อรับเงินส่วนเกินคืนนะคะ 🙏",
 		formatBaht(amount), billWord, formatBaht(overpaid))
 }
 

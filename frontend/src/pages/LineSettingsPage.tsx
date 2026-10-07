@@ -364,7 +364,7 @@ export function LineSettingsPage() {
             <div className="text-xs text-slate-500">
               เมื่อเปิด ผู้เช่าที่เชื่อม LINE แล้วสามารถพิมพ์ถามเรื่อง <strong>บิลค่าเช่า/ค่าน้ำค่าไฟ</strong> และระบบจะตอบอัตโนมัติด้วย AI
               <br />
-              <span className="text-amber-600">ปัจจุบันรองรับเฉพาะการ "ดูบิล" — เรื่องอื่นๆ AI จะแนะนำให้ติดต่อเจ้าของหอ</span>
+              <span className="text-amber-600">ปัจจุบันรองรับเฉพาะการ "ดูบิล" — เรื่องอื่นๆ AI จะแนะนำให้ติดต่อผู้จัดการหอ</span>
             </div>
           </Col>
           <Col>

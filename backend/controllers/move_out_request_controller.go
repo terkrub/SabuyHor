@@ -196,7 +196,7 @@ func buildMoveOutDecisionMessage(req *models.MoveOutRequest) string {
 			b.WriteString("\n\nหมายเหตุจากเจ้าของหอ:\n")
 			b.WriteString(note)
 		}
-		b.WriteString("\n\nหากมีคำถามเพิ่มเติม ติดต่อเจ้าของหอได้เลยค่ะ")
+		b.WriteString("\n\nหากมีคำถามเพิ่มเติม ติดต่อผู้จัดการหอได้เลยค่ะ")
 
 	case models.MoveOutRejected:
 		b.WriteString("❌ คำขอย้ายออกของคุณไม่ได้รับการอนุมัติค่ะ\n\n")
@@ -208,7 +208,7 @@ func buildMoveOutDecisionMessage(req *models.MoveOutRequest) string {
 			b.WriteString("\n\nเหตุผลจากเจ้าของหอ:\n")
 			b.WriteString(note)
 		}
-		b.WriteString("\n\nหากต้องการสอบถามเพิ่มเติม กรุณาติดต่อเจ้าของหอโดยตรงนะคะ 🙏")
+		b.WriteString("\n\nหากต้องการสอบถามเพิ่มเติม กรุณาติดต่อผู้จัดการหอโดยตรงนะคะ 🙏")
 
 	default:
 		// Pending → no-op (just submitted).

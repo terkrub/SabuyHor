@@ -1086,7 +1086,7 @@ func (c *BillController) notifyTenantDueDateChanged(bill *models.Bill, oldDueDat
 		text += "\n- เดิม: " + formatThaiDateMoveOut(t)
 	}
 	text += "\n- วันครบกำหนดใหม่: " + newText +
-		"\n\nหากมีข้อสงสัย ติดต่อเจ้าของหอได้เลยนะคะ 🙏"
+		"\n\nหากมีข้อสงสัย ติดต่อผู้จัดการหอได้เลยนะคะ 🙏"
 
 	client := helpers.NewLineClient(settings.ChannelAccessToken)
 	if err := client.Push(ctx, lineUser.LineUserID, []helpers.LineMessage{helpers.LineTextMessage(text)}); err != nil {

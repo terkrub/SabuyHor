@@ -70,7 +70,7 @@ func refusesPartialPay(reply string) bool {
 // buildPartialPayRefusal renders the canonical refusal, including the live
 // total owed (all pending bills + accrued penalties) when there is one.
 // Owner decision 2026-08-11: the refusal must NOT volunteer alternatives
-// (no "ขอเลื่อนวันครบกำหนดชำระ", no "ติดต่อเจ้าของหอ") — refuse + amount, done.
+// (no "ขอเลื่อนวันครบกำหนดชำระ", no "ติดต่อผู้จัดการหอ") — refuse + amount, done.
 func (h *LineAIHandler) buildPartialPayRefusal(
 	ctx context.Context, ownerID, roomID bson.ObjectID, apartment *models.Apartment,
 ) string {
@@ -93,5 +93,5 @@ func (h *LineAIHandler) buildPartialPayRefusal(
 func volunteersForbiddenAlternative(reply string) bool {
 	return strings.Contains(reply, "เลื่อนวัน") ||
 		strings.Contains(reply, "ครบกำหนดใหม่") ||
-		strings.Contains(reply, "ติดต่อเจ้าของหอ")
+		strings.Contains(reply, "ติดต่อผู้จัดการหอ")
 }

@@ -227,7 +227,7 @@ func (h *LineAIHandler) Handle(
 	reply, calledTools, err := h.LLM.RunAgent(ctx, sysPrompt, history, userMessage, declarations, handlers, 4)
 	if err != nil {
 		log.Printf("ai: llm error apartment=%s line=%s: %v", apartmentID.Hex(), lineUserID, err)
-		return "ขออภัยค่ะ ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่ภายหลัง หรือติดต่อเจ้าของหอโดยตรงนะคะ", nil
+		return "ขออภัยค่ะ ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่ภายหลัง หรือติดต่อผู้จัดการหอโดยตรงนะคะ", nil
 	}
 	final := strings.TrimSpace(reply)
 
@@ -1114,7 +1114,7 @@ func (h *LineAIHandler) tenantTools(
 			if len(bills) == 0 {
 				return map[string]interface{}{
 					"sent": false, "reason": "no_bill",
-					"hint": "ยังไม่มีบิลในระบบสำหรับห้องนี้ — แจ้งผู้เช่าว่ายังไม่มีบิล และให้ติดต่อเจ้าของหอ",
+					"hint": "ยังไม่มีบิลในระบบสำหรับห้องนี้ — แจ้งผู้เช่าว่ายังไม่มีบิล และให้ติดต่อผู้จัดการหอ",
 				}, nil
 			}
 
@@ -1152,7 +1152,7 @@ func (h *LineAIHandler) tenantTools(
 			if err != nil || settings == nil || !settings.Enabled || settings.ChannelAccessToken == "" {
 				return map[string]interface{}{
 					"sent": false, "reason": "line_unavailable",
-					"hint": "ส่งบิลอัตโนมัติไม่ได้ตอนนี้ — แจ้งผู้เช่าให้ติดต่อเจ้าของหอ",
+					"hint": "ส่งบิลอัตโนมัติไม่ได้ตอนนี้ — แจ้งผู้เช่าให้ติดต่อผู้จัดการหอ",
 				}, nil
 			}
 
@@ -1688,7 +1688,7 @@ func (h *LineAIHandler) tenantTools(
 				return map[string]interface{}{
 					"error": "due_date_change_disabled",
 					"hint": "หอพักนี้ปิดรับคำขอเลื่อนวันชำระ — แจ้งผู้เช่าอย่างสุภาพว่าไม่สามารถขอเลื่อนได้" +
-						penaltyNote + " หากเดือดร้อนจริงให้ติดต่อเจ้าของหอโดยตรง",
+						penaltyNote + " หากเดือดร้อนจริงให้ติดต่อผู้จัดการหอโดยตรง",
 				}, nil
 			}
 			if approved, cerr := h.DueDateRequests.CountApprovedForPeriod(

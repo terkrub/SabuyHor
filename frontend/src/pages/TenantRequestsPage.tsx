@@ -258,7 +258,7 @@ function DueDateRequestsView() {
           rows={3}
           value={rejectNote}
           onChange={(e) => setRejectNote(e.target.value)}
-          placeholder="เช่น เลื่อนได้ไม่เกินวันที่ 10 / ติดต่อเจ้าของหอก่อน"
+          placeholder="เช่น เลื่อนได้ไม่เกินวันที่ 10 / ติดต่อผู้จัดการหอก่อน"
           maxLength={300}
         />
       </Modal>

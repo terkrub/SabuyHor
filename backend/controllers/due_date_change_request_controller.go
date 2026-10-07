@@ -165,7 +165,7 @@ func (c *DueDateChangeRequestController) notifyTenantOfDecision(req *models.DueD
 		if note := strings.TrimSpace(req.OwnerNote); note != "" {
 			text += "\n\nเหตุผลจากเจ้าของหอ:\n" + note
 		}
-		text += "\n\nหากต้องการสอบถามเพิ่มเติม ติดต่อเจ้าของหอได้เลยนะคะ 🙏"
+		text += "\n\nหากต้องการสอบถามเพิ่มเติม ติดต่อผู้จัดการหอได้เลยนะคะ 🙏"
 	default:
 		return
 	}

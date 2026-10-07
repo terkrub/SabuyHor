@@ -3090,7 +3090,7 @@
 "note": "Tired of bot, uses word มนุษย์"
 },
 {
-"message": "ติดต่อเจ้าของหอนอกเวลาได้ทางไหนคะ",
+"message": "ติดต่อผู้จัดการหอนอกเวลาได้ทางไหนคะ",
 "feature": "handoff",
 "intent": "action",
 "note": "After-hours contact channel for owner"
@@ -3174,7 +3174,7 @@
 "note": "Connect me to a real person, imperative"
 },
 {
-"message": "รบกวนสอบถามค่ะ ถ้าต้องการติดต่อเจ้าของหอโดยตรงต้องทำอย่างไรบ้างคะ",
+"message": "รบกวนสอบถามค่ะ ถ้าต้องการติดต่อผู้จัดการหอโดยตรงต้องทำอย่างไรบ้างคะ",
 "feature": "handoff",
 "intent": "action",
 "note": "Long formal sentence asking contact procedure"
@@ -3282,7 +3282,7 @@
 "note": "addresses admin directly with พี่ honorific"
 },
 {
-"message": "ติดต่อเจ้าของหอทางไหนได้บ้างครับ",
+"message": "ติดต่อผู้จัดการหอทางไหนได้บ้างครับ",
 "feature": "handoff",
 "intent": "action",
 "note": "asks for contact channels to reach owner"
