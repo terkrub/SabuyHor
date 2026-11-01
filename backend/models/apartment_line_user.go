@@ -20,10 +20,14 @@ type ApartmentLineUser struct {
 
 	// RoomID is set after a successful link. While null the user is "anonymous"
 	// — the bot can still talk to them but no per-room data is exposed.
-	RoomID *bson.ObjectID `bson:"room_id,omitempty" json:"roomId,omitempty"`
-	LinkedAt *time.Time   `bson:"linked_at,omitempty" json:"linkedAt,omitempty"`
+	RoomID   *bson.ObjectID `bson:"room_id,omitempty" json:"roomId,omitempty"`
+	LinkedAt *time.Time     `bson:"linked_at,omitempty" json:"linkedAt,omitempty"`
 
-	FollowedAt        time.Time  `bson:"followed_at"          json:"followedAt"`
+	FollowedAt time.Time `bson:"followed_at"          json:"followedAt"`
+	// UnfollowedAt is set by the LINE "unfollow" webhook (the user blocked or
+	// removed the OA) and cleared again by FindOrCreate on the next follow or
+	// message from them. While set, the UI shows "บล็อกบอท" and every bill /
+	// reminder sender skips this user.
 	UnfollowedAt      *time.Time `bson:"unfollowed_at,omitempty" json:"unfollowedAt,omitempty"`
 	LastInteractionAt time.Time  `bson:"last_interaction_at"  json:"lastInteractionAt"`
 

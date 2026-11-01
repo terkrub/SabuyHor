@@ -73,9 +73,16 @@ func (r *ApartmentLineUserRepository) FindOrCreate(
 		bson.M{
 			"$set": set,
 			"$setOnInsert": bson.M{
-				"created_at":   now,
-				"followed_at":  now,
+				"created_at":  now,
+				"followed_at": now,
 			},
+			// Any event that reaches this code — a follow, or a message — can
+			// only come from someone who currently has the OA added, so it
+			// proves an earlier unfollow/block is over. Without this the
+			// "บล็อกบอท" flag was permanent: a tenant who blocked the bot and
+			// re-added it minutes later stayed flagged forever, and the bill
+			// sender (which skips unfollowed users) refused to send to them.
+			"$unset": bson.M{"unfollowed_at": ""},
 		},
 		opts,
 	).Decode(&u)
@@ -319,9 +326,9 @@ func (r *ApartmentLineUserRepository) GetActiveByRoom(
 ) (*models.ApartmentLineUser, error) {
 	var u models.ApartmentLineUser
 	err := r.coll.FindOne(ctx, bson.M{
-		"owner_id":     ownerID,
-		"apartment_id": apartmentID,
-		"room_id":      roomID,
+		"owner_id":      ownerID,
+		"apartment_id":  apartmentID,
+		"room_id":       roomID,
 		"unfollowed_at": bson.M{"$exists": false},
 	}, options.FindOne().SetSort(bson.D{{Key: "updated_at", Value: -1}})).Decode(&u)
 	if errors.Is(err, mongo.ErrNoDocuments) {
@@ -344,9 +351,9 @@ func (r *ApartmentLineUserRepository) ListActiveByRoom(
 	ownerID, apartmentID, roomID bson.ObjectID,
 ) ([]models.ApartmentLineUser, error) {
 	cur, err := r.coll.Find(ctx, bson.M{
-		"owner_id":     ownerID,
-		"apartment_id": apartmentID,
-		"room_id":      roomID,
+		"owner_id":      ownerID,
+		"apartment_id":  apartmentID,
+		"room_id":       roomID,
 		"unfollowed_at": bson.M{"$exists": false},
 	}, options.Find().SetSort(bson.D{{Key: "updated_at", Value: -1}}))
 	if err != nil {
